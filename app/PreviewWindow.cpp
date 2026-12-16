@@ -348,17 +348,10 @@ void PreviewWindow::createPanels() {
             [this] { clearStabilisation(); });
     scopes_ = new app::ScopesPanel(this);
     mixer_ = adopting(new app::MixerPanel(this));
-    // Asked, not guessed.
-    //
-    // This was 250, then 300, each time to stop the column being squeezed
-    // until the value fields ran off the edge of it -- and each time a
-    // number chosen by eye rather than measured. The rows want 383, so a cap
-    // of 330 cut every field short at every window size: "0.0 p" for "0.0 px",
-    // a rotation with its degree sign gone. `EffectControls` measures its own
-    // widest row now, so the only thing left to decide here is how much room
-    // above that the dock may give it -- floated or docked, the constraint
-    // is the same.
-    effects_->setMaximumWidth(effects_->minimumWidth() + 30);
+    // No width cap. `EffectControls` sets its own floor from its widest row,
+    // and above that its sliders take the extra room. A ceiling here used to
+    // stop the panel short of its dock: widen the dock past the cap and the
+    // difference showed up as a blank strip down the right-hand side.
 
     // Monitor and parameters side by side, transport under them, timeline
     // across the bottom.
@@ -376,8 +369,9 @@ void PreviewWindow::createPanels() {
     loudness_ = new app::LoudnessPanel(this);
     stems_ = adopting(new app::StemsPanel(this));
     channel_ = adopting(new app::ChannelPanel(this));
+    // A floor and no ceiling, for the reason Effect Controls has none: a dock
+    // wider than a capped panel shows the difference as a blank strip.
     channel_->setMinimumWidth(280);
-    channel_->setMaximumWidth(320);
 
     gallery_ = new app::GalleryPanel(this);
     clipStrip_ = adopting(new app::ClipStrip(this));
@@ -526,7 +520,9 @@ void PreviewWindow::buildViewerLayout() {
     // every control below this line is going to write to.
     auto* targetRow = new QWidget(bars_.nodesBox);
     auto* targetLayout = new QHBoxLayout(targetRow);
-    targetLayout->setContentsMargins(0, 0, 0, 0);
+    // Inset from the left, because this row is lifted into the dock header
+    // and would otherwise sit hard against the card's edge.
+    targetLayout->setContentsMargins(10, 0, 0, 0);
     targetLayout->setSpacing(6);
     auto* targetCaption = new QLabel(tr("Grading"), targetRow);
     targetCaption->setObjectName("section-label");

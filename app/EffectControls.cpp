@@ -390,6 +390,7 @@ void EffectControls::createParameterWidgets() {
     gain_ = makeSpin(-96.0, 24.0, 0.5, 2, " dB");
     pan_ = makeSpin(-1.0, 1.0, 0.05, 3);
     enabled_ = new QCheckBox("Enabled", this);
+    enabled_->setObjectName("clip-enabled");
 }
 
 void EffectControls::buildMotionGroup() {
@@ -1737,8 +1738,12 @@ void EffectControls::assemblePanel() {
     // nobody types into more than one of at a time. Only the height is
     // overridden -- the padding carries the room a stepper needs, and the mask
     // and shape rows still have theirs.
+    //
+    // And the clip's Enabled box, which sits above the groups rather than in
+    // one: indented to the groups' titles, not hard against the panel edge.
     setStyleSheet(QString("QGroupBox { padding: %1px 8px %2px; }"
-                          "QDoubleSpinBox { min-height: %3px; }")
+                          "QDoubleSpinBox { min-height: %3px; }"
+                          "#clip-enabled { margin-left: 10px; }")
                       .arg(kGroupPadTop)
                       .arg(kGroupPadBottom)
                       .arg(kFieldHeight));

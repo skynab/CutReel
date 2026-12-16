@@ -688,6 +688,12 @@ void TimelineWidget::paintRuler(QPainter& painter) {
         // arithmetic that can be tested without a window.
         const QString label =
             QString::fromStdString(layout_.rulerLabel(time::RationalTime{frame, rate}, withHours));
+        // Only a label that fits. The last one at the right-hand edge used to
+        // be drawn anyway and cut mid-digit -- "00:07:2" -- which reads as a
+        // wrong time rather than as a partial one. The tick still marks it.
+        if (x + 4 + fontMetrics.horizontalAdvance(label) > width()) {
+            continue;
+        }
         painter.setPen(kDimText);
         painter.drawText(QPointF(x + 4, fontMetrics.ascent() + 3), label);
     }
@@ -1370,12 +1376,20 @@ void TimelineWidget::paintClips(QPainter& painter, const ui::TimelineLayout::Row
                     scrim);
                 painter.restore();
             }
-            painter.setPen(paint.label);
             // Along the top, under the strip, rather than through the middle:
             // the middle is where the waveform is, and a name drawn over an
             // envelope is unreadable in both directions.
-            painter.drawText(body.adjusted(6, 5, -6, 0), Qt::AlignTop | Qt::AlignLeft,
-                             QString::fromStdString(clip->name));
+            const QRectF nameBox = body.adjusted(6, 5, -6, 0);
+            const QString name = QString::fromStdString(clip->name);
+            // The scrim alone is not enough over a busy, bright frame -- a
+            // fine checker read as noise straight through it. The same offset
+            // shadow the link badge gets, under the letters themselves.
+            if (hasFrames) {
+                painter.setPen(kBadgeShadow);
+                painter.drawText(nameBox.translated(0.0, 1.0), Qt::AlignTop | Qt::AlignLeft, name);
+            }
+            painter.setPen(paint.label);
+            painter.drawText(nameBox, Qt::AlignTop | Qt::AlignLeft, name);
         }
 
         // A clip carrying effects says so, in the corner the link badge does

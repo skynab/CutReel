@@ -223,8 +223,9 @@ DeliverPanel::DeliverPanel(QWidget* parent) : QWidget{parent} {
     buildQueue(queueColumn);
     auto* queueHolder = new QWidget(split);
     queueHolder->setObjectName("deliver-side");
+    // No ceiling: at 380 the splitter left whatever it could not hand out
+    // as a dark strip beyond the queue's right edge on a wide window.
     queueHolder->setMinimumWidth(220);
-    queueHolder->setMaximumWidth(380);
     queueHolder->setLayout(queueColumn);
     split->addWidget(queueHolder);
 
@@ -597,6 +598,7 @@ void DeliverPanel::buildQueue(QVBoxLayout* into) {
     queueSummary_->setStyleSheet(
         QString("color:%1;font-size:11px").arg(theme::textAt(0.40).name(QColor::HexRgb)));
     auto* clear = new QPushButton("Clear finished", header);
+    clear->setObjectName("deliver-clear");
     clear->setProperty("flat", true);
     clear->setFixedHeight(22);
     connect(clear, &QPushButton::clicked, this, [this] {

@@ -432,6 +432,16 @@ QDockWidget[focused="true"] #dock-header { background: %SURFACE%; }
 #dock-header #chrome-viewer-bar {
     background: transparent; border: none;
 }
+/* The Color palette's page list, lifted. Its own rule below pads it ten
+   pixels top and bottom for a side list, which in a 28px header left eight
+   for the text and cut every label in half. */
+#dock-header #palette-list { padding: 0 4px; border: none; }
+#dock-header #palette-list::item { padding: 2px 8px; }
+#dock-header #section-label { color: %MUTED%; font-size: 11px; }
+/* Flat buttons in a bar shorter than the general button rule's 32px: boxed
+   to fit, or the text is drawn at the height the style wanted and lands
+   below the bar's centre line, a size larger than everything beside it. */
+#viewer-guides, #deliver-clear { padding: 2px 8px; min-height: 16px; font-size: 11px; }
 #dock-header-tab {
     color: %MUTED%; font-size: 11.5px; padding: 0 10px;
     border-bottom: 2px solid %NEUTRAL600%;
@@ -467,7 +477,8 @@ QTabBar::tab:selected { color: %TEXT%; border-bottom-color: %ACCENT%; }
 /* The preview drawn while a dock is dragged over a place it can land. */
 QRubberBand { background: %ACCENTWASH%; border: 1px solid %ACCENT%; border-radius: 6px; }
 #chrome-statusbar QLabel, #chrome-toolbar QLabel[muted="true"],
-#dock-header-tools QLabel[muted="true"], #chrome-viewer-bar QLabel[muted="true"] {
+#dock-header-tools QLabel[muted="true"], #chrome-viewer-bar QLabel[muted="true"],
+#dock-header QLabel[muted="true"] {
     color: %MUTED%; font-size: 11px;
 }
 /* A readout that can be pressed. It carries a border at rest rather than
