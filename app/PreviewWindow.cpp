@@ -23,6 +23,7 @@
 
 #include <QContextMenuEvent>
 #include <QDir>
+#include <QDockWidget>
 #include <QFont>
 #include <QFontDatabase>
 #include <QGridLayout>
@@ -31,14 +32,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
-#include <QPointer>
 #include <QProgressDialog>
 #include <QRegularExpression>
-#include <QSet>
 #include <QSlider>
 #include <QStackedWidget>
-#include <QTabBar>
-#include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <cstdint>
@@ -57,6 +54,7 @@
 #include "ClipStrip.h"
 #include "ColorManagement.h"
 #include "DeliverPanel.h"
+#include "DockHost.h"
 #include "EffectControls.h"
 #include "FrameThumb.h"
 #include "GalleryPanel.h"
@@ -100,115 +98,6 @@ QString versionText() {
 /// Enough to hold a handful of 4K frames, which is all a forward walk over a
 /// shot ever needs at once. See PreviewWindow::analyseInBackground.
 constexpr std::size_t kAnalysisCacheBytes = 64u * 1024u * 1024u;
-
-/// Passed to `dockHost_->saveState()`/`restoreState()` alongside each
-/// workspace's blob. `restoreState` refuses a blob saved under a different
-/// version on its own, so a real change to which docks exist or how they
-/// nest is retired by bumping this number, the same way the old `-vN` suffix
-/// on `layoutKey`'s string had to be bumped by hand.
-constexpr int kDockStateVersion = 1;
-
-/// Right-click and double-click on the tabs of a tabbed dock group.
-///
-/// Qt's own way to pull a tab out -- drag it clear of the strip -- did not
-/// start a drag here when tried (measured: a vertical and a diagonal drag out
-/// of the strip both only reordered or selected the tab), which left a panel
-/// docked onto another one with no way to separate them once its own header
-/// was folded into the strip. So the strip gets a menu (Float, Close) and
-/// double-click floats, the same gesture a header already answers to.
-class DockTabBarFilter : public QObject {
-public:
-    DockTabBarFilter(std::function<QDockWidget*(quintptr)> resolve,
-                     std::function<void(QDockWidget*)> dragOut, QObject* parent)
-        : QObject{parent}, resolve_{std::move(resolve)}, dragOut_{std::move(dragOut)} {}
-
-protected:
-    bool eventFilter(QObject* watched, QEvent* event) override {
-        auto* bar = qobject_cast<QTabBar*>(watched);
-        if (bar == nullptr) {
-            return false;
-        }
-        if (synthesizing_) {
-            return false;
-        }
-        if (event->type() == QEvent::MouseButtonPress) {
-            auto* mouse = static_cast<QMouseEvent*>(event);
-            pressed_ = mouse->button() == Qt::LeftButton
-                           ? dockAt(bar, bar->tabAt(mouse->position().toPoint()))
-                           : nullptr;
-            pulledOff_ = false;
-        } else if (event->type() == QEvent::MouseMove && pressed_ != nullptr) {
-            // Pulled clear of the strip, up or down: Qt's own version of this
-            // never started (see the class comment), so this is it. A sideways
-            // drag stays with the tab bar, which reorders the tabs.
-            const QPoint pos = static_cast<QMouseEvent*>(event)->position().toPoint();
-            constexpr int kPast = 12;
-            if (!pulledOff_ && (pos.y() < -kPast || pos.y() > bar->height() + kPast)) {
-                pulledOff_ = true;
-                // The strip is mid-way through moving a tab; let it finish
-                // before it loses the tab, or it is left thinking a drag is on.
-                QMouseEvent release(QEvent::MouseButtonRelease, QPointF{pos},
-                                    QPointF{bar->mapToGlobal(pos)}, Qt::LeftButton, Qt::NoButton,
-                                    Qt::NoModifier);
-                synthesizing_ = true;
-                QCoreApplication::sendEvent(bar, &release);
-                synthesizing_ = false;
-                dragOut_(pressed_);
-            }
-            if (pulledOff_) {
-                return true;
-            }
-        } else if (event->type() == QEvent::MouseButtonRelease && pulledOff_) {
-            pulledOff_ = false;
-            return true;
-        }
-        if (event->type() == QEvent::MouseButtonDblClick) {
-            auto* mouse = static_cast<QMouseEvent*>(event);
-            if (QDockWidget* dock = dockAt(bar, bar->tabAt(mouse->position().toPoint()))) {
-                floatLater(dock, mouse->globalPosition().toPoint());
-                return true;
-            }
-        } else if (event->type() == QEvent::ContextMenu) {
-            auto* menu = static_cast<QContextMenuEvent*>(event);
-            QDockWidget* dock = dockAt(bar, bar->tabAt(menu->pos()));
-            if (dock == nullptr) {
-                return false;
-            }
-            QMenu popup;
-            QAction* floatIt = popup.addAction(QObject::tr("Float"));
-            QAction* close = popup.addAction(QObject::tr("Close"));
-            close->setEnabled(dock->features().testFlag(QDockWidget::DockWidgetClosable));
-            QAction* chosen = popup.exec(menu->globalPos());
-            if (chosen == floatIt) {
-                floatLater(dock, menu->globalPos());
-            } else if (chosen == close) {
-                QTimer::singleShot(0, dock, [dock] { dock->close(); });
-            }
-            return true;
-        }
-        return false;
-    }
-
-private:
-    [[nodiscard]] QDockWidget* dockAt(QTabBar* bar, int index) const {
-        return index < 0 ? nullptr : resolve_(bar->tabData(index).value<quintptr>());
-    }
-
-    /// Deferred a turn: floating takes the tab out of the very strip whose
-    /// event is still being handled.
-    static void floatLater(QDockWidget* dock, QPoint where) {
-        QTimer::singleShot(0, dock, [dock, where] {
-            dock->setFloating(true);
-            dock->move(where - QPoint(60, 12));
-        });
-    }
-
-    std::function<QDockWidget*(quintptr)> resolve_;
-    std::function<void(QDockWidget*)> dragOut_;
-    QPointer<QDockWidget> pressed_;
-    bool pulledOff_{false};
-    bool synthesizing_{false};
-};
 
 }  // namespace
 
@@ -389,37 +278,13 @@ void PreviewWindow::createPanels() {
     source_->setMinimumWidth(source_->minimumSizeHint().width());
 }
 
-QDockWidget* PreviewWindow::makeDock(const char* objectName, const QString& title, QWidget* content,
-                                     bool closable, QWidget* headerTools) {
-    auto* dock = new QDockWidget(title, this);
-    // saveState()/restoreState() key a dock by this name, not by pointer or
-    // position -- an unnamed dock is one they silently fail to restore.
-    dock->setObjectName(QString::fromUtf8(objectName));
-    // Wrapped rather than set directly: Qt draws no border on a docked
-    // QDockWidget, so the card's lower outline and rounded corners belong to
-    // this frame (see #dock-body in Theme.cpp).
-    auto* body = new QFrame(dock);
-    body->setObjectName("dock-body");
-    auto* bodyLayout = new QVBoxLayout(body);
-    bodyLayout->setContentsMargins(1, 0, 1, 1);
-    bodyLayout->setSpacing(0);
-    bodyLayout->addWidget(content);
-    dock->setWidget(body);
-    QDockWidget::DockWidgetFeatures features =
-        QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable;
-    if (closable) {
-        features |= QDockWidget::DockWidgetClosable;
-    }
-    dock->setFeatures(features);
-    std::function<void()> onClose;
-    if (closable) {
-        onClose = [dock] { dock->close(); };
-    }
-    dock->setTitleBarWidget(chrome::buildDockHeader(dock, title, onClose, headerTools));
-    return dock;
-}
-
 void PreviewWindow::buildViewerLayout() {
+    using Pane = app::DockHost::Pane;
+    // The dock host first: every panel below goes into one of its docks. It
+    // joins the window's layout in buildWindowLayout, as page 0 of the
+    // workspace stack.
+    dockHost_ = new app::DockHost(this);
+
     // Source and program side by side, each shown or not on its own.
     //
     // Two toggles rather than two tabs, as the design draws them: comparing
@@ -455,8 +320,8 @@ void PreviewWindow::buildViewerLayout() {
     programLayout->addWidget(mixer_, 1);
     programLayout->addWidget(clipStrip_);
     programLayout->addWidget(buildTransportBar());
-    dockProgram_ = makeDock("dock-program", tr("Preview"), programColumn, true,
-                            chrome::liftFirstRow(programColumn));
+    dockHost_->addPane(Pane::Program, tr("Preview"), programColumn, true,
+                       chrome::liftFirstRow(programColumn));
 
     auto* leftColumn = new QWidget(this);
     leftColumn->setObjectName("audio-side");
@@ -469,7 +334,7 @@ void PreviewWindow::buildViewerLayout() {
     leftLayout->addWidget(stems_);
     leftLayout->addStretch(1);
     bars_.audioSide = leftColumn;
-    dockAudioSide_ = makeDock("dock-audio-side", tr("Levels"), bars_.audioSide);
+    dockHost_->addPane(Pane::AudioSide, tr("Levels"), bars_.audioSide);
 
     // The grading palette is the Color room's left column: the wheels, the
     // bars and the ramps, stacked. It used to run along the bottom, which is
@@ -484,11 +349,10 @@ void PreviewWindow::buildViewerLayout() {
     palette_->addPage(tr("Gallery"), app::icons::Glyph::Camera, gallery_->stillsPage());
     palette_->addPage(tr("LUTs"), app::icons::Glyph::FolderOpen, gallery_->lutsPage());
     gallery_->hide();
-    dockPalette_ =
-        makeDock("dock-palette", tr("Color"), palette_, true, chrome::liftFirstRow(palette_));
+    dockHost_->addPane(Pane::Palette, tr("Color"), palette_, true, chrome::liftFirstRow(palette_));
 
     // The media pane.
-    dockBin_ = makeDock("dock-bin", tr("Project"), bin_, true, chrome::liftFirstRow(bin_));
+    dockHost_->addPane(Pane::Bin, tr("Project"), bin_, true, chrome::liftFirstRow(bin_));
 
     // Scopes: read while grading, beside the picture rather than off in the
     // parameter column, which is where the design used to put them, fixed at
@@ -499,8 +363,7 @@ void PreviewWindow::buildViewerLayout() {
     // vectorscope or a waveform read at a sliver of its old width is an
     // instrument nobody can actually read.
     scopes_->setMinimumWidth(280);
-    dockScopes_ =
-        makeDock("dock-scopes", tr("Scopes"), scopes_, true, chrome::liftFirstRow(scopes_));
+    dockHost_->addPane(Pane::Scopes, tr("Scopes"), scopes_, true, chrome::liftFirstRow(scopes_));
 
     // The grade chain sits over the parameters it navigates. The two used to
     // share one fixed column with no drag handle between them on purpose --
@@ -582,14 +445,14 @@ void PreviewWindow::buildViewerLayout() {
             &PreviewWindow::applyInputLut);
     connect(colorManagement_, &app::ColorManagement::deliveryChosen, this,
             [this](const model::Sequence::Output& wanted) { setDelivery(wanted); });
-    dockGradeChain_ = makeDock("dock-grade-chain", tr("Grade Chain"), bars_.nodesBox, true,
-                               chrome::liftFirstRow(bars_.nodesBox));
+    dockHost_->addPane(Pane::GradeChain, tr("Grade Chain"), bars_.nodesBox, true,
+                       chrome::liftFirstRow(bars_.nodesBox));
 
-    dockEffects_ =
-        makeDock("dock-effects", tr("Effects"), effects_, true, chrome::liftFirstRow(effects_));
+    dockHost_->addPane(Pane::Effects, tr("Effects"), effects_, true,
+                       chrome::liftFirstRow(effects_));
 
-    dockChannel_ = makeDock("dock-channel", tr("Channel Strip"), channel_, true,
-                            chrome::liftFirstRow(channel_));
+    dockHost_->addPane(Pane::Channel, tr("Channel Strip"), channel_, true,
+                       chrome::liftFirstRow(channel_));
 
     // Floors, so no panel can be squeezed to a sliver by its neighbours. A
     // scope four pixels tall or a mixer with no meter is worse than one
@@ -757,77 +620,21 @@ void PreviewWindow::wireWorkspacePanels() {
 }
 
 void PreviewWindow::buildWindowLayout() {
-    // An embedded QMainWindow, used purely for its dock-area machinery --
-    // drag, drop, float, tab, and versioned save/restore keyed by each
-    // dock's object name. It has a parent, so it is an ordinary child widget
-    // here rather than a top-level window; PreviewWindow's own title bar,
-    // tool bar and status bar, built below, are untouched by this.
-    dockHost_ = new QMainWindow(this);
-    dockHost_->setDockNestingEnabled(true);
-    // Without these the bottom dock area only runs under the centre column,
-    // stopping short of whatever is docked to the left -- the timeline used
-    // to span the full window width under everything, and should still.
-    dockHost_->setCorner(Qt::BottomLeftCorner, Qt::BottomDockWidgetArea);
-    dockHost_->setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
-    // The panels are cards floating on a darker well, six pixels apart, as
-    // the docking mockup draws them -- the well shows through the gutters
-    // (see #dock-host and QMainWindow::separator in Theme.cpp).
-    dockHost_->setObjectName("dock-host");
-    // A tabbed group's strip belongs above its panel, as the mockup's group
-    // headers are; Qt's default puts it underneath.
-    dockHost_->setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
-    dockHost_->setContentsMargins(6, 6, 6, 6);
-    // The dock a keyboard focus sits inside is the "focused" one: its header
-    // underline and card border pick up the accent, as in the mockup.
-    connect(qApp, &QApplication::focusChanged, dockHost_, [this](QWidget*, QWidget* now) {
-        QDockWidget* focused = nullptr;
-        for (QWidget* w = now; w != nullptr && focused == nullptr; w = w->parentWidget()) {
-            focused = qobject_cast<QDockWidget*>(w);
-        }
-        if (focused == nullptr) {
-            return;
-        }
-        for (QDockWidget* dock : allDocks()) {
-            const bool on = dock == focused;
-            if (dock->property("focused").toBool() == on) {
-                continue;
-            }
-            dock->setProperty("focused", on);
-            // Only the header's own widgets and the card itself: the panel
-            // inside has nothing keyed to this property, and re-polishing a
-            // whole inspector on every click would be pure cost.
-            QList<QWidget*> restyle{dock, dock->widget()};
-            if (QWidget* header = dock->titleBarWidget()) {
-                restyle << header << header->findChildren<QWidget*>();
-            }
-            for (QWidget* w : restyle) {
-                w->style()->unpolish(w);
-                w->style()->polish(w);
-            }
-        }
-    });
-
     bars_.timelinePane = buildTimelinePane();
     // Movable and floatable like every other panel, but not closeable: no
     // workspace has ever let the timeline be taken down, and giving it a
     // close button would be a new way to lose it with no obvious way back.
-    dockTimeline_ = makeDock("dock-timeline", tr("Timeline"), bars_.timelinePane,
-                             /*closable=*/false, bars_.timelineTools);
+    QDockWidget* timelineDock =
+        dockHost_->addPane(app::DockHost::Pane::Timeline, tr("Timeline"), bars_.timelinePane,
+                           /*closable=*/false, bars_.timelineTools);
     // Qt greys a dock's Panes-menu entry unless the dock is closable. The
     // timeline gets no close button in its header (above), but the menu is
     // how it is put away and brought back.
-    dockTimeline_->setFeatures(dockTimeline_->features() | QDockWidget::DockWidgetClosable);
+    timelineDock->setFeatures(timelineDock->features() | QDockWidget::DockWidgetClosable);
 
-    applyDefaultDockLayout();
-    // Whenever a dock moves, joins or leaves a tab group, or is shown or hidden.
-    // Deferred a turn: Qt has not finished rearranging when these fire.
-    const auto resync = [this] { QTimer::singleShot(0, this, [this] { syncDockHeaders(); }); };
-    for (QDockWidget* dock : allDocks()) {
-        connect(dock, &QDockWidget::dockLocationChanged, this, resync);
-        connect(dock, &QDockWidget::topLevelChanged, this, resync);
-        connect(dock, &QDockWidget::visibilityChanged, this, resync);
-    }
-    connect(dockHost_, &QMainWindow::tabifiedDockWidgetActivated, this, resync);
+    // All nine exist now: the default arrangement, and the headers kept in
+    // step with it from here on.
+    dockHost_->finishPanes();
 
     // Deliver is not a rearrangement of the edit panels, it is a different
     // screen: presets, settings and a render queue, with no timeline. So it
@@ -849,179 +656,6 @@ void PreviewWindow::buildWindowLayout() {
     layout->addWidget(buildStatusBar());
 
     buildDockMenuActions();
-}
-
-void PreviewWindow::dragOutDock(QDockWidget* dock) {
-    // Deferred a turn: floating takes the tab out of the strip whose event is
-    // still being handled.
-    QTimer::singleShot(0, dock, [dock] {
-        dock->setFloating(true);
-        // The full header, at once: syncDockHeaders waits for the button to
-        // come up, and the drag is carried by this header.
-        if (QWidget* header = dock->titleBarWidget()) {
-            header->setProperty("collapsed", false);
-            header->setVisible(true);
-            for (const char* name : {"dock-header-tab", "dock-header-close"}) {
-                if (QWidget* part = header->findChild<QWidget*>(name)) {
-                    part->setVisible(true);
-                }
-            }
-            header->updateGeometry();
-        }
-        // Once the floating window has been laid out and shown.
-        QTimer::singleShot(30, dock, [dock] { chrome::beginDockDrag(dock, QPoint{60, 15}); });
-    });
-}
-
-void PreviewWindow::syncDockHeaders() {
-    // Qt makes a tab strip when a group forms and drops it when it dissolves,
-    // so this is where a new one is found (see DockTabBarFilter).
-    for (QTabBar* bar : dockHost_->findChildren<QTabBar*>(QString{}, Qt::FindDirectChildrenOnly)) {
-        // Otherwise a long tab name is cut short ("Grade Ch...") with the
-        // strip empty beside it.
-        bar->setElideMode(Qt::ElideNone);
-        if (!bar->property("dockTabHook").toBool()) {
-            bar->setProperty("dockTabHook", true);
-            bar->installEventFilter(new DockTabBarFilter(
-                [this](quintptr id) -> QDockWidget* {
-                    for (QDockWidget* dock : allDocks()) {
-                        if (reinterpret_cast<quintptr>(dock) == id) {
-                            return dock;
-                        }
-                    }
-                    return nullptr;
-                },
-                [this](QDockWidget* dock) { dragOutDock(dock); }, bar));
-        }
-    }
-    // Never mid-drag: querying tab groups while Qt holds a gap item in place
-    // of the dragged dock crashed inside QMainWindow's layout (Qt6Widgets,
-    // access violation, redocking panes). Try again once the button is up.
-    if (QApplication::mouseButtons() != Qt::NoButton) {
-        QTimer::singleShot(50, this, [this] { syncDockHeaders(); });
-        return;
-    }
-    for (QDockWidget* dock : allDocks()) {
-        QWidget* header = dock->titleBarWidget();
-        if (header == nullptr) {
-            continue;
-        }
-        // "Checked" rather than visible: the tabs behind the current one are
-        // hidden by Qt but still logically shown, while a dock a workspace
-        // has put away is unchecked.
-        bool sharesStrip = false;
-        for (QDockWidget* other : dockHost_->tabifiedDockWidgets(dock)) {
-            sharesStrip = sharesStrip || other->toggleViewAction()->isChecked();
-        }
-        // Three states. Alone (or floating) the header is whole. Sharing a
-        // tab strip, the strip already names the panel and closes it, so the
-        // name and close button go -- and a header with a panel's own row
-        // lifted into it (see chrome::liftFirstRow) keeps just that row,
-        // since the panel is unusable without it; one without folds away.
-        const bool whole = dock->isFloating() || !sharesStrip;
-        const bool keepRow = !whole && header->property("hasTools").toBool();
-        const bool show = whole || keepRow;
-        header->setVisible(show);
-        for (const char* name : {"dock-header-tab", "dock-header-close"}) {
-            if (QWidget* part = header->findChild<QWidget*>(name)) {
-                part->setVisible(whole);
-            }
-        }
-        // Hidden is not enough: the dock still reserves the header's
-        // sizeHint for its title area, leaving a blank band under the tab
-        // strip (see DockHeader in Widgets.cpp).
-        header->setProperty("collapsed", !show);
-        header->updateGeometry();
-    }
-}
-
-void PreviewWindow::applyDefaultDockLayout() {
-    // A floating dock ignores addDockWidget/splitDockWidget silently rather
-    // than rejoining the layout -- measured directly, driving reset-panels
-    // on a panel that had been dragged out left it floating right where it
-    // was, the one case "reset" most needs to undo. Un-floating every dock
-    // first, before rebuilding the arrangement below, is what makes this
-    // call a real reset rather than one that works only when nothing has
-    // been pulled out.
-    // Which were up going in: removing a dock from the layout hides it, and
-    // what the workspace has put away has to stay away while the arrangement
-    // is sized (below) -- shown for the sizing and hidden afterwards, a
-    // hidden group's minimum height still counted and grew the whole window
-    // past the screen, taking the timeline with it.
-    QSet<QDockWidget*> wasUp;
-    for (QDockWidget* dock : allDocks()) {
-        if (!dock->isHidden()) {
-            wasUp.insert(dock);
-        }
-        dock->setFloating(false);
-    }
-    // Then out of the layout altogether, so what is built below starts from
-    // an empty tree rather than being grafted onto whatever grouping the
-    // panes were dragged into -- the state the restoreState below, and one
-    // that crashed, would otherwise have to make sense of. They come back
-    // visible or not by the workspace's own rules (setWorkspace) and the
-    // show() below.
-    for (QDockWidget* dock : allDocks()) {
-        dockHost_->removeDockWidget(dock);
-    }
-    // A first-pass approximation of the old fixed arrangement -- audio side
-    // | palette | bin, tabbed together since at most one of the three is
-    // ever visible in a given workspace; the viewer; the grade chain over
-    // the parameters, tabbed with scopes and the channel strip; the timeline
-    // the full width of the bottom. Not a pixel-parity goal, just somewhere
-    // sane to start before anybody has dragged anything.
-    dockHost_->addDockWidget(Qt::LeftDockWidgetArea, dockBin_);
-    dockHost_->splitDockWidget(dockBin_, dockProgram_, Qt::Horizontal);
-    dockHost_->splitDockWidget(dockProgram_, dockGradeChain_, Qt::Horizontal);
-    dockHost_->splitDockWidget(dockGradeChain_, dockEffects_, Qt::Vertical);
-    dockHost_->tabifyDockWidget(dockBin_, dockPalette_);
-    dockHost_->tabifyDockWidget(dockBin_, dockAudioSide_);
-    dockHost_->tabifyDockWidget(dockGradeChain_, dockScopes_);
-    dockHost_->tabifyDockWidget(dockEffects_, dockChannel_);
-    dockHost_->addDockWidget(Qt::BottomDockWidgetArea, dockTimeline_);
-    // Back up as they were, so `resizeDocks` -- which ignores a hidden dock,
-    // and left the timeline a sliver when they were all hidden -- sees the
-    // arrangement the workspace will show. The viewer is always up: no
-    // workspace puts it away (Audio swaps its picture for the mixer inside
-    // the same dock), so nothing else would bring a closed one back.
-    for (QDockWidget* dock : allDocks()) {
-        if (wasUp.contains(dock) || dock == dockProgram_) {
-            dock->show();
-        }
-    }
-    // The ratios the deleted splitters' stretch factors used to hold: the
-    // viewer three times as wide as either side column, and the panel row
-    // three units tall against the timeline's two. `resizeDocks` wants every
-    // dock in the split named, not just the one that differs, or the sizes
-    // it does not mention are left to whatever Qt's own even split gives
-    // them.
-    dockHost_->resizeDocks({dockBin_, dockProgram_, dockGradeChain_}, {1, 3, 1}, Qt::Horizontal);
-    dockHost_->resizeDocks({dockProgram_, dockTimeline_}, {3, 2}, Qt::Vertical);
-    // Built incrementally above, a nested split can be left reporting sane,
-    // in-bounds geometry for a dock that still does not actually paint --
-    // measured directly, on a column produced by a split-inside-a-split
-    // (dockEffects_ under dockGradeChain_) specifically, on a genuinely
-    // fresh settings file. Round-tripping the whole arrangement through
-    // `saveState`/`restoreState` once, immediately after building it,
-    // forces `QMainWindow` to commit a real layout pass the same way
-    // restoring a previously-saved workspace already does -- which is why
-    // *that* path never showed the bug, only the from-scratch one.
-    dockHost_->restoreState(dockHost_->saveState(kDockStateVersion), kDockStateVersion);
-    // Reset Panels run from an already-large custom layout (as opposed to
-    // the from-scratch case the round-trip above fixes) can leave stale
-    // pixels from `monitor_` -- a QRhiWidget -- composited into the backing
-    // store where docks now smaller than before used to be: measured
-    // directly, the old frame stayed visibly bled across the Grade
-    // Chain/Scopes tab strip and the Inspector dock until an unrelated
-    // workspace switch forced a genuine full repaint. Nudging `monitor_`'s
-    // own size was not enough to reproduce that repaint. Nudging the
-    // top-level window's was, but it also briefly un-maximizes a maximized
-    // window by a pixel, leaving a sliver of desktop showing at the edge --
-    // measured directly as well. `dockHost_` is a plain child widget, not
-    // the top-level, so nudging it forces the same full repaint of the dock
-    // area without touching the real window's geometry at all.
-    dockHost_->resize(dockHost_->size() + QSize(1, 0));
-    dockHost_->resize(dockHost_->size() - QSize(1, 0));
 }
 
 void PreviewWindow::wireEditingSignals() {
@@ -3141,7 +2775,7 @@ void PreviewWindow::bindCommands() {
     // then goes through setWorkspace as usual so the visibility, the tabs
     // and the newly-reset arrangement are saved and applied together.
     actions_.bind("reset-panels", [this] {
-        applyDefaultDockLayout();
+        dockHost_->applyDefaultLayout();
         setWorkspace(workspace_);
     });
     actions_.bind("hotkeys", [this] { showHotkeys(); });
@@ -3172,12 +2806,12 @@ void PreviewWindow::buildDockMenuActions() {
     // toggleViewAction() is a checkable QAction a QDockWidget already keeps
     // in sync with its own shown/hidden/floating state -- no manual
     // aboutToShow resync needed, unlike panelAction below. The timeline is
-    // here too: it has no close button (see makeDock), but the menu is its
-    // way to be put away and to come back.
-    for (QDockWidget* dock : allDocks()) {
+    // here too: it has no close button (see buildWindowLayout), but the menu
+    // is its way to be put away and to come back.
+    for (QDockWidget* dock : dockHost_->docks()) {
         windowMenu_->addAction(dock->toggleViewAction());
     }
-    // Not a dock: the mixer is a plain sub-widget of dockProgram_'s content,
+    // Not a dock: the mixer is a plain sub-widget of the Program dock's content,
     // swapped for the viewer well by workspace rather than placed anywhere
     // of its own (see buildViewerLayout), so it keeps the older, hand-written
     // toggle instead of a QDockWidget's ready-made one.
@@ -3247,18 +2881,6 @@ void PreviewWindow::setProgramShown(bool on) {
     syncViewers();
 }
 
-QString PreviewWindow::layoutKey(const QString& workspace) {
-    // One key per workspace now, holding one QMainWindow::saveState() blob
-    // for the whole dock host -- which pane is where, tabbed with what,
-    // floating and at what geometry. Unlike the old per-splitter blobs this
-    // is keyed by each dock's object name rather than by its position in a
-    // list, so a pane added, removed or reordered does not by itself make a
-    // saved layout stale. Retiring a stale layout on a real shape change is
-    // `kDockStateVersion`'s job now, passed alongside this key to
-    // saveState()/restoreState() -- bump that constant instead of this string.
-    return QString("workspace/%1/dock").arg(workspace);
-}
-
 namespace {
 
 /// Where highlights start rolling off. The same four the delivery menu offers,
@@ -3309,7 +2931,7 @@ void PreviewWindow::setGradeTarget(app::ColorPalette::GradeTarget target) {
     // names cuts, the bin names files.
     const bool gradingFile = target == app::ColorPalette::GradeTarget::MediaFile;
     if (workspace_ == "Color") {
-        dockBin_->setVisible(gradingFile);
+        dockHost_->dock(app::DockHost::Pane::Bin)->setVisible(gradingFile);
         clipStrip_->setVisible(!gradingFile);
     }
     // The chain and the scopes are reading the other grade now, so everything
@@ -3377,13 +2999,13 @@ void PreviewWindow::chooseLayout(const QString& name) {
     if (name == "Deliver") {
         return;
     }
-    applyDefaultDockLayout();
+    dockHost_->applyDefaultLayout();
     // Again, as reset-panels does: rebuilding the arrangement can show docks
     // this workspace keeps put away, and a same-name call re-applies which
     // are up without restoring anything.
     setWorkspace(name);
     QSettings settings = makeSettings();
-    settings.setValue(layoutKey(workspace_), dockHost_->saveState(kDockStateVersion));
+    dockHost_->saveLayout(settings, workspace_);
 }
 
 void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
@@ -3407,7 +3029,7 @@ void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
     // back to it finds every dock where it was.
     if (dockHost_ != nullptr && !workspace_.isEmpty()) {
         QSettings settings = makeSettings();
-        settings.setValue(layoutKey(workspace_), dockHost_->saveState(kDockStateVersion));
+        dockHost_->saveLayout(settings, workspace_);
     }
     workspace_ = name;
     const bool colour = name == "Color";
@@ -3429,9 +3051,11 @@ void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
     // gesture that opens a file anywhere else.
     const bool gradingFile =
         colour && palette_->target() == app::ColorPalette::GradeTarget::MediaFile;
-    dockBin_->setVisible((!colour && !deliver && !audio) || gradingFile);
-    dockEffects_->setVisible(!deliver && !audio);
-    dockScopes_->setVisible(colour);
+    using Pane = app::DockHost::Pane;
+    const auto showPane = [this](Pane pane, bool on) { dockHost_->dock(pane)->setVisible(on); };
+    showPane(Pane::Bin, (!colour && !deliver && !audio) || gradingFile);
+    showPane(Pane::Effects, !deliver && !audio);
+    showPane(Pane::Scopes, colour);
     mixer_->setVisible(audio);
     // Color is a different room: the gallery replaces the bin and the grade
     // chain sits over the parameters. The timeline stays, though -- a colourist
@@ -3439,13 +3063,13 @@ void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
     // comes next and how long it is. The shot strip is the quick way along it
     // and sits under the viewer; the timeline underneath is the cut itself.
     clipStrip_->setVisible(colour && !gradingFile);
-    dockGradeChain_->setVisible(colour);
-    dockPalette_->setVisible(colour);
-    dockTimeline_->setVisible(!deliver);
+    showPane(Pane::GradeChain, colour);
+    showPane(Pane::Palette, colour);
+    showPane(Pane::Timeline, !deliver);
     // Audio is a console: the mixer takes the centre, the loudness meter
     // and the channel's chain take the sides, and the picture stands down.
-    dockAudioSide_->setVisible(audio);
-    dockChannel_->setVisible(audio);
+    showPane(Pane::AudioSide, audio);
+    showPane(Pane::Channel, audio);
     bars_.viewerWell->setVisible(!audio && !deliver);
     bars_.viewerBar->setVisible(!audio && !deliver);
     if (audio) {
@@ -3468,12 +3092,9 @@ void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
         entry.value()->setChecked(entry.key() == name);
     }
     if (switchingWorkspace && restoreLayout) {
-        QSettings settings = makeSettings();
-        if (const auto state = settings.value(layoutKey(name)).toByteArray(); !state.isEmpty()) {
-            dockHost_->restoreState(state, kDockStateVersion);
-        }
+        dockHost_->restoreLayout(makeSettings(), name);
     }
-    QTimer::singleShot(0, this, [this] { syncDockHeaders(); });
+    dockHost_->syncHeadersLater();
     updateChrome();
 }
 
@@ -3647,7 +3268,7 @@ void PreviewWindow::saveWorkspace() {
     // arrangement restored into a different set of visible panels is a
     // collapsed bin and a mixer four pixels tall.
     settings.setValue("workspace/current", workspace_);
-    settings.setValue(layoutKey(workspace_), dockHost_->saveState(kDockStateVersion));
+    dockHost_->saveLayout(settings, workspace_);
 }
 
 void PreviewWindow::restoreWorkspace() {

@@ -28,6 +28,8 @@ add_library(zaro_app_ui STATIC
     CurveEditor.h
     DeliverPanel.cpp
     DeliverPanel.h
+    DockHost.cpp
+    DockHost.h
     Document.cpp
     Document.h
     EffectControls.cpp

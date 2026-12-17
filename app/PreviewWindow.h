@@ -26,11 +26,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
-#include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QKeyEvent>
-#include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -133,6 +131,7 @@ class ChannelPanel;
 class ClipStrip;
 class ColorManagement;
 class DeliverPanel;
+class DockHost;
 class EffectControls;
 class FrameThumb;
 class GalleryPanel;
@@ -800,17 +799,6 @@ public:
     /// the source to do it.
     void showProgram() { setProgramShown(true); }
 
-    /// Where a workspace's dock arrangement is remembered.
-    ///
-    /// One key per workspace: `QMainWindow::saveState`/`restoreState` keep
-    /// the whole dock host's arrangement -- which panel is where, tabbed with
-    /// what, floating and at what geometry -- in one blob, keyed by each
-    /// dock's object name rather than by its position in a list. `restoreState`
-    /// is given `kDockStateVersion` alongside the blob and refuses a mismatch
-    /// on its own, which is what the old `-vN` suffix on this string used to
-    /// have to be bumped by hand for.
-    static QString layoutKey(const QString& workspace);
-
     /// A workspace is which panels are up. Four arrangements, because there are
     /// four things people do with an editor, and each of them wants a different
     /// half of the window: the panels a colourist needs are dead weight while
@@ -1171,53 +1159,10 @@ private:
     ActionRouter actions_{this};
     app::SourceMonitor* source_{nullptr};
 
-    /// The dock host: an embedded `QMainWindow` used purely for its dock-area
-    /// machinery (drag/drop, floating, tabbing, versioned save/restore), sat
-    /// in page 0 of `bars_.workspaceStack` in place of what used to be a fixed
-    /// pair of `QSplitter`s. `PreviewWindow` itself stays a plain `QWidget` --
-    /// its own title bar, tool bar and status bar are untouched by this.
-    QMainWindow* dockHost_{nullptr};
-    /// The nine panels that can be dragged anywhere in `dockHost_`, tabbed
-    /// together, or floated. Everything else that used to live in the old
-    /// `topSplitter_` stays a plain sub-widget of one of these (`mixer_` and
-    /// `clipStrip_` inside `dockProgram_`, for instance) rather than becoming
-    /// independently dockable -- see `buildViewerLayout`.
-    QDockWidget* dockBin_{nullptr};
-    QDockWidget* dockPalette_{nullptr};
-    QDockWidget* dockAudioSide_{nullptr};
-    QDockWidget* dockProgram_{nullptr};
-    QDockWidget* dockEffects_{nullptr};
-    QDockWidget* dockGradeChain_{nullptr};
-    QDockWidget* dockChannel_{nullptr};
-    QDockWidget* dockScopes_{nullptr};
-    QDockWidget* dockTimeline_{nullptr};
-    /// All nine, in one place, so a function that means "every dock" says so
-    /// once. Two separate call sites hand-listing the same nine pointers is
-    /// exactly how `setGradeTarget` was left toggling `bin_` instead of
-    /// `dockBin_` after the migration that introduced these: one site got
-    /// updated, the other -- itself not one of these lists, but the same
-    /// kind of duplication -- did not, and nothing caught it. Built once
-    /// `dockTimeline_` exists, so only after `buildWindowLayout` has run.
-    [[nodiscard]] std::array<QDockWidget*, 9> allDocks() const {
-        return {dockBin_,        dockPalette_, dockAudioSide_, dockProgram_, dockEffects_,
-                dockGradeChain_, dockChannel_, dockScopes_,    dockTimeline_};
-    }
-    /// Wrap one panel for `dockHost_`: an object name (for
-    /// `QMainWindow::saveState`, which keys by name), a title, the content,
-    /// and whether the content already draws its own header (see
-    /// `chrome::buildDockHeader`). Closeable unless `closable` is false.
-    QDockWidget* makeDock(const char* objectName, const QString& title, QWidget* content,
-                          bool closable = true, QWidget* headerTools = nullptr);
-    /// Rebuild the shipped default arrangement of the nine docks above, for a
-    /// first run and for "reset-panels".
-    void applyDefaultDockLayout();
-    /// Hide the per-dock header on any dock sharing a tab strip with another
-    /// shown one -- the strip is that group's header -- and show it again on
-    /// a dock alone in its group, or floating.
-    void syncDockHeaders();
-    /// A tab has been pulled off its strip with the pointer still down: float
-    /// its dock and carry on dragging it by its header.
-    void dragOutDock(QDockWidget* dock);
+    /// Where the panels sit, and how they are arranged: the nine docks, the
+    /// default layout and each workspace's saved one. Page 0 of
+    /// `bars_.workspaceStack`. See DockHost.h.
+    app::DockHost* dockHost_{nullptr};
 
     /// The chrome. None of it owns anything: every one of these is a child of
     /// the window, and Qt deletes them with it.
