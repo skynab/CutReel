@@ -21,22 +21,22 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QPushButton;
-class QToolButton;
 class QLabel;
 class QButtonGroup;
 class QFrame;
 class QScrollArea;
-class QSlider;
 
 #include "zaro/ui/SequenceBinding.h"
 
 namespace zaro::app::inspector {
 class AnglesGroup;
 class ClipGroup;
+class ClipTarget;
 class EffectsGroup;
 class KeyGroup;
 class MaskGroup;
 class NestedGroup;
+class ParamRows;
 class ProcessingGroup;
 class SecondaryGroup;
 class TrackPage;
@@ -188,53 +188,6 @@ signals:
     void removeTransitionRequested();
 
 private:
-    /// One animatable parameter: its slider and spin box, its stopwatch, and
-    /// the button that adds or removes a keyframe at the playhead.
-    struct Row {
-        model::Param param{};
-        /// The form this row was added to, and the widget holding its controls.
-        /// Kept so a row can be hidden on its own: an adjustment layer has an
-        /// opacity and a blend mode but no position, and greying out four
-        /// fields it can never use says less than not drawing them.
-        ///
-        /// Hidden through `QFormLayout::setRowVisible` rather than by hiding
-        /// the two widgets, because a form leaves the row's spacing behind
-        /// when its contents are merely invisible -- which reads as a gap
-        /// somebody forgot to fill.
-        QFormLayout* form{nullptr};
-        QWidget* line{nullptr};
-        /// This row's name, so it can be marked when the clips in a
-        /// multi-selection do not agree about the value.
-        QLabel* label{nullptr};
-        QSlider* slider{nullptr};
-        QDoubleSpinBox* spin{nullptr};
-        QToolButton* stopwatch{nullptr};
-        QToolButton* keyframe{nullptr};
-        /// What this row's slider spans, which is not always what its spin box
-        /// allows. See `SliderSpan`.
-        double sliderLo{0.0};
-        double sliderHi{1.0};
-    };
-
-    /// What a row's slider spans, when that is not what its spin box allows.
-    ///
-    /// Most parameters have one range and it is both: opacity is 0 to 1
-    /// wherever you ask. The exceptions are the ones whose spin box range is a
-    /// guard rail rather than a working range -- position is clamped at
-    /// ±100000px so that a number nobody meant cannot corrupt a transform, and
-    /// a slider across two hundred thousand pixels moves by six hundred of them
-    /// per pixel of travel, which is not a control. So the slider covers what
-    /// people actually work in and the spin box still takes the rest.
-    ///
-    /// The cost is that a value outside the span pins the knob to the end
-    /// while the number beside it says something else. That is the honest
-    /// display of "further than this control goes", and it is why the number
-    /// is next to it.
-    struct SliderSpan {
-        double lo{0.0};
-        double hi{1.0};
-    };
-
     // Construction. The panel is eight groups of parameters and a scroll
     // area around them; the constructor was six hundred and forty-six lines
     // because it built all of them in one go. Split in strict source order,
@@ -324,17 +277,10 @@ private:
     /// writers need it because a multi-selection edit reads each clip's own
     /// state, not the primary's.
     [[nodiscard]] const model::Clip* clipAt(model::TrackId track, model::ClipId clip) const;
-    /// The playhead in the selected clip's source time, or nothing if the
-    /// playhead is not over the clip. A keyframe outside the clip's own range
-    /// is unreachable and undeletable from the panel, so the buttons that would
-    /// create one are disabled there instead.
-    [[nodiscard]] std::optional<time::RationalTime> keyframeTime() const;
-    void addRow(QFormLayout* form, const QString& label, model::Param param, QDoubleSpinBox* spin,
-                std::optional<SliderSpan> span = {});
-    void pushParameter(model::Param param, double value);
-    void toggleAnimated(model::Param param, bool on);
-    void toggleKeyframe(model::Param param);
-    void applyKeyframeButtons();
+    /// Where an animatable row sends a value when its parameter does not
+    /// animate: to the writer of the transform, correction or level it is part
+    /// of. See inspector/ParamRows.h.
+    void writeStaticParameter(model::Param param);
     void pushTransform();
     void pushAudio();
     void pushColor();
@@ -343,14 +289,6 @@ private:
     void pushLut(const model::LutRef& lut);
     void pushGraphic();
     void applyToWidgets();
-    /// Put every row's knob where its value is.
-    ///
-    /// Explicit rather than left to the spin box's `valueChanged`, because that
-    /// does not fire when a value is written that the box already held -- which
-    /// is most of them, most of the time. Relying on it leaves every parameter
-    /// still at its default showing a knob parked at the left end, saying
-    /// something the number beside it flatly contradicts.
-    void applySliders();
     void setEditingEnabled(bool enabled);
 
     model::Project* project_{nullptr};
@@ -370,28 +308,13 @@ private:
     /// current state, and that state is different for each of them.
     void applyToSelection(
         const std::function<Result<edit::CommandPtr>(model::TrackId, model::ClipId)>& build);
-    /// Whether every selected clip agrees about a parameter's value at the
-    /// playhead. A row whose clips disagree is marked rather than silently
-    /// showing one of them.
-    [[nodiscard]] bool selectionAgreesOn(model::Param param) const;
-    /// Put a `*` on the rows the selection does not agree about, and take it
-    /// off again when it does.
-    void markDisagreements();
     time::RationalTime position_;
-    std::vector<Row> rows_;
+    /// Every animatable row, whichever group it sits in. See ParamRows.h.
+    inspector::ParamRows* paramRows_{nullptr};
 
     /// True while the panel is writing values into its own widgets, so their
     /// change signals do not bounce straight back into the model.
     bool updating_{false};
-
-    /// True while a row's slider and its spin box are copying a value to each
-    /// other, so the second one does not send it back.
-    ///
-    /// Distinct from `updating_`, which stops a value reaching the model at
-    /// all. This one has to let it through: dragging a slider *is* an edit, and
-    /// it reaches the model by way of the spin box, which is the one place that
-    /// rounds and clamps a value the way the panel displays it.
-    bool syncing_{false};
 
     Pane pane_{Pane::Inspector};
     QFrame* tabBar_{nullptr};
@@ -590,13 +513,13 @@ private:
     /// The repair. The one clip group that stays up for a multi-selection,
     /// and so writes to every selected clip.
     inspector::ProcessingGroup* processing_{nullptr};
-    /// All of them, so binding, selecting and moving the playhead reach every
-    /// one by saying so once.
-    std::vector<inspector::ClipGroup*> clipGroups_;
-    /// Connect what a clip group reports, and add it to the list.
-    void adoptClipGroup(inspector::ClipGroup* group);
+    /// Every clip group, and the rows, so binding, selecting and moving the
+    /// playhead reach every one of them by saying so once.
+    std::vector<inspector::ClipTarget*> clipTargets_;
+    /// Connect what a target reports, and add it to the list.
+    void adopt(inspector::ClipTarget* target);
     /// Which clips the panel is about -- the primary, and the rest of the
-    /// selection -- told to every clip group with it.
+    /// selection -- told to every target with it.
     void setClipSelection(model::TrackId track, model::ClipId clip,
                           std::vector<edit::ClipRef> others = {});
 };
