@@ -130,6 +130,8 @@ add_library(zaro_app_ui STATIC
     inspector/ClipGroup.h
     inspector/ClipTarget.cpp
     inspector/ClipTarget.h
+    inspector/ColourGroup.cpp
+    inspector/ColourGroup.h
     inspector/EffectsGroup.cpp
     inspector/EffectsGroup.h
     inspector/Fields.cpp
@@ -140,6 +142,8 @@ add_library(zaro_app_ui STATIC
     inspector/KeyGroup.h
     inspector/MaskGroup.cpp
     inspector/MaskGroup.h
+    inspector/MotionGroup.cpp
+    inspector/MotionGroup.h
     inspector/NestedGroup.cpp
     inspector/NestedGroup.h
     inspector/ParamRows.cpp

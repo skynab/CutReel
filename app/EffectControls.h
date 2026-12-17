@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QWidget>
-#include <array>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -12,11 +11,7 @@
 #include "zaro/core/model/Project.h"
 #include "zaro/core/render/FrameSource.h"
 
-#include "CurveEditor.h"
-
 class QCheckBox;
-class QComboBox;
-class QDoubleSpinBox;
 class QFormLayout;
 class QPushButton;
 class QLabel;
@@ -31,10 +26,12 @@ class AnglesGroup;
 class AudioGroup;
 class ClipGroup;
 class ClipTarget;
+class ColourGroup;
 class EffectsGroup;
 class GraphicGroup;
 class KeyGroup;
 class MaskGroup;
+class MotionGroup;
 class NestedGroup;
 class ParamRows;
 class ProcessingGroup;
@@ -196,22 +193,19 @@ private:
     //
     // The colour group is the one seam that is not tidy: the wheels and the
     // vignette belong in it, but are built after the three groups that follow
-    // it, so buildColourGroup hands its form back and the constructor passes
-    // it on. Straightening that means changing the order widgets are created
-    // in, which changes tab order -- worth doing, separately and on purpose.
+    // it, so the constructor asks the colour group to add them there.
+    // Straightening that means changing the order widgets are created in,
+    // which changes tab order -- worth doing, separately and on purpose. Motion
+    // has the same constraint on its blend list; see MotionGroup.h.
 
-    /// The spin boxes, the blend list and the enable box: every parameter
-    /// widget the groups below arrange, made before any of them.
+    /// Motion's fields and blend list, and the enable box: the widgets that
+    /// were always made before any group.
     void createParameterWidgets();
     void buildMotionGroup();
-    /// Returns the colour group's form, which addWheelsTo and addVignetteTo
-    /// finish once the groups built between them are done.
-    QFormLayout* buildColourGroup();
+    void buildColourGroup();
     void buildSecondaryGroup();
     void buildMaskGroup();
     void buildEffectsGroup();
-    void addWheelsTo(QFormLayout* colourForm);
-    void addVignetteTo(QFormLayout* colourForm);
     void buildKeyGroup();
     void buildGraphicGroup();
     /// The typography of a text layer: what it says, and in what.
@@ -282,11 +276,6 @@ private:
     /// animate: to the writer of the transform, correction or level it is part
     /// of. See inspector/ParamRows.h.
     void writeStaticParameter(model::Param param);
-    void pushTransform();
-    void pushColor();
-    void pushCurves(const model::ToneCurves& curves, bool committed);
-    void pushColorCurves(const model::ColorCurves& curves, bool committed);
-    void pushLut(const model::LutRef& lut);
     void applyToWidgets();
     void setEditingEnabled(bool enabled);
 
@@ -354,77 +343,8 @@ private:
     /// implementation, which is what each answer shows.
     std::optional<model::ClipKind> kind_;
 
-    QDoubleSpinBox* positionX_{nullptr};
-    QDoubleSpinBox* positionY_{nullptr};
-    QDoubleSpinBox* scaleX_{nullptr};
-    QDoubleSpinBox* scaleY_{nullptr};
-    QDoubleSpinBox* rotation_{nullptr};
-    QDoubleSpinBox* anchorX_{nullptr};
-    QDoubleSpinBox* anchorY_{nullptr};
-    /// How much of each edge of the source is cut away, as a percentage of
-    /// that side. Four fields rather than a rectangle, because that is how
-    /// somebody works: one edge at a time, against what is on screen.
-    QDoubleSpinBox* cropLeft_{nullptr};
-    QDoubleSpinBox* cropRight_{nullptr};
-    QDoubleSpinBox* cropTop_{nullptr};
-    QDoubleSpinBox* cropBottom_{nullptr};
-    QDoubleSpinBox* opacity_{nullptr};
-    QComboBox* blend_{nullptr};
-    QDoubleSpinBox* temperature_{nullptr};
-    QDoubleSpinBox* tint_{nullptr};
-    QDoubleSpinBox* exposure_{nullptr};
-    QDoubleSpinBox* contrast_{nullptr};
-    QDoubleSpinBox* saturation_{nullptr};
     QCheckBox* enabled_{nullptr};
-    QWidget* videoGroup_{nullptr};
-    CurveEditor* curves_{nullptr};
-    /// Held so `revealStage` can scroll to it, and so the panel can grey it
-    /// out and hide it for a clip that is not video.
-    QWidget* colourGroup_{nullptr};
-    /// The colour group's form and the rows in it that belong to one clip
-    /// rather than to a value: the curve editor, the LUT, the wheels, the
-    /// vignette. Hidden for a multi-selection -- see `applyPaneVisibility`.
-    QFormLayout* colourForm_{nullptr};
-    QWidget* lutRow_{nullptr};
-    QWidget* wheelsBox_{nullptr};
     QScrollArea* scroll_{nullptr};
-    QPushButton* pin_{nullptr};
-    QPushButton* unpin_{nullptr};
-    QPushButton* reframe_{nullptr};
-    QPushButton* stabilise_{nullptr};
-    QPushButton* unstabilise_{nullptr};
-    /// The rows of Motion that only mean something for a clip with a file
-    /// behind it: pinning, auto-reframe, stabilisation, and retiming. Held as
-    /// widgets rather than layouts so they can be hidden for a clip that
-    /// generates what it shows.
-    QFormLayout* motionMediaForm_{nullptr};
-    QWidget* pinRow_{nullptr};
-    QWidget* stabiliseRow_{nullptr};
-    QWidget* remapRow_{nullptr};
-    QWidget* speedRow_{nullptr};
-
-    /// How fast the clip plays, as a percentage, and which way.
-    ///
-    /// Not stored on the clip -- speed is the ratio between its two ranges, so
-    /// this reads `Clip::speed` and writes through `edit::makeSetSpeed`, which
-    /// restretches the timeline range and ripples what follows. Which is why
-    /// it is not a `Row`: it has no keyframes, and it changes how long the clip
-    /// is rather than what it looks like.
-    QDoubleSpinBox* speed_{nullptr};
-    QCheckBox* reverse_{nullptr};
-    void pushSpeed();
-
-    QPushButton* lutLoad_{nullptr};
-    QPushButton* lutClear_{nullptr};
-    QPushButton* lutSave_{nullptr};
-    void saveLookAsCube();
-    QLabel* lutName_{nullptr};
-    QDoubleSpinBox* lutAmount_{nullptr};
-    /// Time remapping: a switch rather than a stopwatch, because a remap that
-    /// is not keyframed is not a remap -- see model::Param::TimeRemap.
-    QCheckBox* timeRemap_{nullptr};
-    QPushButton* freeze_{nullptr};
-
     /// The track page: what a track is, rather than what is on it. Its own
     /// selection, never valid at the same time as `clip_`. See TrackPage.h.
     inspector::TrackPage* trackPage_{nullptr};
@@ -440,18 +360,11 @@ private:
     /// Fill the transition page, and the identity row above it, from the model.
     void applyTransition();
 
-    /// Shadows, midtones and highlights: offset, power and slope per channel.
-    std::array<QDoubleSpinBox*, 9> wheels_{};
-    void pushWheels();
-
-    QDoubleSpinBox* vignetteAmount_{nullptr};
-    QDoubleSpinBox* vignetteMidpoint_{nullptr};
-    QDoubleSpinBox* vignetteFeather_{nullptr};
-    QDoubleSpinBox* vignetteRoundness_{nullptr};
-    void pushVignette();
-
     /// The groups that each read and write one part of a clip -- see
     /// ClipGroup.h.
+    inspector::MotionGroup* motion_{nullptr};
+    /// Held so `revealStage` can scroll to it and its stages.
+    inspector::ColourGroup* colour_{nullptr};
     inspector::SecondaryGroup* secondary_{nullptr};
     inspector::MaskGroup* mask_{nullptr};
     inspector::KeyGroup* key_{nullptr};

@@ -2,42 +2,35 @@
 
 #include <QButtonGroup>
 #include <QCheckBox>
-#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QEvent>
-#include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMargins>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <algorithm>
-#include <cmath>
-#include <cstdint>
-#include <fstream>
 
 #include "zaro/core/edit/Operations.h"
-#include "zaro/core/model/ColorCorrection.h"
-#include "zaro/core/render/BakeLut.h"
 
 #include "Icons.h"
-#include "Say.h"
 #include "Theme.h"
 #include "inspector/AnglesGroup.h"
 #include "inspector/AudioGroup.h"
 #include "inspector/ClipEdits.h"
+#include "inspector/ColourGroup.h"
 #include "inspector/EffectsGroup.h"
 #include "inspector/Fields.h"
 #include "inspector/GraphicGroup.h"
 #include "inspector/KeyGroup.h"
 #include "inspector/MaskGroup.h"
+#include "inspector/MotionGroup.h"
 #include "inspector/NestedGroup.h"
 #include "inspector/ParamRows.h"
 #include "inspector/ProcessingGroup.h"
@@ -188,16 +181,16 @@ EffectControls::EffectControls(QWidget* parent) : QWidget{parent} {
     // the vignette belong in it but are made after the groups that follow it.
     // Kept that way deliberately -- the rows land in the same places, and the
     // widgets are created in the same order, so this is a move and not a
-    // rearrangement.
+    // rearrangement. See MotionGroup.h and ColourGroup.h.
     buildHeader();
     createParameterWidgets();
     buildMotionGroup();
-    QFormLayout* colourForm = buildColourGroup();
+    buildColourGroup();
     buildSecondaryGroup();
     buildMaskGroup();
     buildEffectsGroup();
-    addWheelsTo(colourForm);
-    addVignetteTo(colourForm);
+    colour_->addWheels();
+    colour_->addVignette();
     buildKeyGroup();
     buildGraphicGroup();
     buildTextGroup();
@@ -212,258 +205,33 @@ EffectControls::EffectControls(QWidget* parent) : QWidget{parent} {
 }
 
 void EffectControls::createParameterWidgets() {
-    positionX_ = makeSpin(-100000.0, 100000.0, 1.0, 1, " px");
-    positionY_ = makeSpin(-100000.0, 100000.0, 1.0, 1, " px");
-    scaleX_ = makeSpin(-100.0, 100.0, 0.01, 3);
-    scaleY_ = makeSpin(-100.0, 100.0, 0.01, 3);
-    rotation_ = makeSpin(-3600.0, 3600.0, 1.0, 2, QString::fromUtf8("°"));
-    anchorX_ = makeSpin(-100000.0, 100000.0, 1.0, 1, " px");
-    anchorY_ = makeSpin(-100000.0, 100000.0, 1.0, 1, " px");
-    opacity_ = makeSpin(0.0, 1.0, 0.01, 3);
-    // Percentages of the side each one cuts, which is what makes a crop mean
-    // the same thing to a 4K master and to the proxy standing in for it. One
-    // decimal: a tenth of a percent of a 4K frame is four pixels, which is
-    // finer than anybody crops by hand and fine enough for an animated one.
-    cropLeft_ = makeSpin(0.0, 100.0, 1.0, 1, " %");
-    cropRight_ = makeSpin(0.0, 100.0, 1.0, 1, " %");
-    cropTop_ = makeSpin(0.0, 100.0, 1.0, 1, " %");
-    cropBottom_ = makeSpin(0.0, 100.0, 1.0, 1, " %");
-
-    blend_ = new QComboBox(this);
-    for (const model::BlendMode mode : {model::BlendMode::Normal, model::BlendMode::Add,
-                                        model::BlendMode::Multiply, model::BlendMode::Screen}) {
-        blend_->addItem(QString::fromUtf8(model::toString(mode)), static_cast<int>(mode));
-    }
-
-    // The units a panel shows, not the ones the arithmetic wants: stops for
-    // exposure, -100..100 for the rest, 100 for neutral saturation.
-    temperature_ = makeSpin(-100.0, 100.0, 1.0, 1);
-    tint_ = makeSpin(-100.0, 100.0, 1.0, 1);
-    // "EV" rather than "stops": the same unit, and it fits in the field. A
-    // suffix that gets cut off reads as a different number, not as a shorter
-    // label.
-    exposure_ = makeSpin(-6.0, 6.0, 0.1, 2, " EV");
-    contrast_ = makeSpin(-100.0, 100.0, 1.0, 1);
-    saturation_ = makeSpin(0.0, 200.0, 1.0, 1);
+    // Motion's fields and its blend list, which were always made here, before
+    // the Motion box -- see MotionGroup.h. The colour fields used to be made
+    // here too; they have no parent until a row takes them, so where they are
+    // made does not change the order anything joins the panel in.
+    motion_ = new inspector::MotionGroup(this);
+    adopt(motion_);
 
     enabled_ = new QCheckBox("Enabled", this);
     enabled_->setObjectName("clip-enabled");
 }
 
 void EffectControls::buildMotionGroup() {
-    auto* motion = new QGroupBox("Motion", this);
-    auto* motionForm = new QFormLayout(motion);
-    // The spans the sliders cover, where that is not the whole range the spin
-    // box accepts. See `SliderSpan`: these ranges are what somebody drags
-    // across, and the field beside each one still takes anything.
-    //
-    // Position and anchor reach a frame off either side of a 4K timeline, which
-    // is as far as a clip can go and still be partly on screen. Scale stops at
-    // 4x, and a flip is typed rather than dragged to -- there is no travel
-    // between -1 and 1 worth spending half the control on. Rotation is one turn
-    // each way; the spin box winds on past it for an animation that spins.
-    constexpr inspector::SliderSpan kFrameSpan{-4000.0, 4000.0};
-    constexpr inspector::SliderSpan kScaleSpan{0.0, 4.0};
-    constexpr inspector::SliderSpan kTurnSpan{-360.0, 360.0};
-
-    paramRows_->add(motionForm, "Position X", model::Param::PositionX, positionX_, kFrameSpan);
-    paramRows_->add(motionForm, "Position Y", model::Param::PositionY, positionY_, kFrameSpan);
-    paramRows_->add(motionForm, "Scale X", model::Param::ScaleX, scaleX_, kScaleSpan);
-    paramRows_->add(motionForm, "Scale Y", model::Param::ScaleY, scaleY_, kScaleSpan);
-    paramRows_->add(motionForm, "Rotation", model::Param::RotationDegrees, rotation_, kTurnSpan);
-    paramRows_->add(motionForm, "Anchor X", model::Param::AnchorX, anchorX_, kFrameSpan);
-    paramRows_->add(motionForm, "Anchor Y", model::Param::AnchorY, anchorY_, kFrameSpan);
-    // Under the geometry that moves the picture and above the opacity that
-    // fades it, because that is the order the three are reached in: crop the
-    // shot to the part worth keeping, place it, then decide how solid it is.
-    // Fitting several pictures into one frame is exactly that sequence, and it
-    // is what these four rows are here for.
-    paramRows_->add(motionForm, "Crop left", model::Param::CropLeft, cropLeft_);
-    paramRows_->add(motionForm, "Crop right", model::Param::CropRight, cropRight_);
-    paramRows_->add(motionForm, "Crop top", model::Param::CropTop, cropTop_);
-    paramRows_->add(motionForm, "Crop bottom", model::Param::CropBottom, cropBottom_);
-    paramRows_->add(motionForm, "Opacity", model::Param::Opacity, opacity_);
-    // Blend has no stopwatch: it is a mode rather than a quantity, and there is
-    // no meaningful value halfway between Multiply and Screen.
-    motionForm->addRow("Blend", blend_);
-
-    // Pinning sits with Motion for the same reason stabilisation does: what it
-    // changes is where the picture ends up.
-    pin_ = new QPushButton("Pin to clip below", this);
-    pin_->setObjectName("pin-to-clip");
-    pin_->setToolTip("Follow the position and scale of whatever is under this at the playhead");
-    unpin_ = new QPushButton("Unpin", this);
-    unpin_->setObjectName("unpin");
-    pinRow_ = new QWidget(this);
-    auto* pinRow = new QHBoxLayout(pinRow_);
-    pinRow->setContentsMargins(0, 0, 0, 0);
-    pinRow->addWidget(pin_);
-    pinRow->addWidget(unpin_);
-    motionForm->addRow(pinRow_);
-    connect(pin_, &QPushButton::clicked, this, [this] { emit pinRequested(); });
-    connect(unpin_, &QPushButton::clicked, this, [this] { emit unpinRequested(); });
-
-    // Stabilisation sits with Motion because that is what it changes, and next
-    // to its own undo because an analysis somebody cannot throw away is one
-    // they will not risk running.
-    reframe_ = new QPushButton("Auto-reframe", this);
-    reframe_->setObjectName("auto-reframe");
-    reframe_->setToolTip("Fill the sequence's frame with this shot, following what is in it");
-    motionForm->addRow(reframe_);
-    connect(reframe_, &QPushButton::clicked, this, [this] { emit reframeRequested(); });
-    // Remembered so `applyPaneVisibility` can hide the whole run of media-only
-    // rows together. Auto-reframe follows what is *in* a shot; there is nothing
-    // in a rectangle to follow.
-    motionMediaForm_ = motionForm;
-
-    stabilise_ = new QPushButton("Stabilise", this);
-    stabilise_->setObjectName("stabilise");
-    stabilise_->setToolTip("Analyse this clip's own frames and hold the picture still");
-    unstabilise_ = new QPushButton("Clear", this);
-    unstabilise_->setObjectName("stabilise-clear");
-    unstabilise_->setToolTip("Throw the stabilisation away and put the framing back");
-    stabiliseRow_ = new QWidget(this);
-    auto* stabiliseRow = new QHBoxLayout(stabiliseRow_);
-    stabiliseRow->setContentsMargins(0, 0, 0, 0);
-    stabiliseRow->addWidget(stabilise_);
-    stabiliseRow->addWidget(unstabilise_);
-    motionForm->addRow(stabiliseRow_);
-    connect(stabilise_, &QPushButton::clicked, this, [this] { emit stabiliseRequested(); });
-    connect(unstabilise_, &QPushButton::clicked, this,
-            [this] { emit clearStabilisationRequested(); });
-
-    // Time remapping is a switch, not a stopwatch. Every other parameter has a
-    // value the clip holds when nothing is animated; a remap that is not
-    // animated is the clip's ordinary mapping, so there is nothing for a
-    // stopwatch to turn off *to*.
-    timeRemap_ = new QCheckBox("Time remap", this);
-    timeRemap_->setObjectName("time-remap");
-    timeRemap_->setToolTip("Pick which frame shows when, with keyframes");
-    freeze_ = new QPushButton("Freeze here", this);
-    freeze_->setObjectName("freeze-frame");
-    freeze_->setToolTip("Hold the frame under the playhead for the whole clip");
-    // Constant speed, above the varying kind. A clip plays at one rate or it
-    // plays at a curve, and the two controls sit together because that is one
-    // decision made two ways.
-    speed_ = makeSpin(1.0, 10000.0, 5.0, 1, " %");
-    speed_->setObjectName("clip-speed");
-    speed_->setToolTip("How fast this clip plays. Whatever follows it on the track moves to suit");
-    reverse_ = new QCheckBox("Reverse", this);
-    reverse_->setObjectName("clip-reverse");
-    reverse_->setToolTip("Play the clip backwards");
-    speedRow_ = new QWidget(this);
-    auto* speedRow = new QHBoxLayout(speedRow_);
-    speedRow->setContentsMargins(0, 0, 0, 0);
-    speedRow->addWidget(speed_, 1);
-    speedRow->addWidget(reverse_);
-    motionForm->addRow("Speed", speedRow_);
-    connect(speed_, &QDoubleSpinBox::valueChanged, this, [this] { pushSpeed(); });
-    connect(reverse_, &QCheckBox::toggled, this, [this] { pushSpeed(); });
-
-    remapRow_ = new QWidget(this);
-    auto* remapRow = new QHBoxLayout(remapRow_);
-    remapRow->setContentsMargins(0, 0, 0, 0);
-    remapRow->addWidget(timeRemap_);
-    remapRow->addWidget(freeze_);
-    motionForm->addRow(remapRow_);
-    connect(timeRemap_, &QCheckBox::toggled, this, [this](bool on) {
-        if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-            return;
-        }
-        auto built = edit::makeSetTimeRemapped(*project_, {sequenceId_, track_}, clip_, on);
-        if (!built) {
-            return;
-        }
-        commands_->execute(*project_, std::move(*built));
-        commands_->breakMerge();
-        applyToWidgets();
-        emit edited();
-    });
-    connect(freeze_, &QPushButton::clicked, this, [this] {
-        if (commands_ == nullptr || !clip_.isValid()) {
-            return;
-        }
-        auto built = edit::makeFreezeFrame(*project_, {sequenceId_, track_}, clip_, position_);
-        if (!built) {
-            return;
-        }
-        commands_->execute(*project_, std::move(*built));
-        commands_->breakMerge();
-        applyToWidgets();
-        emit edited();
-    });
-    videoGroup_ = motion;
-    motion->setObjectName("inspector-group-motion");
+    motion_->build(*paramRows_);
+    connect(motion_, &inspector::MotionGroup::pinRequested, this, &EffectControls::pinRequested);
+    connect(motion_, &inspector::MotionGroup::unpinRequested, this,
+            &EffectControls::unpinRequested);
+    connect(motion_, &inspector::MotionGroup::reframeRequested, this,
+            &EffectControls::reframeRequested);
+    connect(motion_, &inspector::MotionGroup::stabiliseRequested, this,
+            &EffectControls::stabiliseRequested);
+    connect(motion_, &inspector::MotionGroup::clearStabilisationRequested, this,
+            &EffectControls::clearStabilisationRequested);
 }
 
-QFormLayout* EffectControls::buildColourGroup() {
-    auto* colour = new QGroupBox("Colour", this);
-    colourGroup_ = colour;
-    colour->setObjectName("inspector-group-colour");
-    auto* colourForm = new QFormLayout(colour);
-    colourForm_ = colourForm;
-    paramRows_->add(colourForm, "Temperature", model::Param::Temperature, temperature_);
-    paramRows_->add(colourForm, "Tint", model::Param::Tint, tint_);
-    paramRows_->add(colourForm, "Exposure", model::Param::Exposure, exposure_);
-    paramRows_->add(colourForm, "Contrast", model::Param::Contrast, contrast_);
-    paramRows_->add(colourForm, "Saturation", model::Param::Saturation, saturation_);
-    curves_ = new CurveEditor(this);
-    colourForm->addRow(curves_);
-    connect(curves_, &CurveEditor::curvesChanged, this,
-            [this](const model::ToneCurves& changed, bool committed) {
-                pushCurves(changed, committed);
-            });
-    connect(curves_, &CurveEditor::colorCurvesChanged, this,
-            [this](const model::ColorCurves& changed, bool committed) {
-                pushColorCurves(changed, committed);
-            });
-
-    // A look LUT. Shown inside the colour group, between the primary and the
-    // curves, which is where it is applied.
-    lutName_ = new QLabel("No LUT", this);
-    lutName_->setObjectName("lut-name");
-    lutLoad_ = new QPushButton("Load LUT...", this);
-    lutClear_ = new QPushButton("Clear", this);
-    lutSave_ = new QPushButton("Save look…", this);
-    lutSave_->setObjectName("save-look");
-    lutSave_->setToolTip("Write this clip's grade out as a .cube");
-    lutAmount_ = makeSpin(0.0, 1.0, 0.05, 3);
-    lutAmount_->setObjectName("lut-amount");
-
-    auto* lutRow = new QWidget(this);
-    auto* lutLayout = new QHBoxLayout(lutRow);
-    lutLayout->setContentsMargins(0, 0, 0, 0);
-    lutLayout->addWidget(lutLoad_);
-    lutLayout->addWidget(lutClear_);
-    lutLayout->addWidget(lutSave_);
-    lutRow_ = lutRow;
-    colourForm->addRow(lutRow);
-    colourForm->addRow(lutName_);
-    colourForm->addRow("LUT amount", lutAmount_);
-
-    connect(lutLoad_, &QPushButton::clicked, this, [this] {
-        const QString chosen = QFileDialog::getOpenFileName(this, "Open a .cube LUT", {},
-                                                            "Cube LUTs (*.cube);;All files (*)");
-        if (chosen.isEmpty()) {
-            return;
-        }
-        model::LutRef lut;
-        lut.path = chosen.toStdString();
-        lut.amount = lutAmount_->value();
-        pushLut(lut);
-    });
-    connect(lutClear_, &QPushButton::clicked, this, [this] { pushLut(model::LutRef{}); });
-    connect(lutSave_, &QPushButton::clicked, this, [this] { saveLookAsCube(); });
-    connect(lutAmount_, &QDoubleSpinBox::valueChanged, this, [this](double amount) {
-        const model::Clip* clip = selectedClip();
-        if (updating_ || clip == nullptr || clip->lut.path.empty()) {
-            return;
-        }
-        model::LutRef lut = clip->lut;
-        lut.amount = amount;
-        pushLut(lut);
-    });
-    return colourForm;
+void EffectControls::buildColourGroup() {
+    colour_ = new inspector::ColourGroup(this, *paramRows_);
+    adopt(colour_);
 }
 
 void EffectControls::buildSecondaryGroup() {
@@ -500,53 +268,6 @@ void EffectControls::setClipSelection(model::TrackId track, model::ClipId clip,
 void EffectControls::buildEffectsGroup() {
     effectStack_ = new inspector::EffectsGroup(this);
     adopt(effectStack_);
-}
-
-void EffectControls::addWheelsTo(QFormLayout* colourForm) {
-    // The three wheels. Nine numbers rather than three pucks: the arithmetic
-    // is what makes a grade, and a puck is a way of typing two of these at
-    // once. The engine is an ASC CDL either way -- see model::ColorWheels --
-    // so a circular control can be put in front of exactly these values later
-    // without anything behind them moving.
-    auto* wheelsBox = new QGroupBox("Wheels", this);
-    auto* wheelsForm = new QFormLayout(wheelsBox);
-    static constexpr const char* kWheelRows[] = {"Shadows", "Midtones", "Highlights"};
-    for (int row = 0; row < 3; ++row) {
-        auto* line = new QWidget(this);
-        auto* columns = new QHBoxLayout(line);
-        columns->setContentsMargins(0, 0, 0, 0);
-        for (int channel = 0; channel < 3; ++channel) {
-            const auto slot = static_cast<std::size_t>((row * 3) + channel);
-            // Offsets are signed and small; slopes and powers are multipliers
-            // around one. Ranges that match what the number means, so dragging
-            // one is a grade rather than a search.
-            wheels_[slot] = row == 0 ? makeSpin(-1.0, 1.0, 0.01, 3) : makeSpin(0.0, 4.0, 0.01, 3);
-            wheels_[slot]->setObjectName(QString("wheel-%1-%2").arg(row).arg(channel));
-            columns->addWidget(wheels_[slot]);
-            connect(wheels_[slot], &QDoubleSpinBox::valueChanged, this, [this] { pushWheels(); });
-        }
-        wheelsForm->addRow(QString::fromUtf8(kWheelRows[row]), line);
-    }
-    wheelsBox_ = wheelsBox;
-    colourForm->addRow(wheelsBox);
-}
-
-void EffectControls::addVignetteTo(QFormLayout* colourForm) {
-    // The vignette. In the colour group because that is where somebody reaches
-    // for it, even though the arithmetic is geometry -- see model::Vignette.
-    vignetteAmount_ = makeSpin(-1.0, 1.0, 0.05, 2);
-    vignetteAmount_->setObjectName("vignette-amount");
-    vignetteMidpoint_ = makeSpin(0.0, 2.0, 0.05, 2);
-    vignetteFeather_ = makeSpin(0.0, 2.0, 0.05, 2);
-    vignetteRoundness_ = makeSpin(0.0, 1.0, 0.05, 2);
-    colourForm->addRow("Vignette", vignetteAmount_);
-    colourForm->addRow("  midpoint", vignetteMidpoint_);
-    colourForm->addRow("  feather", vignetteFeather_);
-    colourForm->addRow("  roundness", vignetteRoundness_);
-    for (QDoubleSpinBox* spin :
-         {vignetteAmount_, vignetteMidpoint_, vignetteFeather_, vignetteRoundness_}) {
-        connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { pushVignette(); });
-    }
 }
 
 void EffectControls::buildKeyGroup() {
@@ -662,7 +383,7 @@ void EffectControls::assemblePanel() {
     // Above everything a clip has, beside the track page, because it is the
     // same sort of thing: a page about something that is not a clip.
     layout->addWidget(transitionPage_->group());
-    layout->addWidget(videoGroup_);
+    layout->addWidget(motion_->group());
     // Under Motion, because what a clip is made of comes before what has been
     // done to it, and above everything a grade touches.
     layout->addWidget(angles_->group());
@@ -673,7 +394,7 @@ void EffectControls::assemblePanel() {
     layout->addWidget(text_->group());
     layout->addWidget(graphic_->group());
     layout->addWidget(mask_->group());
-    layout->addWidget(colourGroup_);
+    layout->addWidget(colour_->group());
     layout->addWidget(secondary_->group());
     layout->addWidget(key_->group());
     layout->addWidget(effectStack_->group());
@@ -758,17 +479,6 @@ void EffectControls::assemblePanel() {
                     scroll->verticalScrollBar()->sizeHint().width());
 
     paramRows_->finish(widest);
-    connect(blend_, &QComboBox::currentIndexChanged, this, [this] {
-        if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-            return;
-        }
-        const auto mode = static_cast<model::BlendMode>(blend_->currentData().toInt());
-        applyToSelection([this, mode](model::TrackId track, model::ClipId id) {
-            return edit::makeSetBlendMode(*project_, {sequenceId_, track}, id, mode);
-        });
-        commands_->breakMerge();
-        emit edited();
-    });
     connect(enabled_, &QCheckBox::toggled, this, [this](bool on) {
         if (updating_ || commands_ == nullptr || !clip_.isValid()) {
             return;
@@ -873,16 +583,16 @@ void EffectControls::revealStage(int stage) {
     QWidget* target = nullptr;
     switch (stage) {
         case 0:
-            target = colourGroup_;
+            target = colour_->group();
             break;
         case 1:
-            target = curves_;
+            target = colour_->curvesWidget();
             break;
         case 2:
             target = secondary_->group();
             break;
         case 3:
-            target = lutName_;
+            target = colour_->lutWidget();
             break;
         default:
             return;
@@ -897,13 +607,13 @@ void EffectControls::revealStage(int stage) {
 
 void EffectControls::setEditingEnabled(bool enabled) {
     enabled_->setEnabled(enabled);
-    videoGroup_->setEnabled(enabled);
+    motion_->group()->setEnabled(enabled);
     graphic_->group()->setEnabled(enabled);
     text_->group()->setEnabled(enabled);
     angles_->group()->setEnabled(enabled);
     nested_->group()->setEnabled(enabled);
     mask_->group()->setEnabled(enabled);
-    colourGroup_->setEnabled(enabled);
+    colour_->group()->setEnabled(enabled);
     secondary_->group()->setEnabled(enabled);
     key_->group()->setEnabled(enabled);
     effectStack_->group()->setEnabled(enabled);
@@ -945,38 +655,15 @@ void EffectControls::applyToWidgets() {
         // values, and a disabled panel displaying them reads as a clip that is
         // scaled to nothing rather than as no clip at all.
         updating_ = true;
-        const model::Transform identity;
-        positionX_->setValue(identity.positionX);
-        positionY_->setValue(identity.positionY);
-        scaleX_->setValue(identity.scaleX);
-        scaleY_->setValue(identity.scaleY);
-        rotation_->setValue(identity.rotationDegrees);
-        anchorX_->setValue(identity.anchorX);
-        anchorY_->setValue(identity.anchorY);
-        cropLeft_->setValue(identity.cropLeft);
-        cropRight_->setValue(identity.cropRight);
-        cropTop_->setValue(identity.cropTop);
-        cropBottom_->setValue(identity.cropBottom);
-        opacity_->setValue(identity.opacity);
-        blend_->setCurrentIndex(blend_->findData(static_cast<int>(model::BlendMode::Normal)));
-        timeRemap_->setChecked(false);
+        motion_->clear();
         key_->clear();
         effectStack_->clear();
         angles_->clear();
         nested_->clear();
         kind_.reset();
-        curves_->setCurves(model::ToneCurves{});
-        curves_->setColorCurves(model::ColorCurves{});
-        lutName_->setText("No LUT");
-        lutAmount_->setValue(1.0);
+        colour_->clear();
         secondary_->clear();
         mask_->clear();
-        const model::ColorCorrection neutral;
-        temperature_->setValue(neutral.temperature);
-        tint_->setValue(neutral.tint);
-        exposure_->setValue(neutral.exposure);
-        contrast_->setValue(neutral.contrast);
-        saturation_->setValue(neutral.saturation);
         sound_->clear();
         processing_->clear();
         enabled_->setChecked(false);
@@ -1030,95 +717,22 @@ void EffectControls::applyToWidgets() {
     // The values *at the playhead*, not the static ones: an animated parameter
     // has a different value at every frame, and showing the static one would
     // disagree with the picture on screen.
-    const model::Transform transform = clip->transformAt(position_);
-    positionX_->setValue(transform.positionX);
-    positionY_->setValue(transform.positionY);
-    scaleX_->setValue(transform.scaleX);
-    scaleY_->setValue(transform.scaleY);
-    rotation_->setValue(transform.rotationDegrees);
-    anchorX_->setValue(transform.anchorX);
-    anchorY_->setValue(transform.anchorY);
-    cropLeft_->setValue(transform.cropLeft);
-    cropRight_->setValue(transform.cropRight);
-    cropTop_->setValue(transform.cropTop);
-    cropBottom_->setValue(transform.cropBottom);
-    opacity_->setValue(transform.opacity);
-    blend_->setCurrentIndex(blend_->findData(static_cast<int>(clip->blend)));
-
+    motion_->fill(*clip);
     mask_->fill(*clip);
-    pin_->setEnabled(isVideo);
-    unpin_->setEnabled(clip->pinnedTo.isValid());
-    const bool stabilised = clip->animation.find(model::Param::StabiliseX) != nullptr;
-    stabilise_->setEnabled(clip->graphic.kind == model::GraphicKind::None &&
-                           !clip->nested.isValid());
-    unstabilise_->setEnabled(stabilised);
-    reframe_->setEnabled(isVideo);
 
     graphic_->fill(*clip);
     text_->fill(*clip);
 
-    curves_->setCurves(clip->curves);
-    curves_->setColorCurves(clip->colorCurves);
-    // The file name, not the path: the path is usually longer than the panel
-    // and its useful end is the last part anyway.
-    const QString path = QString::fromStdString(clip->lut.path);
-    lutName_->setText(path.isEmpty() ? "No LUT" : path.section('/', -1));
-    lutName_->setToolTip(path);
-    lutAmount_->setValue(clip->lut.amount);
-    lutAmount_->setEnabled(!path.isEmpty());
-    lutClear_->setEnabled(!path.isEmpty());
+    colour_->fill(*clip);
 
     effectStack_->fill(*clip);
 
     key_->fill(*clip);
 
-    vignetteAmount_->setValue(clip->vignette.amount);
-    vignetteMidpoint_->setValue(clip->vignette.midpoint);
-    vignetteFeather_->setValue(clip->vignette.feather);
-    vignetteRoundness_->setValue(clip->vignette.roundness);
-
-    const model::ColorWheels& wheels = clip->wheels;
-    wheels_[0]->setValue(wheels.offsetR);
-    wheels_[1]->setValue(wheels.offsetG);
-    wheels_[2]->setValue(wheels.offsetB);
-    wheels_[3]->setValue(wheels.powerR);
-    wheels_[4]->setValue(wheels.powerG);
-    wheels_[5]->setValue(wheels.powerB);
-    wheels_[6]->setValue(wheels.slopeR);
-    wheels_[7]->setValue(wheels.slopeG);
-    wheels_[8]->setValue(wheels.slopeB);
-
-    // Read rather than stored: a clip's speed is the ratio between its two
-    // ranges, and asking the clip is the only way to be sure the number here
-    // agrees with the picture. A remapped clip has no single speed, so the
-    // control says so by standing down rather than by showing one of them.
-    speed_->setValue(clip->speed() * 100.0);
-    reverse_->setChecked(clip->reversed);
-    // A still has no speed to change and nothing to play backwards: it is one
-    // picture, and its length is set by trimming it. The controls stand down
-    // rather than disappearing, so the panel does not change shape depending on
-    // which clip is selected.
-    const model::MediaRef* source =
-        project_ != nullptr ? project_->findMedia(clip->source) : nullptr;
-    const bool still = source != nullptr && source->info.isStill();
-    speed_->setEnabled(!clip->isTimeRemapped() && !still);
-    reverse_->setEnabled(!clip->isTimeRemapped() && !still);
-
     angles_->fill(*clip);
     nested_->fill(*clip);
 
-    timeRemap_->setChecked(clip->isTimeRemapped());
-    // Freezing a clip that is already frozen is a no-op the operation refuses,
-    // so the button says so rather than letting somebody find out.
-    freeze_->setEnabled(clip->timelineRange.contains(position_));
-
     secondary_->fill(*clip);
-    const model::ColorCorrection color = clip->colorAt(position_);
-    temperature_->setValue(color.temperature);
-    tint_->setValue(color.tint);
-    exposure_->setValue(color.exposure);
-    contrast_->setValue(color.contrast);
-    saturation_->setValue(color.saturation);
     sound_->fill(*clip);
     processing_->fill(*clip);
     enabled_->setChecked(clip->enabled);
@@ -1210,10 +824,10 @@ void EffectControls::writeStaticParameter(model::Param param) {
         case model::Param::Exposure:
         case model::Param::Contrast:
         case model::Param::Saturation:
-            pushColor();
+            colour_->pushColor();
             return;
         default:
-            pushTransform();
+            motion_->pushTransform();
             return;
     }
 }
@@ -1374,10 +988,10 @@ void EffectControls::applyPaneVisibility() {
     transitionTab_->setEnabled(transition != nullptr);
     if (transition != nullptr) {
         for (QWidget* widget :
-             {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, angles_->group(),
-              nested_->group(), colourGroup_, secondary_->group(), key_->group(),
-              effectStack_->group(), mask_->group(), graphic_->group(), text_->group(),
-              sound_->group(), processing_->group(), trackPage_->inspectorGroup(),
+             {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, motion_->group(),
+              angles_->group(), nested_->group(), colour_->group(), secondary_->group(),
+              key_->group(), effectStack_->group(), mask_->group(), graphic_->group(),
+              text_->group(), sound_->group(), processing_->group(), trackPage_->inspectorGroup(),
               trackPage_->levelGroup(), infoGroup_}) {
             if (widget != nullptr) {
                 widget->setVisible(false);
@@ -1413,10 +1027,10 @@ void EffectControls::applyPaneVisibility() {
     trackPage_->levelGroup()->setVisible(trackSound && pane_ == Pane::Audio);
     if (track != nullptr) {
         for (QWidget* widget :
-             {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, angles_->group(),
-              nested_->group(), colourGroup_, secondary_->group(), key_->group(),
-              effectStack_->group(), mask_->group(), graphic_->group(), text_->group(),
-              sound_->group(), processing_->group()}) {
+             {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, motion_->group(),
+              angles_->group(), nested_->group(), colour_->group(), secondary_->group(),
+              key_->group(), effectStack_->group(), mask_->group(), graphic_->group(),
+              text_->group(), sound_->group(), processing_->group()}) {
             if (widget != nullptr) {
                 widget->setVisible(false);
             }
@@ -1462,8 +1076,8 @@ void EffectControls::applyPaneVisibility() {
         groups.mediaMotion = false;
     }
 
-    videoGroup_->setVisible(inspector && groups.motion);
-    colourGroup_->setVisible(inspector && groups.colour);
+    motion_->group()->setVisible(inspector && groups.motion);
+    colour_->group()->setVisible(inspector && groups.colour);
     secondary_->group()->setVisible(inspector && groups.secondary);
     key_->group()->setVisible(inspector && groups.key);
     effectStack_->group()->setVisible(inspector && groups.effects);
@@ -1479,18 +1093,7 @@ void EffectControls::applyPaneVisibility() {
     // is no sense in which three clips share one, and writing the primary's
     // while the header says three would be the silent partial edit this whole
     // rule exists to avoid.
-    if (colourForm_ != nullptr) {
-        const bool one = others_.empty();
-        for (QWidget* widget :
-             {static_cast<QWidget*>(curves_), lutRow_, static_cast<QWidget*>(lutName_),
-              static_cast<QWidget*>(lutAmount_), wheelsBox_, static_cast<QWidget*>(vignetteAmount_),
-              static_cast<QWidget*>(vignetteMidpoint_), static_cast<QWidget*>(vignetteFeather_),
-              static_cast<QWidget*>(vignetteRoundness_)}) {
-            if (widget != nullptr) {
-                colourForm_->setRowVisible(widget, one);
-            }
-        }
-    }
+    colour_->showClipOwnRows(others_.empty());
     sound_->group()->setVisible(pane_ == Pane::Audio && groups.audio);
     processing_->group()->setVisible(pane_ == Pane::Audio && groups.audio);
 
@@ -1501,14 +1104,7 @@ void EffectControls::applyPaneVisibility() {
     for (const model::Param param : kPlacementParams) {
         paramRows_->setRowVisible(param, groups.placement);
     }
-    if (motionMediaForm_ != nullptr) {
-        for (QWidget* widget : {pinRow_, reframe_ ? static_cast<QWidget*>(reframe_) : nullptr,
-                                stabiliseRow_, speedRow_, remapRow_}) {
-            if (widget != nullptr) {
-                motionMediaForm_->setRowVisible(widget, groups.mediaMotion);
-            }
-        }
-    }
+    motion_->showMediaRows(groups.mediaMotion);
 
     // A title shares the box and the fill with a shape; the rows a title has
     // no answer for go, and the heading says which of the two this is.
@@ -1829,22 +1425,9 @@ void EffectControls::resetPane() {
     commands_->breakMerge();
     updating_ = true;
     if (pane_ == Pane::Inspector) {
-        const model::Transform identity;
-        positionX_->setValue(identity.positionX);
-        positionY_->setValue(identity.positionY);
-        scaleX_->setValue(identity.scaleX);
-        scaleY_->setValue(identity.scaleY);
-        rotation_->setValue(identity.rotationDegrees);
-        anchorX_->setValue(identity.anchorX);
-        anchorY_->setValue(identity.anchorY);
-        cropLeft_->setValue(identity.cropLeft);
-        cropRight_->setValue(identity.cropRight);
-        cropTop_->setValue(identity.cropTop);
-        cropBottom_->setValue(identity.cropBottom);
-        opacity_->setValue(identity.opacity);
-        blend_->setCurrentIndex(blend_->findData(static_cast<int>(model::BlendMode::Normal)));
+        motion_->showIdentity();
         updating_ = false;
-        pushTransform();
+        motion_->pushTransform();
     } else if (pane_ == Pane::Audio) {
         sound_->setLevel(0.0, 0.0);
         updating_ = false;
@@ -1856,260 +1439,8 @@ void EffectControls::resetPane() {
     emit edited();
 }
 
-void EffectControls::pushTransform() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    const model::Clip* clip = selectedClip();
-    if (clip == nullptr) {
-        return;
-    }
-    // Per selected clip, and from what *that* clip already says: a parameter
-    // that is animated keeps the static value it had, because the widget is
-    // showing the animated one and baking it in would silently change what the
-    // picture reverts to when animation is switched off. Which parameters those
-    // are differs from clip to clip, so this cannot be worked out once.
-    applyToSelection([this](model::TrackId track, model::ClipId id) -> Result<edit::CommandPtr> {
-        const model::Clip* each = clipAt(track, id);
-        if (each == nullptr) {
-            return Error{ErrorCode::NotFound, "no such clip"};
-        }
-        model::Transform transform = each->transform;
-        const auto isAnimated = [each](model::Param param) {
-            const model::Curve* curve = each->animation.find(param);
-            return curve != nullptr && !curve->empty();
-        };
-        if (!isAnimated(model::Param::PositionX)) {
-            transform.positionX = positionX_->value();
-        }
-        if (!isAnimated(model::Param::PositionY)) {
-            transform.positionY = positionY_->value();
-        }
-        if (!isAnimated(model::Param::ScaleX)) {
-            transform.scaleX = scaleX_->value();
-        }
-        if (!isAnimated(model::Param::ScaleY)) {
-            transform.scaleY = scaleY_->value();
-        }
-        if (!isAnimated(model::Param::RotationDegrees)) {
-            transform.rotationDegrees = rotation_->value();
-        }
-        if (!isAnimated(model::Param::AnchorX)) {
-            transform.anchorX = anchorX_->value();
-        }
-        if (!isAnimated(model::Param::AnchorY)) {
-            transform.anchorY = anchorY_->value();
-        }
-        if (!isAnimated(model::Param::Opacity)) {
-            transform.opacity = opacity_->value();
-        }
-        if (!isAnimated(model::Param::CropLeft)) {
-            transform.cropLeft = cropLeft_->value();
-        }
-        if (!isAnimated(model::Param::CropRight)) {
-            transform.cropRight = cropRight_->value();
-        }
-        if (!isAnimated(model::Param::CropTop)) {
-            transform.cropTop = cropTop_->value();
-        }
-        if (!isAnimated(model::Param::CropBottom)) {
-            transform.cropBottom = cropBottom_->value();
-        }
-        return edit::makeSetTransform(*project_, {sequenceId_, track}, id, transform);
-    });
-    emit edited();
-}
-
-void EffectControls::pushColorCurves(const model::ColorCurves& curves, bool committed) {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    auto built = edit::makeSetColorCurves(*project_, {sequenceId_, track_}, clip_, curves);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    if (committed) {
-        // A drag is one undo step; the next gesture is a new one.
-        commands_->breakMerge();
-    }
-    emit edited();
-}
-
-void EffectControls::pushCurves(const model::ToneCurves& curves, bool committed) {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    auto built = edit::makeSetToneCurves(*project_, {sequenceId_, track_}, clip_, curves);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    if (committed) {
-        // A drag is one undo step; the next gesture is a new one.
-        commands_->breakMerge();
-    }
-    emit edited();
-}
-
-/// Write this clip's grade out as a .cube.
-///
-/// What could not be carried is said before the file is written, not after: a
-/// look file that silently does not match the shot it came from is worse than
-/// no look file, and the moment to find out is while somebody is still deciding
-/// whether to write it.
-void EffectControls::saveLookAsCube() {
-    const model::Clip* clip = selectedClip();
-    const model::Sequence* sequence =
-        project_ != nullptr ? project_->findSequence(sequenceId_) : nullptr;
-    if (clip == nullptr || sequence == nullptr) {
-        return;
-    }
-
-    render::LutOmissions omissions;
-    auto text = render::bakeCube(*clip, sequence->output().transfer, 33,
-                                 clip->name.empty() ? "Look" : clip->name, &omissions);
-    if (!text) {
-        app::warn(this, "Save look", QString::fromStdString(text.error().toString()));
-        return;
-    }
-    if (omissions.any()) {
-        const auto answer = QMessageBox::question(
-            this, "Save look",
-            QString::fromStdString(omissions.describe()) + "\n\nWrite it anyway?");
-        if (answer != QMessageBox::Yes) {
-            return;
-        }
-    }
-
-    const QString chosen =
-        QFileDialog::getSaveFileName(this, "Save look", "look.cube", "Cube LUTs (*.cube)");
-    if (chosen.isEmpty()) {
-        return;
-    }
-    std::ofstream file{chosen.toStdString(), std::ios::binary | std::ios::trunc};
-    if (!file) {
-        app::warn(this, "Save look", "Could not open that file for writing.");
-        return;
-    }
-    file << *text;
-    if (!file) {
-        app::warn(this, "Save look", "Failed while writing that file.");
-    }
-}
-
-void EffectControls::pushVignette() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    model::Vignette vignette;
-    vignette.amount = vignetteAmount_->value();
-    vignette.midpoint = vignetteMidpoint_->value();
-    vignette.feather = vignetteFeather_->value();
-    vignette.roundness = vignetteRoundness_->value();
-
-    auto built = edit::makeSetVignette(*project_, {sequenceId_, track_}, clip_, vignette);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    applyToWidgets();
-    emit edited();
-}
-
-void EffectControls::pushWheels() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    model::ColorWheels wheels;
-    wheels.offsetR = wheels_[0]->value();
-    wheels.offsetG = wheels_[1]->value();
-    wheels.offsetB = wheels_[2]->value();
-    wheels.powerR = wheels_[3]->value();
-    wheels.powerG = wheels_[4]->value();
-    wheels.powerB = wheels_[5]->value();
-    wheels.slopeR = wheels_[6]->value();
-    wheels.slopeG = wheels_[7]->value();
-    wheels.slopeB = wheels_[8]->value();
-
-    auto built = edit::makeSetWheels(*project_, {sequenceId_, track_}, clip_, wheels);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    applyToWidgets();
-    emit edited();
-}
-
 void EffectControls::setDrawingMask(bool drawing) {
     mask_->setDrawing(drawing);
-}
-
-void EffectControls::pushSpeed() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    const model::Clip* clip = selectedClip();
-    if (clip == nullptr) {
-        return;
-    }
-    auto built = edit::makeSetSpeed(*project_, {sequenceId_, track_}, clip_,
-                                    speed_->value() / 100.0, reverse_->isChecked());
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    // Not re-read into the field. A speed has to land on a whole number of
-    // frames, so 33% of a 40 frame clip is 121 frames and reads back as
-    // 33.06% -- and writing that into the box a moment after somebody typed
-    // 33 would look like the panel arguing with them. The clip is right; the
-    // field says what was asked for until the selection changes.
-    emit edited();
-}
-
-void EffectControls::pushLut(const model::LutRef& lut) {
-    if (commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    auto built = edit::makeSetLut(*project_, {sequenceId_, track_}, clip_, lut);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    commands_->breakMerge();
-    applyToWidgets();
-    emit edited();
-}
-
-void EffectControls::pushColor() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    const model::Clip* clip = selectedClip();
-    if (clip == nullptr) {
-        return;
-    }
-    // The same rule as the transform: an animated parameter keeps its static
-    // value, because the widget is showing the animated one.
-    applyToSelection([this](model::TrackId track, model::ClipId id) -> Result<edit::CommandPtr> {
-        const model::Clip* each = clipAt(track, id);
-        if (each == nullptr) {
-            return Error{ErrorCode::NotFound, "no such clip"};
-        }
-        const auto staticOr = [each](model::Param param, QDoubleSpinBox* spin) {
-            const model::Curve* curve = each->animation.find(param);
-            return curve != nullptr && !curve->empty() ? each->parameterValue(param)
-                                                       : spin->value();
-        };
-        model::ColorCorrection color;
-        color.temperature = staticOr(model::Param::Temperature, temperature_);
-        color.tint = staticOr(model::Param::Tint, tint_);
-        color.exposure = staticOr(model::Param::Exposure, exposure_);
-        color.contrast = staticOr(model::Param::Contrast, contrast_);
-        color.saturation = staticOr(model::Param::Saturation, saturation_);
-        return edit::makeSetColorCorrection(*project_, {sequenceId_, track}, id, color);
-    });
-    emit edited();
 }
 
 }  // namespace zaro::app
