@@ -19,6 +19,7 @@
 #include "zaro/core/model/Project.h"
 #include "zaro/core/time/RationalTime.h"
 #include "zaro/core/time/TimeRange.h"
+#include "zaro/ui/ClipDrag.h"
 #include "zaro/ui/DropPlacement.h"
 #include "zaro/ui/SequenceBinding.h"
 #include "zaro/ui/TimelineLayout.h"
@@ -378,7 +379,7 @@ private:
     /// conventions people arrive with, and neither is reachable from the
     /// other -- an edge is not a body.
     void beginDrag(const ui::TimelineLayout::Hit& hit, int x, bool alt);
-    /// Follow the pointer with the clip being dragged.
+    /// Follow the pointer with the clip being dragged. See `ui::moveTargetAt`.
     ///
     /// `y` as well as `x`: a clip may be moved to another row of its own kind,
     /// which is the only thing the vertical half of the gesture can mean.
@@ -388,13 +389,7 @@ private:
     /// Leave the clips where they are and put copies of them where the drag
     /// ended. What an Alt-drag does; see `duplicating_`.
     void commitDuplicate();
-    /// Everything the gesture acts on: what is selected, plus anything linked
-    /// to any of it, with duplicates removed.
-    ///
-    /// A drag already carries a link group with it -- that is how sound
-    /// follows picture -- so a duplicate has to as well, or Alt-dragging a
-    /// take would leave a copy of the picture with no sound under it.
-    [[nodiscard]] std::vector<edit::ClipRef> selectionWithPartners() const;
+    /// Follow the pointer with the edge being dragged. See `ui::trimEdit`.
     void updateTrim(double x);
     void finishDrag();
 
@@ -744,19 +739,8 @@ private:
     /// on -- that is what makes it a move and not a swap -- so performing one
     /// per mouse-move cut every clip the pointer merely travelled over, and
     /// only the last of those cuts was ever asked for. Nothing is committed
-    /// until the button comes up.
-    struct MovePreview {
-        bool active{false};
-        /// The row it would land on, which is the row it came from unless the
-        /// pointer reached another one of its kind.
-        model::TrackId track;
-        /// Where it would start, after snapping.
-        time::RationalTime start{};
-        /// How far it would move, which is what anything linked or
-        /// multi-selected shifts by.
-        time::RationalTime delta{};
-    };
-    MovePreview movePreview_;
+    /// until the button comes up. Empty when no clip is being dragged.
+    std::optional<ui::MoveTarget> movePreview_;
     /// Where the file currently being dragged over the panel would land, and
     /// what it carries. Empty whenever nothing is hovering.
     std::optional<DropSpot> dropSpot_;

@@ -6,6 +6,7 @@
 # exercised in CI on a machine with no display.
 add_library(zaro_ui_core
     src/Actions.cpp
+    src/ClipDrag.cpp
     src/DropPlacement.cpp
     src/Keymap.cpp
     src/TimelineLayout.cpp

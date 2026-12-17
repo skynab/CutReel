@@ -2268,40 +2268,25 @@ void TimelineWidget::updateTransitionDrag(double x) {
 }
 
 void TimelineWidget::updateTrim(double x) {
-    model::Sequence* seq = project_->findSequence(sequenceId_);
+    const model::Sequence* seq = sequence();
     if (seq == nullptr || !selected_.isValid() || commands_ == nullptr) {
         return;
     }
-    const bool trimmingIn = drag_ == Drag::TrimIn;
+    const edit::ClipRef dragged{selectedTrack_, selected_};
+    const edit::Edge edge = drag_ == Drag::TrimIn ? edit::Edge::In : edit::Edge::Out;
 
-    auto wanted = layout_.timeForX(x, seq->frameRate());
-    wanted = maybeSnap(wanted, selected_);
-
+    const time::RationalTime wanted = maybeSnap(layout_.timeForX(x, seq->frameRate()), selected_);
     const time::RationalTime delta = wanted - trimAnchor_;
     if (delta.isZero()) {
         return;
     }
 
-    const edit::EditTarget target{sequenceId_, selectedTrack_};
-    const edit::Edge edge = trimmingIn ? edit::Edge::In : edit::Edge::Out;
-
-    // A set is trimmed as a set. Dragging the edge of one of four selected
-    // titles is a request about the four -- the selection is lit, and the
-    // gesture was aimed at it -- and stretching only the one under the pointer
-    // left the other three where they were with nothing to say why.
-    //
-    // A ripple trim stays a single-clip gesture. Rippling closes the gap
-    // behind the edge by shifting everything after it, and several clips
-    // rippling at once is not one shift: each would move the ground the next
-    // is measured against, and there is no order that is the right one. Alt on
-    // an edge therefore still means "this clip, and close the gap".
-    const bool wholeSelection = selection_.size() > 1 && !rippleTrim_;
-
+    // A set is trimmed as a set, unless the trim ripples. The selection is
+    // lit and the gesture was aimed at it, so stretching only the clip under
+    // the pointer would leave the others where they were with nothing to say
+    // why. See `ui::trimEdit` for why a ripple stays one clip.
     auto built =
-        wholeSelection
-            ? edit::makeTrimClips(*project_, sequenceId_, selection_, edge, delta)
-            : (rippleTrim_ ? edit::makeRippleTrim(*project_, target, selected_, edge, delta)
-                           : edit::makeTrim(*project_, target, selected_, edge, delta));
+        ui::trimEdit(*project_, sequenceId_, selection_, dragged, edge, delta, rippleTrim_);
     if (!built) {
         // Refused -- out of source, or into a neighbour. Leave the clip alone;
         // the pointer can keep moving and the trim resumes when it becomes
@@ -2313,10 +2298,8 @@ void TimelineWidget::updateTrim(double x) {
     // Re-read where the edge actually ended up. A trim can be clamped, and
     // measuring the next delta from where the pointer wanted rather than from
     // where the edge landed would accumulate the difference.
-    if (const model::Track* track = seq->findTrack(selectedTrack_)) {
-        if (const model::Clip* clip = track->find(selected_)) {
-            trimAnchor_ = trimmingIn ? clip->start() : clip->endExclusive();
-        }
+    if (const auto landed = ui::edgeAt(*seq, dragged, edge)) {
+        trimAnchor_ = *landed;
     }
 
     emit edited();
@@ -2738,151 +2721,35 @@ void TimelineWidget::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void TimelineWidget::updateDrag(double x, int y) {
-    model::Sequence* seq = project_->findSequence(sequenceId_);
+    const model::Sequence* seq = sequence();
     if (seq == nullptr || !selected_.isValid() || commands_ == nullptr) {
         return;
     }
-    const model::Track* track = seq->findTrack(selectedTrack_);
-    const model::Clip* clip = track != nullptr ? track->find(selected_) : nullptr;
-    if (clip == nullptr) {
-        return;
-    }
-
-    auto start = layout_.timeForX(x, seq->frameRate()) - grabOffset_;
-    start = maybeSnap(start, selected_);
-    if (start.frames() < 0) {
-        start = time::RationalTime{0, seq->frameRate()};
-    }
-
-    // Which row the pointer is over, if the clip may go there.
-    //
-    // Picture to picture and sound to sound: the two families are not
-    // interchangeable -- a sound clip on a video track would draw as an empty
-    // block and show nothing -- so a drag that wanders across the boundary
-    // keeps the clip on the row it came from rather than refusing to move at
-    // all. A locked row is no destination either.
-    model::TrackId destination = selectedTrack_;
-    if (const auto row = layout_.rowAt(*seq, y); row && row->track != selectedTrack_) {
-        const model::Track* wanted = seq->findTrack(row->track);
-        if (wanted != nullptr && wanted->kind() == track->kind() && !wanted->isLocked()) {
-            destination = row->track;
-        }
-    }
-
-    if (selection_.size() > 1) {
-        // Sideways only, for a set: moving several clips between rows is a
-        // different question -- which row does each of them land on -- and one
-        // this gesture has no way to ask.
-        destination = selectedTrack_;
-    }
+    // Snapped here, where the guide for whatever it latched onto is drawn.
+    // Which row it may go to, and how far that moves it, is `moveTargetAt`'s.
+    const time::RationalTime start =
+        maybeSnap(layout_.timeForX(x, seq->frameRate()) - grabOffset_, selected_);
 
     // Drawn, not done. What the pointer is over is a proposal until the button
-    // comes up; see MovePreview for why a move cannot be applied on the way
+    // comes up; see `movePreview_` for why a move cannot be applied on the way
     // through.
-    movePreview_ = MovePreview{true, destination, start, start - clip->start()};
+    movePreview_ = ui::moveTargetAt(*seq, layout_, {selectedTrack_, selected_},
+                                    selection_.size() > 1, y, start);
     update();
 }
 
-std::vector<edit::ClipRef> TimelineWidget::selectionWithPartners() const {
-    std::vector<edit::ClipRef> all;
-    const model::Sequence* seq = sequence();
-    if (seq == nullptr) {
-        return all;
-    }
-    const auto alreadyThere = [&all](model::TrackId track, model::ClipId clip) {
-        return std::any_of(all.begin(), all.end(), [&](const edit::ClipRef& ref) {
-            return ref.track == track && ref.clip == clip;
-        });
-    };
-
-    for (const edit::ClipRef& picked : selection_) {
-        const model::Track* from = seq->findTrack(picked.track);
-        const model::Clip* clip = from != nullptr ? from->find(picked.clip) : nullptr;
-        if (clip == nullptr) {
-            continue;
-        }
-        if (!alreadyThere(picked.track, picked.clip)) {
-            all.push_back(picked);
-        }
-        if (!clip->link.isValid()) {
-            continue;
-        }
-        // Its link group, across every track. Locked rows are skipped, the
-        // same way an edit skips them: a partner that cannot be written is not
-        // a reason to refuse the rest.
-        for (const model::TrackKind kind : {model::TrackKind::Video, model::TrackKind::Audio}) {
-            for (const model::Track& track :
-                 (kind == model::TrackKind::Video ? seq->videoTracks() : seq->audioTracks())) {
-                if (track.isLocked()) {
-                    continue;
-                }
-                for (const model::Clip& candidate : track.clips()) {
-                    if (candidate.link == clip->link && !alreadyThere(track.id(), candidate.id)) {
-                        all.push_back(edit::ClipRef{track.id(), candidate.id});
-                    }
-                }
-            }
-        }
-    }
-    return all;
-}
-
 void TimelineWidget::commitDuplicate() {
-    const MovePreview preview = movePreview_;
-    movePreview_ = {};
-    if (!preview.active || project_ == nullptr || commands_ == nullptr) {
+    const std::optional<ui::MoveTarget> target = movePreview_;
+    movePreview_.reset();
+    const model::Sequence* seq = sequence();
+    if (!target || seq == nullptr || commands_ == nullptr) {
         return;
     }
-    model::Sequence* seq = project_->findSequence(sequenceId_);
-    if (seq == nullptr) {
-        return;
-    }
-    const model::Track* origin = seq->findTrack(selectedTrack_);
-    const model::Clip* dragged = origin != nullptr ? origin->find(selected_) : nullptr;
-    if (dragged == nullptr) {
-        return;
-    }
-    // A duplicate that lands exactly where the original is would overwrite it,
-    // which is a way of deleting a clip by copying it. Alt-clicking without
-    // moving is a click, and a click does nothing.
-    if (preview.track == selectedTrack_ && preview.delta.frames() == 0) {
-        return;
-    }
-
-    // Fresh ids for everything, and links remapped rather than reused: the
-    // copied picture and its copied sound are linked to each other, not to the
-    // pair they came from -- which would make one link group of four clips
-    // that all move together. The same rule paste follows.
-    std::map<std::uint64_t, model::LinkId> relinked;
-    std::vector<edit::PastedClip> placing;
-    for (const edit::ClipRef& ref : selectionWithPartners()) {
-        const model::Track* track = seq->findTrack(ref.track);
-        const model::Clip* clip = track != nullptr ? track->find(ref.clip) : nullptr;
-        if (clip == nullptr) {
-            continue;
-        }
-        model::Clip fresh = *clip;
-        fresh.id = project_->ids().next<model::ClipTag>();
-        if (clip->link.isValid()) {
-            auto found = relinked.find(clip->link.value());
-            if (found == relinked.end()) {
-                found = relinked.emplace(clip->link.value(), project_->ids().next<model::LinkTag>())
-                            .first;
-            }
-            fresh.link = found->second;
-        }
-        const time::RationalTime at = clip->start() + preview.delta;
-        if (at.frames() < 0) {
-            continue;
-        }
-        fresh.timelineRange = time::TimeRange{at, clip->duration()};
-        // Only the clip actually under the pointer may change rows. The others
-        // are carried along by the same shift in time and stay where they are,
-        // which is what a drag does to a set and to a link group alike.
-        const model::TrackId landing =
-            ref.clip == selected_ && ref.track == selectedTrack_ ? preview.track : ref.track;
-        placing.push_back(edit::PastedClip{landing, std::move(fresh)});
-    }
+    // Empty when the copy would land exactly on its original. Alt-clicking
+    // without moving is a click, and a click does nothing.
+    const std::vector<edit::PastedClip> placing =
+        ui::duplicatesAt(*project_, sequenceId_, ui::withLinkedPartners(*seq, selection_),
+                         {selectedTrack_, selected_}, *target);
     if (placing.empty()) {
         return;
     }
@@ -2908,55 +2775,27 @@ void TimelineWidget::commitDuplicate() {
 }
 
 void TimelineWidget::commitMove() {
-    const MovePreview preview = movePreview_;
-    movePreview_ = {};
-    if (!preview.active || project_ == nullptr || commands_ == nullptr || !selected_.isValid()) {
+    const std::optional<ui::MoveTarget> target = movePreview_;
+    movePreview_.reset();
+    if (!target || project_ == nullptr || commands_ == nullptr || !selected_.isValid()) {
         return;
     }
-    model::Sequence* seq = project_->findSequence(sequenceId_);
-    if (seq == nullptr) {
-        return;
-    }
-    const model::Track* track = seq->findTrack(selectedTrack_);
-    const model::Clip* clip = track != nullptr ? track->find(selected_) : nullptr;
-    if (clip == nullptr) {
-        return;
-    }
-
-    if (selection_.size() > 1) {
-        // The whole set moves by whatever the dragged clip moved, and a set
-        // stays on its own rows.
-        if (preview.delta.frames() == 0) {
-            return;
-        }
-        auto multi = edit::makeMoveClips(*project_, sequenceId_, selection_, preview.delta);
-        if (!multi) {
-            return;
-        }
-        commands_->execute(*project_, std::move(*multi));
-        emit edited();
-        update();
-        return;
-    }
-
-    if (preview.track == selectedTrack_ && preview.start == clip->start()) {
+    const edit::ClipRef dragged{selectedTrack_, selected_};
+    if (!ui::moves(dragged, *target)) {
         return;  // the pointer moved, the clip would not
     }
 
-    // One command for the gesture, made where the gesture ends. Anything
-    // linked to the clip stays on its own track and follows the same shift in
-    // time, which is what `makeMove` does with a link group: sound follows
-    // picture rather than joining it.
-    auto built = edit::makeMove(*project_, {sequenceId_, selectedTrack_}, selected_, preview.track,
-                                preview.start);
+    // One command for the gesture, made where the gesture ends.
+    auto built = ui::moveEdit(*project_, sequenceId_, selection_, dragged, *target);
     if (!built) {
         return;  // the move is not legal; leave the clip where it was
     }
     commands_->execute(*project_, std::move(*built));
-    if (preview.track != selectedTrack_) {
-        selectedTrack_ = preview.track;
+    // Only a single clip changes rows; a set stays on its own.
+    if (target->track != selectedTrack_) {
+        selectedTrack_ = target->track;
         if (!selection_.empty()) {
-            selection_.front().track = preview.track;
+            selection_.front().track = target->track;
         }
         announceSelection();
     }
@@ -2974,7 +2813,7 @@ void TimelineWidget::finishDrag() {
             commitMove();
         }
     }
-    movePreview_ = {};
+    movePreview_.reset();
     if (drag_ == Drag::Pan && tool_ == Tool::Hand) {
         setCursor(Qt::OpenHandCursor);
     }
@@ -3948,7 +3787,7 @@ void TimelineWidget::paintDropPreview(QPainter& painter) {
 /// the cut as it stands beside the cut as it would be.
 void TimelineWidget::paintMovePreview(QPainter& painter) {
     const model::Sequence* seq = sequence();
-    if (!movePreview_.active || seq == nullptr) {
+    if (!movePreview_ || seq == nullptr) {
         return;
     }
     const model::Track* from = seq->findTrack(selectedTrack_);
@@ -3956,7 +3795,7 @@ void TimelineWidget::paintMovePreview(QPainter& painter) {
     if (clip == nullptr) {
         return;
     }
-    if (movePreview_.track == selectedTrack_ && movePreview_.delta.frames() == 0) {
+    if (!ui::moves({selectedTrack_, selected_}, *movePreview_)) {
         return;  // nothing would change; a ghost over the clip itself says nothing
     }
 
@@ -3993,13 +3832,13 @@ void TimelineWidget::paintMovePreview(QPainter& painter) {
             const model::Track* track = seq->findTrack(ref.track);
             const model::Clip* member = track != nullptr ? track->find(ref.clip) : nullptr;
             if (member != nullptr) {
-                ghost(ref.track, member->start() + movePreview_.delta, member->duration());
+                ghost(ref.track, member->start() + movePreview_->delta, member->duration());
             }
         }
         return;
     }
 
-    ghost(movePreview_.track, movePreview_.start, clip->duration());
+    ghost(movePreview_->track, movePreview_->start, clip->duration());
 
     // Whatever is linked to it shifts by the same amount on its own row, which
     // is what the move will do -- so the ghost says so before it happens.
@@ -4010,7 +3849,7 @@ void TimelineWidget::paintMovePreview(QPainter& painter) {
         for (const model::Track& track : *tracks) {
             for (const model::Clip& other : track.clips()) {
                 if (other.link == clip->link && other.id != clip->id) {
-                    ghost(track.id(), other.start() + movePreview_.delta, other.duration());
+                    ghost(track.id(), other.start() + movePreview_->delta, other.duration());
                 }
             }
         }

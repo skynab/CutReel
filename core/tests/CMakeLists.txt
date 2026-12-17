@@ -39,6 +39,7 @@ add_executable(zaro_core_tests
     io/test_saving.cpp
     io/test_proxies.cpp
     media/test_waveform.cpp
+    ui/test_clip_drag.cpp
     ui/test_drop_placement.cpp
     ui/test_keymap.cpp
     ui/test_timeline_layout.cpp
