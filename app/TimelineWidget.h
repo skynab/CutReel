@@ -19,6 +19,7 @@
 #include "zaro/core/model/Project.h"
 #include "zaro/core/time/RationalTime.h"
 #include "zaro/core/time/TimeRange.h"
+#include "zaro/ui/DropPlacement.h"
 #include "zaro/ui/SequenceBinding.h"
 #include "zaro/ui/TimelineLayout.h"
 
@@ -336,38 +337,8 @@ private:
     /// on a row that does not exist yet.
     [[nodiscard]] QString nextTrackBadge(model::TrackKind kind) const;
 
-    /// What a drop at a given point would do.
-    ///
-    /// Worked out on every mouse-move so the panel can draw it, and worked out
-    /// again on the drop rather than trusted: conforming an empty sequence to
-    /// the first file changes the frame rate the start time is expressed in.
-    struct DropSpot {
-        /// One clip's destination.
-        struct Landing {
-            model::TrackKind kind{model::TrackKind::Video};
-            /// The track it joins. Invalid when a new one is wanted, which is
-            /// what happens when the clip would land on top of something.
-            model::TrackId track;
-            bool newTrack{false};
-        };
-        /// Where the pointer put it: the half of the take somebody aimed at.
-        Landing at;
-        /// Where the other half of the take goes.
-        ///
-        /// A file with both streams arrives as two clips, linked -- the
-        /// arrangement `cutreel-cut` writes and the one the mixer can hear, since
-        /// the audio graph reads clips on audio tracks and nothing else. So a
-        /// take dropped on a picture row puts its sound on a sound row, and a
-        /// take dropped on a sound row puts its picture on a picture row: the
-        /// pointer chooses where one half lands, not which halves come in.
-        /// Empty only when the file has nothing to put on the other side.
-        std::optional<Landing> partner;
-        time::RationalTime start{};
-        time::RationalTime duration{};
-    };
-    /// The top edge of the sound block, or -- with `past` -- the empty space
-    /// under the last row of all, which is where a new sound row would open.
-    [[nodiscard]] std::int32_t soundBlockTop(bool past = false) const;
+    /// What a drop at a given point would do. See `ui::dropSpotAt`.
+    using DropSpot = ui::DropSpot;
     /// `startAt` overrides where the clip begins, for placing a run of files
     /// end to end: only the first of them lands where the pointer was, and the
     /// rest follow it. Everything else the spot decides -- which row, whether
@@ -376,10 +347,6 @@ private:
     [[nodiscard]] std::optional<DropSpot> dropSpotFor(
         const MediaDrag& dragged, const QPoint& at,
         const std::optional<time::RationalTime>& startAt = std::nullopt);
-    /// Which track of its kind a clip of this length would land on at this
-    /// time: the one asked for, or a new one when that is taken or locked.
-    [[nodiscard]] DropSpot::Landing landingFor(model::TrackKind kind, model::TrackId wanted,
-                                               const time::TimeRange& range) const;
     /// Where the ghost for a landing is drawn: the clip's own body on an
     /// existing row, or the strip a new row would occupy.
     [[nodiscard]] QRectF dropPreviewRect(const DropSpot& spot,
@@ -645,24 +612,6 @@ private:
     /// three are exclusive.
     TransitionRef transitionSelected_;
 
-    /// The transition edge under the pointer, if there is one.
-    ///
-    /// Tested before clips, the way keyframes are: a dissolve is drawn over
-    /// the cut between two clips, so its edges sit on top of clip bodies and a
-    /// clip-first test would never let one be grabbed.
-    struct TransitionHit {
-        model::TrackId track;
-        model::TransitionId transition;
-        bool atStart{false};
-    };
-    [[nodiscard]] std::optional<TransitionHit> transitionEdgeAt(int x, int y) const;
-    /// The transition whose *body* is under the pointer, if there is one.
-    ///
-    /// Tested after the edges and before the clips. Pressing the middle of a
-    /// span is picking it and pressing near an end is grabbing that end, so
-    /// the edges have to win; both have to beat the clips, for the reason
-    /// `transitionEdgeAt` already gives.
-    [[nodiscard]] std::optional<TransitionRef> transitionBodyAt(int x, int y) const;
     /// Take the picked transition off its track. Nothing when none is picked.
     void removeSelectedTransition();
     /// What a transition can do, on its own right-click.

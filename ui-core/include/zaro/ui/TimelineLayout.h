@@ -43,6 +43,15 @@ public:
         /// body. Generous, because a trim handle that needs pixel accuracy is
         /// one nobody uses.
         std::int32_t edgeGrabPixels{6};
+        /// How close to a transition's edge counts as grabbing it. A pixel
+        /// narrower than a clip's, and not capped the way a clip's is: a span
+        /// has no body that needs keeping clear, since pressing the middle of
+        /// one picks it rather than moving it.
+        std::int32_t transitionGrabPixels{5};
+        /// How far from a cut, a marker or the playhead an edit still snaps to
+        /// it. In pixels, so the reach in time shrinks as the view zooms in --
+        /// which is what makes snapping feel helpful rather than obstructive.
+        std::int32_t snapPixels{10};
     };
 
     TimelineLayout() = default;
@@ -100,6 +109,10 @@ public:
     [[nodiscard]] time::RationalTime nearestTimeForX(double x,
                                                      const time::Rational& frameRate) const;
 
+    /// How far an edit may be from something, in time, and still snap to it:
+    /// `Metrics::snapPixels` at the current zoom.
+    [[nodiscard]] time::RationalTime snapRadius(const time::Rational& frameRate) const;
+
     /// The span currently on screen. What painting and hit-testing iterate
     /// over, so that a four-hour sequence costs the same to draw as a
     /// four-minute one.
@@ -133,6 +146,16 @@ public:
     /// Total height the tracks need, for scrollbar range.
     [[nodiscard]] std::int32_t contentHeight(const model::Sequence& sequence) const;
 
+    /// Where the sound block starts: the bottom edge of the picture rows, or
+    /// the ruler's when there are none. With `past`, the bottom edge of every
+    /// row instead -- the empty space under the last sound row, which is where
+    /// a new one would open.
+    ///
+    /// Measured off the rows rather than multiplied out of a height: rows may
+    /// be any height, and two of the same kind need not match.
+    [[nodiscard]] std::int32_t soundBlockTop(const model::Sequence& sequence,
+                                             bool past = false) const;
+
     // --- Hit testing --------------------------------------------------------
 
     enum class Part { Body, InEdge, OutEdge };
@@ -157,6 +180,41 @@ public:
     [[nodiscard]] std::vector<Hit> hitTestRect(const model::Sequence& sequence, std::int32_t x0,
                                                std::int32_t y0, std::int32_t x1,
                                                std::int32_t y1) const;
+
+    // --- Transitions ---------------------------------------------------------
+
+    struct TransitionHit {
+        model::TrackId track;
+        model::TransitionId transition;
+        /// `InEdge` for the span's start, `OutEdge` for its end, and `Body`
+        /// for anywhere in between.
+        Part part{Part::Body};
+    };
+
+    /// The transition edge under a point, if there is one that can be pulled.
+    ///
+    /// A fade has one edge that can be pulled and one that is pinned to the
+    /// end of the clip it fades at: a fade out is pinned at the clip's end and
+    /// pulled from its start, and a fade in is the other way about. Offering
+    /// the pinned one would be offering a drag the edit then refuses, which
+    /// reads as the timeline having stopped responding.
+    ///
+    /// Meant to be asked before `hitTest`: a dissolve is drawn across the cut
+    /// between two clips, so its edges sit on top of clip bodies, and a
+    /// clip-first test would never let one be grabbed.
+    [[nodiscard]] std::optional<TransitionHit> hitTestTransitionEdge(
+        const model::Sequence& sequence, std::int32_t x, std::int32_t y) const;
+
+    /// The transition whose body is under a point, if there is one.
+    ///
+    /// The box the timeline draws for it, so what is pressed is what is seen --
+    /// including the two-pixel floor a span squeezed to nothing is given,
+    /// which is the only thing left to aim at once it is that narrow. Meant to
+    /// be asked after the edges, which win, and before the clips, for the
+    /// reason the edges are.
+    [[nodiscard]] std::optional<TransitionHit> hitTestTransition(const model::Sequence& sequence,
+                                                                 std::int32_t x,
+                                                                 std::int32_t y) const;
 
     // --- Keyframes ----------------------------------------------------------
 

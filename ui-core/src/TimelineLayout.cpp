@@ -82,6 +82,11 @@ time::RationalTime TimelineLayout::nearestTimeForX(double x,
     return timeForX(x + halfFrame, frameRate);
 }
 
+time::RationalTime TimelineLayout::snapRadius(const time::Rational& frameRate) const {
+    const double seconds = metrics_.snapPixels / metrics_.pixelsPerSecond;
+    return time::RationalTime::fromSeconds(time::Rational::approximate(seconds), frameRate);
+}
+
 void TimelineLayout::zoomBy(double factor, double anchorX, const time::Rational& frameRate) {
     if (factor <= 0.0) {
         return;
@@ -200,6 +205,18 @@ std::int32_t TimelineLayout::contentHeight(const model::Sequence& sequence) cons
     return total;
 }
 
+std::int32_t TimelineLayout::soundBlockTop(const model::Sequence& sequence, bool past) const {
+    // The bottom edge of everything above: the picture rows for the top of the
+    // sound block, and every row for the empty space past the last of them.
+    std::int32_t edge = metrics_.rulerHeight;
+    for (const Row& row : rows(sequence)) {
+        if (past || row.kind == model::TrackKind::Video) {
+            edge = std::max(edge, row.top + row.height + metrics_.trackGap);
+        }
+    }
+    return edge;
+}
+
 bool TimelineLayout::isInHeaders(std::int32_t x) const {
     return x < metrics_.headerWidth;
 }
@@ -293,6 +310,56 @@ std::vector<TimelineLayout::Hit> TimelineLayout::hitTestRect(const model::Sequen
         }
     }
     return hits;
+}
+
+std::optional<TimelineLayout::TransitionHit> TimelineLayout::hitTestTransitionEdge(
+    const model::Sequence& sequence, std::int32_t x, std::int32_t y) const {
+    if (isInHeaders(x)) {
+        return std::nullopt;
+    }
+    const auto row = rowAt(sequence, y);
+    const model::Track* track = row ? sequence.findTrack(row->track) : nullptr;
+    if (track == nullptr) {
+        return std::nullopt;
+    }
+    const double grab = metrics_.transitionGrabPixels;
+    for (const model::Transition& transition : track->transitions()) {
+        const double startX = xForTime(transition.range.start());
+        const double endX = xForTime(transition.range.endExclusive());
+        const bool startGrabs = !transition.isFadeIn();
+        const bool endGrabs = !transition.isFadeOut();
+        // The end first. On a dissolve squeezed down to a couple of pixels both
+        // edges are under the pointer at once, and the end is the one somebody
+        // dragging a fade out is reaching for.
+        if (endGrabs && std::fabs(static_cast<double>(x) - endX) <= grab) {
+            return TransitionHit{row->track, transition.id, Part::OutEdge};
+        }
+        if (startGrabs && std::fabs(static_cast<double>(x) - startX) <= grab) {
+            return TransitionHit{row->track, transition.id, Part::InEdge};
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<TimelineLayout::TransitionHit> TimelineLayout::hitTestTransition(
+    const model::Sequence& sequence, std::int32_t x, std::int32_t y) const {
+    if (isInHeaders(x)) {
+        return std::nullopt;
+    }
+    const auto row = rowAt(sequence, y);
+    const model::Track* track = row ? sequence.findTrack(row->track) : nullptr;
+    if (track == nullptr) {
+        return std::nullopt;
+    }
+    for (const model::Transition& transition : track->transitions()) {
+        const double startX = xForTime(transition.range.start());
+        const double endX = xForTime(transition.range.endExclusive());
+        if (static_cast<double>(x) >= startX &&
+            static_cast<double>(x) < std::max(startX + 2.0, endX)) {
+            return TransitionHit{row->track, transition.id, Part::Body};
+        }
+    }
+    return std::nullopt;
 }
 
 std::int32_t TimelineLayout::keyframeLaneHeight() const noexcept {

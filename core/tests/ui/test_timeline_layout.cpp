@@ -468,6 +468,160 @@ TEST_CASE("A rubber band selects what it touches", "[ui][timeline][hit]") {
     }
 }
 
+TEST_CASE("The sound block starts where the picture rows end", "[ui][timeline]") {
+    testing::Fixture f;  // V2 26..86, V1 86..146, A1 146..196
+    TimelineLayout layout = makeLayout();
+
+    CHECK(layout.soundBlockTop(f.sequence()) == 146);
+    // Past every row: where a new sound row would open.
+    CHECK(layout.soundBlockTop(f.sequence(), true) == 196);
+
+    SECTION("and follows a row that has been given a height of its own") {
+        layout.setTrackHeight(f.v1, 100);
+        CHECK(layout.soundBlockTop(f.sequence()) == 186);
+        CHECK(layout.soundBlockTop(f.sequence(), true) == 236);
+    }
+
+    SECTION("with no rows at all, it is the bottom of the ruler") {
+        const model::Sequence empty{f.project.ids().next<model::SequenceTag>(), "Empty", kRate};
+        CHECK(layout.soundBlockTop(empty) == 26);
+        CHECK(layout.soundBlockTop(empty, true) == 26);
+    }
+}
+
+TEST_CASE("The snap radius is a fixed number of pixels, so it shrinks in time as you zoom in",
+          "[ui][timeline]") {
+    TimelineLayout layout = makeLayout();
+    auto metrics = layout.metrics();
+    REQUIRE(metrics.snapPixels == 10);
+
+    metrics.pixelsPerSecond = 50.0;  // 10px is a fifth of a second: five frames at 25fps
+    layout.setMetrics(metrics);
+    CHECK(layout.snapRadius(kRate) == at(5));
+
+    metrics.pixelsPerSecond = 250.0;  // zoomed in: 10px is one frame
+    layout.setMetrics(metrics);
+    CHECK(layout.snapRadius(kRate) == at(1));
+}
+
+TEST_CASE("A transition's edges are grabbed before the clips under them", "[ui][timeline][hit]") {
+    testing::Fixture f;
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(0, 50, 500))));
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(50, 50, 600))));
+    // Frames 45..55, so 330..370 in x: centred on the cut at 350.
+    REQUIRE(f.run(edit::makeAddCrossDissolve(f.project, f.on(f.v1), f.at(50), f.at(10))));
+    const model::TransitionId dissolve = f.track(f.v1).transitions().front().id;
+    const TimelineLayout layout = makeLayout();
+
+    const auto edge = [&](std::int32_t x, std::int32_t y = 100) {
+        return layout.hitTestTransitionEdge(f.sequence(), x, y);
+    };
+
+    REQUIRE(edge(330).has_value());
+    CHECK(edge(330)->track == f.v1);
+    CHECK(edge(330)->transition == dissolve);
+    CHECK(edge(330)->part == TimelineLayout::Part::InEdge);
+    CHECK(edge(370)->part == TimelineLayout::Part::OutEdge);
+
+    // Five pixels either side, and not six.
+    CHECK(edge(325)->part == TimelineLayout::Part::InEdge);
+    CHECK(edge(375)->part == TimelineLayout::Part::OutEdge);
+    CHECK_FALSE(edge(324).has_value());
+    CHECK_FALSE(edge(376).has_value());
+
+    // The middle of the span is not an edge, and neither is another row or the
+    // headers.
+    CHECK_FALSE(edge(350).has_value());
+    CHECK_FALSE(edge(330, 50).has_value());  // V2
+    CHECK_FALSE(edge(100).has_value());
+}
+
+TEST_CASE("On a span too narrow for both, the end edge wins", "[ui][timeline][hit]") {
+    testing::Fixture f;
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(0, 50, 500))));
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(50, 50, 600))));
+    // Frames 49..51: 346..354, so 350 is in reach of both edges.
+    REQUIRE(f.run(edit::makeAddCrossDissolve(f.project, f.on(f.v1), f.at(50), f.at(2))));
+    const TimelineLayout layout = makeLayout();
+
+    const auto hit = layout.hitTestTransitionEdge(f.sequence(), 350, 100);
+    REQUIRE(hit.has_value());
+    CHECK(hit->part == TimelineLayout::Part::OutEdge);
+}
+
+TEST_CASE("A fade offers only the edge that can be pulled", "[ui][timeline][hit]") {
+    testing::Fixture f;
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(0, 50, 500))));
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(100, 50, 600))));
+    const model::ClipId first = f.track(f.v1).clips()[0].id;
+    const model::ClipId second = f.track(f.v1).clips()[1].id;
+
+    // A fade out over frames 40..50 (310..350), pinned to the end of the
+    // first clip; a fade in over 100..110 (550..590), pinned to the start of
+    // the second.
+    model::Transition fadeOut;
+    fadeOut.id = f.project.ids().next<model::TransitionTag>();
+    fadeOut.from = first;
+    fadeOut.range = f.range(40, 10);
+    model::Transition fadeIn;
+    fadeIn.id = f.project.ids().next<model::TransitionTag>();
+    fadeIn.to = second;
+    fadeIn.range = f.range(100, 10);
+    f.track(f.v1).setTransitions({fadeOut, fadeIn});
+    REQUIRE(fadeOut.isFadeOut());
+    REQUIRE(fadeIn.isFadeIn());
+
+    const TimelineLayout layout = makeLayout();
+    const auto edge = [&](std::int32_t x) {
+        return layout.hitTestTransitionEdge(f.sequence(), x, 100);
+    };
+
+    REQUIRE(edge(310).has_value());
+    CHECK(edge(310)->transition == fadeOut.id);
+    CHECK(edge(310)->part == TimelineLayout::Part::InEdge);
+    CHECK_FALSE(edge(350).has_value());  // the fade out's pinned end
+
+    CHECK_FALSE(edge(550).has_value());  // the fade in's pinned start
+    REQUIRE(edge(590).has_value());
+    CHECK(edge(590)->transition == fadeIn.id);
+    CHECK(edge(590)->part == TimelineLayout::Part::OutEdge);
+}
+
+TEST_CASE("A transition's body is the box drawn for it", "[ui][timeline][hit]") {
+    testing::Fixture f;
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(0, 50, 500))));
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(50, 50, 600))));
+    REQUIRE(f.run(edit::makeAddCrossDissolve(f.project, f.on(f.v1), f.at(50), f.at(10))));
+    const model::TransitionId dissolve = f.track(f.v1).transitions().front().id;
+    TimelineLayout layout = makeLayout();
+
+    const auto body = [&](std::int32_t x, std::int32_t y = 100) {
+        return layout.hitTestTransition(f.sequence(), x, y);
+    };
+
+    // 330..370, its start included and its end not.
+    REQUIRE(body(330).has_value());
+    CHECK(body(330)->track == f.v1);
+    CHECK(body(330)->transition == dissolve);
+    CHECK(body(330)->part == TimelineLayout::Part::Body);
+    CHECK(body(369).has_value());
+    CHECK_FALSE(body(329).has_value());
+    CHECK_FALSE(body(370).has_value());
+    CHECK_FALSE(body(350, 160).has_value());  // A1, under it
+    CHECK_FALSE(body(100).has_value());       // the headers
+
+    SECTION("squeezed to less than two pixels, it is still two pixels wide") {
+        auto metrics = layout.metrics();
+        metrics.pixelsPerSecond = 10.0;  // the ten-frame span is now 4px: 168..172
+        layout.setMetrics(metrics);
+        REQUIRE(f.run(edit::makeSetTransitionRange(f.project, f.on(f.v1), dissolve,
+                                                   f.range(49, 2))));  // 169.6..170.4
+        CHECK(body(170).has_value());
+        CHECK(body(171).has_value());  // past the span's own end, inside the floor
+        CHECK_FALSE(body(172).has_value());
+    }
+}
+
 TEST_CASE("keyframes are hit in the lane along the bottom of a clip", "[hit][keyframes]") {
     testing::Fixture f;
     model::Clip placed = f.clip(100, 50, 500);
