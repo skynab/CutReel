@@ -13,7 +13,6 @@
 #include "zaro/core/render/FrameSource.h"
 
 #include "CurveEditor.h"
-#include "HueBand.h"
 
 class QCheckBox;
 class QFontComboBox;
@@ -33,6 +32,12 @@ class QSlider;
 #include "zaro/ui/SequenceBinding.h"
 
 namespace zaro::app::inspector {
+class AnglesGroup;
+class ClipGroup;
+class KeyGroup;
+class MaskGroup;
+class NestedGroup;
+class SecondaryGroup;
 class TrackPage;
 class TransitionPage;
 }  // namespace zaro::app::inspector
@@ -332,12 +337,8 @@ private:
     void pushColor();
     void pushCurves(const model::ToneCurves& curves, bool committed);
     void pushColorCurves(const model::ColorCurves& curves, bool committed);
-    void pushSecondary();
     void pushLut(const model::LutRef& lut);
     void pushGraphic();
-    void pushMask();
-    /// The secondary as the widgets currently describe it.
-    [[nodiscard]] model::Secondary secondaryFromWidgets() const;
     void applyToWidgets();
     /// Put every row's knob where its value is.
     ///
@@ -464,18 +465,6 @@ private:
     QWidget* lutRow_{nullptr};
     QWidget* wheelsBox_{nullptr};
     QScrollArea* scroll_{nullptr};
-    QWidget* maskGroup_{nullptr};
-    QComboBox* maskShape_{nullptr};
-    QDoubleSpinBox* maskWidth_{nullptr};
-    QDoubleSpinBox* maskHeight_{nullptr};
-    QDoubleSpinBox* maskX_{nullptr};
-    QDoubleSpinBox* maskY_{nullptr};
-    QDoubleSpinBox* maskCorner_{nullptr};
-    QDoubleSpinBox* maskFeather_{nullptr};
-    QCheckBox* maskInverted_{nullptr};
-    QPushButton* maskToPath_{nullptr};
-    QPushButton* maskDraw_{nullptr};
-    QPushButton* maskTrack_{nullptr};
     QDoubleSpinBox* introSeconds_{nullptr};
     QDoubleSpinBox* outroSeconds_{nullptr};
     void pushResponsive();
@@ -484,7 +473,6 @@ private:
     QPushButton* reframe_{nullptr};
     QPushButton* stabilise_{nullptr};
     QPushButton* unstabilise_{nullptr};
-    void convertMaskToPath();
     QWidget* graphicGroup_{nullptr};
     QFormLayout* graphicForm_{nullptr};
     QComboBox* shapeKind_{nullptr};
@@ -544,21 +532,6 @@ private:
     QCheckBox* reverse_{nullptr};
     void pushSpeed();
 
-    QWidget* anglesGroup_{nullptr};
-    QListWidget* angleList_{nullptr};
-    QDoubleSpinBox* angleOffset_{nullptr};
-    QPushButton* angleSwitch_{nullptr};
-    /// Fill the angle list from the clip, and put the offset field on whichever
-    /// row is picked.
-    void showAngles();
-    void pushAngleOffset();
-    void switchToAngle();
-
-    QWidget* nestedGroup_{nullptr};
-    QLabel* nestedName_{nullptr};
-    QPushButton* nestedOpen_{nullptr};
-
-    QWidget* secondaryGroup_{nullptr};
     QPushButton* lutLoad_{nullptr};
     QPushButton* lutClear_{nullptr};
     QPushButton* lutSave_{nullptr};
@@ -647,33 +620,23 @@ private:
     QDoubleSpinBox* vignetteRoundness_{nullptr};
     void pushVignette();
 
-    QComboBox* keyKind_{nullptr};
-    QDoubleSpinBox* keyRed_{nullptr};
-    QDoubleSpinBox* keyGreen_{nullptr};
-    QDoubleSpinBox* keyBlue_{nullptr};
-    QDoubleSpinBox* keyTolerance_{nullptr};
-    QDoubleSpinBox* keySoftness_{nullptr};
-    QDoubleSpinBox* keySpill_{nullptr};
-    QDoubleSpinBox* keyLumaLow_{nullptr};
-    QDoubleSpinBox* keyLumaHigh_{nullptr};
-    QCheckBox* keyShowMatte_{nullptr};
-    QWidget* keyGroup_{nullptr};
-    void pushKeyer();
-
-    QCheckBox* qualifierOn_{nullptr};
-    QCheckBox* showMask_{nullptr};
-    HueBand* hueBand_{nullptr};
-    QDoubleSpinBox* hueCentre_{nullptr};
-    QDoubleSpinBox* hueWidth_{nullptr};
-    QDoubleSpinBox* hueSoftness_{nullptr};
-    QDoubleSpinBox* satLow_{nullptr};
-    QDoubleSpinBox* satHigh_{nullptr};
-    QDoubleSpinBox* lumaLow_{nullptr};
-    QDoubleSpinBox* lumaHigh_{nullptr};
-    QDoubleSpinBox* keyExposure_{nullptr};
-    QDoubleSpinBox* keySaturation_{nullptr};
-    QDoubleSpinBox* keyTemperature_{nullptr};
     QWidget* audioGroup_{nullptr};
+
+    /// The groups that are about one clip and nothing else -- see ClipGroup.h.
+    /// Each is shown only for a single clip, so none of them needs to know
+    /// about the rest of a selection.
+    inspector::SecondaryGroup* secondary_{nullptr};
+    inspector::MaskGroup* mask_{nullptr};
+    inspector::KeyGroup* key_{nullptr};
+    inspector::AnglesGroup* angles_{nullptr};
+    inspector::NestedGroup* nested_{nullptr};
+    /// All of them, so binding, selecting and moving the playhead reach every
+    /// one by saying so once.
+    std::vector<inspector::ClipGroup*> clipGroups_;
+    /// Connect what a clip group reports, and add it to the list.
+    void adoptClipGroup(inspector::ClipGroup* group);
+    /// Which clip the panel is about, told to every clip group with it.
+    void setPrimary(model::TrackId track, model::ClipId clip);
 };
 
 }  // namespace zaro::app

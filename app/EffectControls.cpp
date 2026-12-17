@@ -35,12 +35,16 @@
 #include "zaro/core/model/ColorCorrection.h"
 #include "zaro/core/render/BakeLut.h"
 #include "zaro/core/render/Ducking.h"
-#include "zaro/core/render/PathRaster.h"
 
 #include "Icons.h"
 #include "Say.h"
 #include "Theme.h"
+#include "inspector/AnglesGroup.h"
 #include "inspector/Fields.h"
+#include "inspector/KeyGroup.h"
+#include "inspector/MaskGroup.h"
+#include "inspector/NestedGroup.h"
+#include "inspector/SecondaryGroup.h"
 #include "inspector/TrackPage.h"
 #include "inspector/TransitionPage.h"
 
@@ -581,113 +585,30 @@ QFormLayout* EffectControls::buildColourGroup() {
 }
 
 void EffectControls::buildSecondaryGroup() {
-    // The secondary. Its correction is deliberately a subset of the primary's:
-    // temperature, exposure and saturation are what a keyed correction is
-    // almost always for, and every extra control here is one more thing
-    // between someone and the qualifier they are actually trying to set.
-    qualifierOn_ = new QCheckBox("Key a colour range", this);
-    qualifierOn_->setObjectName("qualifier-enabled");
-    showMask_ = new QCheckBox("Show mask", this);
-    showMask_->setObjectName("qualifier-show-mask");
-    hueBand_ = new HueBand(this);
-    hueCentre_ = makeSpin(0.0, 360.0, 5.0, 1, QString::fromUtf8("\u00B0"));
-    hueWidth_ = makeSpin(0.0, 360.0, 5.0, 1, QString::fromUtf8("\u00B0"));
-    hueSoftness_ = makeSpin(0.0, 180.0, 5.0, 1, QString::fromUtf8("\u00B0"));
-    satLow_ = makeSpin(0.0, 1.0, 0.05, 3);
-    satHigh_ = makeSpin(0.0, 1.0, 0.05, 3);
-    lumaLow_ = makeSpin(0.0, 1.0, 0.05, 3);
-    lumaHigh_ = makeSpin(0.0, 1.0, 0.05, 3);
-    lumaHigh_->setObjectName("qualifier-luma-high");
-    keyTemperature_ = makeSpin(-100.0, 100.0, 1.0, 1);
-    keyExposure_ = makeSpin(-6.0, 6.0, 0.1, 2, " EV");
-    keySaturation_ = makeSpin(0.0, 200.0, 1.0, 1);
-
-    auto* secondary = new QGroupBox("Secondary", this);
-    auto* secondaryForm = new QFormLayout(secondary);
-    secondaryForm->addRow(qualifierOn_);
-    secondaryForm->addRow(showMask_);
-    secondaryForm->addRow(hueBand_);
-    secondaryForm->addRow("Hue", hueCentre_);
-    secondaryForm->addRow("Hue width", hueWidth_);
-    secondaryForm->addRow("Hue softness", hueSoftness_);
-    secondaryForm->addRow("Sat from", satLow_);
-    secondaryForm->addRow("Sat to", satHigh_);
-    secondaryForm->addRow("Luma from", lumaLow_);
-    secondaryForm->addRow("Luma to", lumaHigh_);
-    secondaryForm->addRow("Temperature", keyTemperature_);
-    secondaryForm->addRow("Exposure", keyExposure_);
-    secondaryForm->addRow("Saturation", keySaturation_);
-    secondaryGroup_ = secondary;
-    secondary->setObjectName("inspector-group-secondary");
-
-    for (QDoubleSpinBox* spin : {hueCentre_, hueWidth_, hueSoftness_, satLow_, satHigh_, lumaLow_,
-                                 lumaHigh_, keyTemperature_, keyExposure_, keySaturation_}) {
-        connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { pushSecondary(); });
-    }
-    for (QCheckBox* box : {qualifierOn_, showMask_}) {
-        connect(box, &QCheckBox::toggled, this, [this] { pushSecondary(); });
-    }
-    connect(hueBand_, &HueBand::centreChanged, this, [this](double centre) {
-        if (updating_) {
-            return;
-        }
-        hueCentre_->setValue(centre);  // which pushes on its own
-    });
+    secondary_ = new inspector::SecondaryGroup(this);
+    adoptClipGroup(secondary_);
 }
 
 void EffectControls::buildMaskGroup() {
-    // A mask: where on the screen this clip shows through.
-    maskShape_ = new QComboBox(this);
-    maskShape_->setObjectName("mask-shape");
-    maskShape_->addItem("none", static_cast<int>(model::MaskShape::None));
-    maskShape_->addItem("rectangle", static_cast<int>(model::MaskShape::Rectangle));
-    maskShape_->addItem("ellipse", static_cast<int>(model::MaskShape::Ellipse));
-    maskWidth_ = makeSpin(0.0, 20000.0, 10.0, 1, " px");
-    maskHeight_ = makeSpin(0.0, 20000.0, 10.0, 1, " px");
-    maskX_ = makeSpin(-20000.0, 20000.0, 10.0, 1, " px");
-    maskY_ = makeSpin(-20000.0, 20000.0, 10.0, 1, " px");
-    maskCorner_ = makeSpin(0.0, 5000.0, 5.0, 1, " px");
-    maskFeather_ = makeSpin(0.0, 2000.0, 2.0, 1, " px");
-    maskInverted_ = new QCheckBox("Inverted", this);
-    maskInverted_->setObjectName("mask-inverted");
+    mask_ = new inspector::MaskGroup(this);
+    adoptClipGroup(mask_);
+    connect(mask_, &inspector::MaskGroup::drawRequested, this, &EffectControls::drawMaskRequested);
+    connect(mask_, &inspector::MaskGroup::trackRequested, this,
+            &EffectControls::trackMaskRequested);
+}
 
-    auto* maskBox = new QGroupBox("Mask", this);
-    auto* maskForm = new QFormLayout(maskBox);
-    maskForm->addRow("Shape", maskShape_);
-    maskForm->addRow("Width", maskWidth_);
-    maskForm->addRow("Height", maskHeight_);
-    maskForm->addRow("Centre X", maskX_);
-    maskForm->addRow("Centre Y", maskY_);
-    maskForm->addRow("Corner", maskCorner_);
-    maskForm->addRow("Feather", maskFeather_);
-    maskForm->addRow(maskInverted_);
-    maskToPath_ = new QPushButton("Convert to path", this);
-    maskToPath_->setObjectName("mask-to-path");
-    maskToPath_->setToolTip("Turn this shape into points you can drag on the picture");
-    maskForm->addRow(maskToPath_);
-    connect(maskToPath_, &QPushButton::clicked, this, [this] { convertMaskToPath(); });
-    maskDraw_ = new QPushButton("Draw path", this);
-    maskDraw_->setObjectName("mask-draw");
-    maskDraw_->setCheckable(true);
-    maskDraw_->setToolTip(
-        "Click on the picture to lay down points; click the first one again to close");
-    maskForm->addRow(maskDraw_);
-    connect(maskDraw_, &QPushButton::toggled, this,
-            [this](bool on) { emit drawMaskRequested(on); });
-    maskTrack_ = new QPushButton("Track mask", this);
-    maskTrack_->setObjectName("mask-track");
-    maskTrack_->setToolTip("Follow what the mask is on through the rest of the clip");
-    maskForm->addRow(maskTrack_);
-    connect(maskTrack_, &QPushButton::clicked, this, [this] { emit trackMaskRequested(); });
-    maskGroup_ = maskBox;
-    maskBox->setObjectName("inspector-group-mask");
+void EffectControls::adoptClipGroup(inspector::ClipGroup* group) {
+    clipGroups_.push_back(group);
+    connect(group, &inspector::ClipGroup::edited, this, &EffectControls::edited);
+    connect(group, &inspector::ClipGroup::rereadWanted, this, [this] { applyToWidgets(); });
+}
 
-    for (QDoubleSpinBox* spin :
-         {maskWidth_, maskHeight_, maskX_, maskY_, maskCorner_, maskFeather_}) {
-        connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { pushMask(); });
+void EffectControls::setPrimary(model::TrackId track, model::ClipId clip) {
+    track_ = track;
+    clip_ = clip;
+    for (inspector::ClipGroup* group : clipGroups_) {
+        group->select(track, clip);
     }
-    connect(maskShape_, &QComboBox::currentIndexChanged, this, [this] { pushMask(); });
-    connect(maskInverted_, &QCheckBox::toggled, this, [this] { pushMask(); });
 }
 
 void EffectControls::buildEffectsGroup() {
@@ -874,48 +795,8 @@ void EffectControls::addVignetteTo(QFormLayout* colourForm) {
 }
 
 void EffectControls::buildKeyGroup() {
-    // The keyer: what of this clip is transparent. Its own group rather than a
-    // corner of the secondary, because it looks like a qualifier and answers a
-    // different question -- one is "which pixels to correct", the other is
-    // "which pixels are there at all".
-    keyKind_ = new QComboBox(this);
-    keyKind_->setObjectName("key-kind");
-    keyKind_->addItem("none", static_cast<int>(model::KeyKind::None));
-    keyKind_->addItem("colour", static_cast<int>(model::KeyKind::Chroma));
-    keyKind_->addItem("brightness", static_cast<int>(model::KeyKind::Luma));
-    keyRed_ = makeSpin(0.0, 1.0, 0.05, 3);
-    keyGreen_ = makeSpin(0.0, 1.0, 0.05, 3);
-    keyBlue_ = makeSpin(0.0, 1.0, 0.05, 3);
-    keyTolerance_ = makeSpin(0.0, 1.0, 0.01, 3);
-    keySoftness_ = makeSpin(0.0, 1.0, 0.01, 3);
-    keySpill_ = makeSpin(0.0, 1.0, 0.05, 2);
-    keySpill_->setObjectName("key-spill");
-    keyLumaLow_ = makeSpin(0.0, 1.0, 0.01, 3);
-    keyLumaHigh_ = makeSpin(0.0, 1.0, 0.01, 3);
-    keyShowMatte_ = new QCheckBox("Show the matte", this);
-    keyShowMatte_->setObjectName("key-matte");
-
-    auto* keyBox = new QGroupBox("Key", this);
-    auto* keyForm = new QFormLayout(keyBox);
-    keyForm->addRow("Key", keyKind_);
-    keyForm->addRow("Red", keyRed_);
-    keyForm->addRow("Green", keyGreen_);
-    keyForm->addRow("Blue", keyBlue_);
-    keyForm->addRow("Tolerance", keyTolerance_);
-    keyForm->addRow("Softness", keySoftness_);
-    keyForm->addRow("Spill", keySpill_);
-    keyForm->addRow("Dark from", keyLumaLow_);
-    keyForm->addRow("Dark to", keyLumaHigh_);
-    keyForm->addRow(keyShowMatte_);
-    keyGroup_ = keyBox;
-    keyBox->setObjectName("inspector-group-key");
-
-    for (QDoubleSpinBox* spin : {keyRed_, keyGreen_, keyBlue_, keyTolerance_, keySoftness_,
-                                 keySpill_, keyLumaLow_, keyLumaHigh_}) {
-        connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { pushKeyer(); });
-    }
-    connect(keyKind_, &QComboBox::currentIndexChanged, this, [this] { pushKeyer(); });
-    connect(keyShowMatte_, &QCheckBox::toggled, this, [this] { pushKeyer(); });
+    key_ = new inspector::KeyGroup(this);
+    adoptClipGroup(key_);
 }
 
 void EffectControls::buildGraphicGroup() {
@@ -1063,57 +944,15 @@ void EffectControls::buildTextGroup() {
 }
 
 void EffectControls::buildAnglesGroup() {
-    auto* angles = new QGroupBox("Angles", this);
-    angles->setObjectName("inspector-group-angles");
-    auto* form = new QFormLayout(angles);
-
-    angleList_ = new QListWidget(this);
-    angleList_->setObjectName("angle-list");
-    form->addRow(angleList_);
-
-    angleSwitch_ = new QPushButton("Cut to this angle", this);
-    angleSwitch_->setObjectName("angle-switch");
-    angleSwitch_->setToolTip(
-        "Cut the clip at the playhead; the part after it plays the chosen angle");
-    form->addRow(angleSwitch_);
-
-    // Seconds rather than frames. An angle's offset is how far into its own
-    // material the group's zero point is, and that is worked out from timecode
-    // or by ear -- neither of which is counted in the sequence's frames.
-    angleOffset_ = makeSpin(-86400.0, 86400.0, 0.1, 3, " s");
-    angleOffset_->setObjectName("angle-offset");
-    angleOffset_->setToolTip("How far into this camera's own material the group's zero point is");
-    form->addRow("Offset", angleOffset_);
-
-    anglesGroup_ = angles;
-
-    connect(angleList_, &QListWidget::currentRowChanged, this, [this] { showAngles(); });
-    connect(angleSwitch_, &QPushButton::clicked, this, [this] { switchToAngle(); });
-    connect(angleOffset_, &QDoubleSpinBox::valueChanged, this, [this] { pushAngleOffset(); });
+    angles_ = new inspector::AnglesGroup(this);
+    adoptClipGroup(angles_);
 }
 
 void EffectControls::buildNestedGroup() {
-    auto* nested = new QGroupBox("Sequence", this);
-    nested->setObjectName("inspector-group-nested");
-    auto* form = new QFormLayout(nested);
-
-    nestedName_ = new QLabel(QString::fromUtf8("\u2014"), this);
-    nestedName_->setObjectName("nested-name");
-    nestedName_->setWordWrap(true);
-    form->addRow("Made of", nestedName_);
-
-    nestedOpen_ = new QPushButton("Open it", this);
-    nestedOpen_->setObjectName("nested-open");
-    nestedOpen_->setToolTip("Show the sequence this clip is made of, so it can be edited");
-    form->addRow(nestedOpen_);
-    nestedGroup_ = nested;
-
-    connect(nestedOpen_, &QPushButton::clicked, this, [this] {
-        const model::Clip* clip = selectedClip();
-        if (clip != nullptr && clip->nested.isValid()) {
-            emit openSequenceRequested(clip->nested);
-        }
-    });
+    nested_ = new inspector::NestedGroup(this);
+    adoptClipGroup(nested_);
+    connect(nested_, &inspector::NestedGroup::openRequested, this,
+            &EffectControls::openSequenceRequested);
 }
 
 void EffectControls::buildTrackGroup() {
@@ -1127,8 +966,7 @@ void EffectControls::setTrackSelection(model::TrackId track) {
     if (track.isValid()) {
         // Exclusive with a clip selection: two things called "the selection"
         // is one too many, and the header can only name one of them.
-        track_ = {};
-        clip_ = {};
+        setPrimary({}, {});
         others_.clear();
         transitionPage_->select({}, {});
     }
@@ -1165,8 +1003,7 @@ void EffectControls::setTransitionSelection(model::TrackId track, model::Transit
     transitionPage_->select(track, transition);
     if (transition.isValid()) {
         // The third of the three, exclusive with both, as the timeline has it.
-        track_ = {};
-        clip_ = {};
+        setPrimary({}, {});
         others_.clear();
         trackPage_->select({});
     }
@@ -1314,17 +1151,17 @@ void EffectControls::assemblePanel() {
     layout->addWidget(videoGroup_);
     // Under Motion, because what a clip is made of comes before what has been
     // done to it, and above everything a grade touches.
-    layout->addWidget(anglesGroup_);
-    layout->addWidget(nestedGroup_);
+    layout->addWidget(angles_->group());
+    layout->addWidget(nested_->group());
     // Text above the box it sits in: what a title says is the thing somebody
     // came to the panel to change, and how wide it is is the thing they change
     // afterwards. A shape has no text group, so the order costs it nothing.
     layout->addWidget(textGroup_);
     layout->addWidget(graphicGroup_);
-    layout->addWidget(maskGroup_);
+    layout->addWidget(mask_->group());
     layout->addWidget(colourGroup_);
-    layout->addWidget(secondaryGroup_);
-    layout->addWidget(keyGroup_);
+    layout->addWidget(secondary_->group());
+    layout->addWidget(key_->group());
     layout->addWidget(effectGroup_);
     layout->addWidget(audioGroup_);
     layout->addWidget(processingGroup_);
@@ -1446,6 +1283,9 @@ void EffectControls::bind(const ui::SequenceBinding& binding) {
     commands_ = binding.commands;
     trackPage_->bind(binding);
     transitionPage_->bind(binding);
+    for (inspector::ClipGroup* group : clipGroups_) {
+        group->bind(binding);
+    }
     setSelection({}, {});
 }
 
@@ -1455,8 +1295,7 @@ void EffectControls::setSelection(model::TrackId track, model::ClipId clip) {
     // not depend on the field having been given up focus first. Focus-out is
     // the usual path; this is the one that catches everything else.
     commitText();
-    track_ = track;
-    clip_ = clip;
+    setPrimary(track, clip);
     others_.clear();
     trackPage_->select({});
     transitionPage_->select({}, {});
@@ -1466,14 +1305,12 @@ void EffectControls::setSelection(model::TrackId track, model::ClipId clip) {
 void EffectControls::setSelection(const std::vector<edit::ClipRef>& clips) {
     commitText();
     if (clips.empty()) {
-        track_ = {};
-        clip_ = {};
+        setPrimary({}, {});
         others_.clear();
         refresh();
         return;
     }
-    track_ = clips.front().track;
-    clip_ = clips.front().clip;
+    setPrimary(clips.front().track, clips.front().clip);
     others_.assign(clips.begin() + 1, clips.end());
     // Picking clips turns a track or a transition selection off, the same way
     // the timeline treats the three as exclusive.
@@ -1604,7 +1441,7 @@ void EffectControls::revealStage(int stage) {
             target = curves_;
             break;
         case 2:
-            target = secondaryGroup_;
+            target = secondary_->group();
             break;
         case 3:
             target = lutName_;
@@ -1625,12 +1462,12 @@ void EffectControls::setEditingEnabled(bool enabled) {
     videoGroup_->setEnabled(enabled);
     graphicGroup_->setEnabled(enabled);
     textGroup_->setEnabled(enabled);
-    anglesGroup_->setEnabled(enabled);
-    nestedGroup_->setEnabled(enabled);
-    maskGroup_->setEnabled(enabled);
+    angles_->group()->setEnabled(enabled);
+    nested_->group()->setEnabled(enabled);
+    mask_->group()->setEnabled(enabled);
     colourGroup_->setEnabled(enabled);
-    secondaryGroup_->setEnabled(enabled);
-    keyGroup_->setEnabled(enabled);
+    secondary_->group()->setEnabled(enabled);
+    key_->group()->setEnabled(enabled);
     effectGroup_->setEnabled(enabled);
     audioGroup_->setEnabled(enabled);
     processingGroup_->setEnabled(enabled);
@@ -1686,30 +1523,18 @@ void EffectControls::applyToWidgets() {
         blend_->setCurrentIndex(blend_->findData(static_cast<int>(model::BlendMode::Normal)));
         timeRemap_->setChecked(false);
         role_->setCurrentIndex(role_->findData(static_cast<int>(model::AudioRole::Unassigned)));
-        keyKind_->setCurrentIndex(keyKind_->findData(static_cast<int>(model::KeyKind::None)));
-        keyShowMatte_->setChecked(false);
+        key_->clear();
         effectList_->clear();
         showEffects();
-        angleList_->clear();
-        nestedName_->setText(QString::fromUtf8("\u2014"));
+        angles_->clear();
+        nested_->clear();
         kind_.reset();
         curves_->setCurves(model::ToneCurves{});
         curves_->setColorCurves(model::ColorCurves{});
         lutName_->setText("No LUT");
         lutAmount_->setValue(1.0);
-        const model::Secondary blank;
-        qualifierOn_->setChecked(false);
-        showMask_->setChecked(false);
-        hueCentre_->setValue(blank.qualifier.hueCentre);
-        hueWidth_->setValue(blank.qualifier.hueWidth);
-        hueSoftness_->setValue(blank.qualifier.hueSoftness);
-        satLow_->setValue(blank.qualifier.saturationLow);
-        satHigh_->setValue(blank.qualifier.saturationHigh);
-        lumaLow_->setValue(blank.qualifier.lumaLow);
-        lumaHigh_->setValue(blank.qualifier.lumaHigh);
-        keyTemperature_->setValue(blank.correction.temperature);
-        keyExposure_->setValue(blank.correction.exposure);
-        keySaturation_->setValue(blank.correction.saturation);
+        secondary_->clear();
+        mask_->clear();
         const model::ColorCorrection neutral;
         temperature_->setValue(neutral.temperature);
         tint_->setValue(neutral.tint);
@@ -1798,19 +1623,7 @@ void EffectControls::applyToWidgets() {
     opacity_->setValue(transform.opacity);
     blend_->setCurrentIndex(blend_->findData(static_cast<int>(clip->blend)));
 
-    maskShape_->setCurrentIndex(maskShape_->findData(static_cast<int>(clip->mask.shape)));
-    maskWidth_->setValue(clip->mask.width);
-    maskHeight_->setValue(clip->mask.height);
-    maskX_->setValue(clip->mask.centreX);
-    maskY_->setValue(clip->mask.centreY);
-    maskCorner_->setValue(clip->mask.cornerRadius);
-    maskFeather_->setValue(clip->mask.feather);
-    maskInverted_->setChecked(clip->mask.inverted);
-    // Nothing to convert from without a shape, and nothing to convert *to*
-    // once it is already a path.
-    maskToPath_->setEnabled(clip->mask.isSet() && clip->mask.shape != model::MaskShape::Path);
-    maskDraw_->setEnabled(true);
-    maskTrack_->setEnabled(clip->mask.isSet());
+    mask_->fill(*clip);
     pin_->setEnabled(isVideo);
     unpin_->setEnabled(clip->pinnedTo.isValid());
     const bool stabilised = clip->animation.find(model::Param::StabiliseX) != nullptr;
@@ -1875,29 +1688,7 @@ void EffectControls::applyToWidgets() {
 
     showEffects();
 
-    const model::Keyer& key = clip->keyer;
-    keyKind_->setCurrentIndex(keyKind_->findData(static_cast<int>(key.kind)));
-    keyRed_->setValue(key.red);
-    keyGreen_->setValue(key.green);
-    keyBlue_->setValue(key.blue);
-    keyTolerance_->setValue(key.tolerance);
-    keySoftness_->setValue(key.softness);
-    keySpill_->setValue(key.spill);
-    keyLumaLow_->setValue(key.lumaLow);
-    keyLumaHigh_->setValue(key.lumaHigh);
-    keyShowMatte_->setChecked(key.showMatte);
-    // A colour key's controls are meaningless on a brightness key and the other
-    // way round. Disabled rather than hidden: the panel keeps its shape, so
-    // switching kinds does not make everything below jump.
-    const bool chroma = key.kind == model::KeyKind::Chroma;
-    const bool luma = key.kind == model::KeyKind::Luma;
-    for (QDoubleSpinBox* spin :
-         {keyRed_, keyGreen_, keyBlue_, keyTolerance_, keySoftness_, keySpill_}) {
-        spin->setEnabled(chroma);
-    }
-    keyLumaLow_->setEnabled(luma);
-    keyLumaHigh_->setEnabled(luma);
-    keyShowMatte_->setEnabled(key.isSet());
+    key_->fill(*clip);
 
     vignetteAmount_->setValue(clip->vignette.amount);
     vignetteMidpoint_->setValue(clip->vignette.midpoint);
@@ -1937,36 +1728,15 @@ void EffectControls::applyToWidgets() {
     speed_->setEnabled(!clip->isTimeRemapped() && !still);
     reverse_->setEnabled(!clip->isTimeRemapped() && !still);
 
-    if (clip->isMulticam()) {
-        showAngles();
-    }
-    if (clip->nested.isValid()) {
-        const model::Sequence* inner = project_->findSequence(clip->nested);
-        nestedName_->setText(inner == nullptr ? QString::fromUtf8("\u2014")
-                                              : QString::fromStdString(inner->name()));
-        nestedOpen_->setEnabled(inner != nullptr);
-    }
+    angles_->fill(*clip);
+    nested_->fill(*clip);
 
     timeRemap_->setChecked(clip->isTimeRemapped());
     // Freezing a clip that is already frozen is a no-op the operation refuses,
     // so the button says so rather than letting somebody find out.
     freeze_->setEnabled(clip->timelineRange.contains(position_));
 
-    const model::Secondary& keyed = clip->secondary;
-    qualifierOn_->setChecked(keyed.qualifier.enabled);
-    showMask_->setChecked(keyed.showMask);
-    hueCentre_->setValue(keyed.qualifier.hueCentre);
-    hueWidth_->setValue(keyed.qualifier.hueWidth);
-    hueSoftness_->setValue(keyed.qualifier.hueSoftness);
-    satLow_->setValue(keyed.qualifier.saturationLow);
-    satHigh_->setValue(keyed.qualifier.saturationHigh);
-    lumaLow_->setValue(keyed.qualifier.lumaLow);
-    lumaHigh_->setValue(keyed.qualifier.lumaHigh);
-    keyTemperature_->setValue(keyed.correction.temperature);
-    keyExposure_->setValue(keyed.correction.exposure);
-    keySaturation_->setValue(keyed.correction.saturation);
-    hueBand_->setWindow(keyed.qualifier.hueCentre, keyed.qualifier.hueWidth,
-                        keyed.qualifier.hueSoftness);
+    secondary_->fill(*clip);
     const model::ColorCorrection color = clip->colorAt(position_);
     temperature_->setValue(color.temperature);
     tint_->setValue(color.tint);
@@ -2170,6 +1940,9 @@ void EffectControls::addRow(QFormLayout* form, const QString& label, model::Para
 
 void EffectControls::setPosition(const time::RationalTime& position) {
     position_ = position;
+    for (inspector::ClipGroup* group : clipGroups_) {
+        group->setPosition(position);
+    }
     // An animated parameter shows a different value at every frame, so moving
     // the playhead changes what the panel should say.
     applyToWidgets();
@@ -2444,9 +2217,9 @@ void EffectControls::applyPaneVisibility() {
     transitionTab_->setEnabled(transition != nullptr);
     if (transition != nullptr) {
         for (QWidget* widget :
-             {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, anglesGroup_,
-              nestedGroup_, colourGroup_, secondaryGroup_, keyGroup_, effectGroup_, maskGroup_,
-              graphicGroup_, textGroup_, audioGroup_, processingGroup_,
+             {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, angles_->group(),
+              nested_->group(), colourGroup_, secondary_->group(), key_->group(), effectGroup_,
+              mask_->group(), graphicGroup_, textGroup_, audioGroup_, processingGroup_,
               trackPage_->inspectorGroup(), trackPage_->levelGroup(), infoGroup_}) {
             if (widget != nullptr) {
                 widget->setVisible(false);
@@ -2482,9 +2255,9 @@ void EffectControls::applyPaneVisibility() {
     trackPage_->levelGroup()->setVisible(trackSound && pane_ == Pane::Audio);
     if (track != nullptr) {
         for (QWidget* widget :
-             {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, anglesGroup_,
-              nestedGroup_, colourGroup_, secondaryGroup_, keyGroup_, effectGroup_, maskGroup_,
-              graphicGroup_, textGroup_, audioGroup_, processingGroup_}) {
+             {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, angles_->group(),
+              nested_->group(), colourGroup_, secondary_->group(), key_->group(), effectGroup_,
+              mask_->group(), graphicGroup_, textGroup_, audioGroup_, processingGroup_}) {
             if (widget != nullptr) {
                 widget->setVisible(false);
             }
@@ -2532,14 +2305,14 @@ void EffectControls::applyPaneVisibility() {
 
     videoGroup_->setVisible(inspector && groups.motion);
     colourGroup_->setVisible(inspector && groups.colour);
-    secondaryGroup_->setVisible(inspector && groups.secondary);
-    keyGroup_->setVisible(inspector && groups.key);
+    secondary_->group()->setVisible(inspector && groups.secondary);
+    key_->group()->setVisible(inspector && groups.key);
     effectGroup_->setVisible(inspector && groups.effects);
-    maskGroup_->setVisible(inspector && groups.mask);
+    mask_->group()->setVisible(inspector && groups.mask);
     graphicGroup_->setVisible(inspector && groups.graphic);
     textGroup_->setVisible(inspector && groups.text);
-    anglesGroup_->setVisible(inspector && groups.angles);
-    nestedGroup_->setVisible(inspector && groups.nested);
+    angles_->group()->setVisible(inspector && groups.angles);
+    nested_->group()->setVisible(inspector && groups.nested);
 
     // Inside Colour: the five parameter rows are a value and go to every
     // selected clip, and everything under them is one clip's own work. A curve
@@ -3072,30 +2845,6 @@ void EffectControls::pushCurves(const model::ToneCurves& curves, bool committed)
     emit edited();
 }
 
-model::Secondary EffectControls::secondaryFromWidgets() const {
-    model::Secondary out;
-    out.qualifier.enabled = qualifierOn_->isChecked();
-    out.showMask = showMask_->isChecked();
-    out.qualifier.hueCentre = hueCentre_->value();
-    out.qualifier.hueWidth = hueWidth_->value();
-    out.qualifier.hueSoftness = hueSoftness_->value();
-    out.qualifier.saturationLow = satLow_->value();
-    out.qualifier.saturationHigh = satHigh_->value();
-    out.qualifier.lumaLow = lumaLow_->value();
-    out.qualifier.lumaHigh = lumaHigh_->value();
-    // Softness for saturation and luma is not exposed: two more spin boxes for
-    // a number nobody reaches for, when the default already keeps the edge from
-    // stepping. It stays in the model, and in the file.
-    const model::HslQualifier defaults;
-    out.qualifier.saturationSoftness = defaults.saturationSoftness;
-    out.qualifier.lumaSoftness = defaults.lumaSoftness;
-
-    out.correction.temperature = keyTemperature_->value();
-    out.correction.exposure = keyExposure_->value();
-    out.correction.saturation = keySaturation_->value();
-    return out;
-}
-
 /// Rebuild the list and the parameter rows from the selected clip.
 ///
 /// Driven from `model::parametersOf` rather than from a hand-written set of
@@ -3450,40 +3199,6 @@ void EffectControls::duckUnderDialogue() {
     emit edited();
 }
 
-void EffectControls::pushKeyer() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    model::Keyer keyer;
-    keyer.kind = static_cast<model::KeyKind>(keyKind_->currentData().toInt());
-    keyer.red = keyRed_->value();
-    keyer.green = keyGreen_->value();
-    keyer.blue = keyBlue_->value();
-    keyer.tolerance = keyTolerance_->value();
-    keyer.softness = keySoftness_->value();
-    keyer.spill = keySpill_->value();
-    keyer.lumaLow = keyLumaLow_->value();
-    // A window that ends before it starts is refused by the operation, which
-    // would leave the panel showing a value the clip does not have. Dragging
-    // the bottom past the top pushes the top instead.
-    keyer.lumaHigh = std::max(keyLumaHigh_->value(), keyer.lumaLow);
-    keyer.showMatte = keyShowMatte_->isChecked();
-
-    auto built = edit::makeSetKeyer(*project_, {sequenceId_, track_}, clip_, keyer);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    applyToWidgets();
-    emit edited();
-}
-
-/// Turn the shape into the path that draws it.
-///
-/// One click, and the picture does not change: the converted path covers the
-/// same pixels the rectangle or ellipse did, which is what makes it safe to
-/// offer without a warning. What changes is that the outline now has points on
-/// it somebody can drag.
 void EffectControls::pushResponsive() {
     const model::Clip* clip = selectedClip();
     if (updating_ || clip == nullptr || commands_ == nullptr) {
@@ -3507,53 +3222,7 @@ void EffectControls::pushResponsive() {
 }
 
 void EffectControls::setDrawingMask(bool drawing) {
-    if (maskDraw_->isChecked() != drawing) {
-        maskDraw_->setChecked(drawing);
-    }
-}
-
-void EffectControls::convertMaskToPath() {
-    const model::Clip* selected = selectedClip();
-    if (selected == nullptr || commands_ == nullptr || !selected->mask.isSet()) {
-        return;
-    }
-    model::Mask converted = selected->mask;
-    converted.path = render::pathForShape(selected->mask);
-    if (!converted.path.isSet()) {
-        return;
-    }
-    converted.shape = model::MaskShape::Path;
-
-    auto built = edit::makeSetMask(*project_, {sequenceId_, track_}, clip_, converted);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    commands_->breakMerge();
-    applyToWidgets();
-    emit edited();
-}
-
-void EffectControls::pushMask() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    model::Mask mask;
-    mask.shape = static_cast<model::MaskShape>(maskShape_->currentData().toInt());
-    mask.width = maskWidth_->value();
-    mask.height = maskHeight_->value();
-    mask.centreX = maskX_->value();
-    mask.centreY = maskY_->value();
-    mask.cornerRadius = maskCorner_->value();
-    mask.feather = maskFeather_->value();
-    mask.inverted = maskInverted_->isChecked();
-
-    auto built = edit::makeSetMask(*project_, {sequenceId_, track_}, clip_, mask);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    emit edited();
+    mask_->setDrawing(drawing);
 }
 
 void EffectControls::pushGraphic() {
@@ -3587,118 +3256,6 @@ void EffectControls::pushGraphic() {
         return;
     }
     commands_->execute(*project_, std::move(*built));
-    emit edited();
-}
-
-void EffectControls::showAngles() {
-    const model::Clip* clip = selectedClip();
-    if (clip == nullptr || !clip->isMulticam()) {
-        return;
-    }
-    const auto live = static_cast<std::size_t>(
-        clip->activeAngle >= 0 && static_cast<std::size_t>(clip->activeAngle) < clip->angles.size()
-            ? clip->activeAngle
-            : 0);
-
-    // Rebuilt only when the list is describing a different clip. Refilling it
-    // on every read would take the row somebody had picked away from them --
-    // the panel re-reads the model whenever the playhead moves.
-    const bool rebuild = static_cast<std::size_t>(angleList_->count()) != clip->angles.size();
-    const int wanted = rebuild ? static_cast<int>(live) : angleList_->currentRow();
-
-    const QSignalBlocker blockList{angleList_};
-    if (rebuild) {
-        angleList_->clear();
-        for (std::size_t i = 0; i < clip->angles.size(); ++i) {
-            angleList_->addItem(QString{});
-        }
-    }
-    for (std::size_t i = 0; i < clip->angles.size(); ++i) {
-        const model::Clip::Angle& angle = clip->angles[i];
-        const QString name = angle.name.empty() ? QString("Angle %1").arg(i + 1)
-                                                : QString::fromStdString(angle.name);
-        // The live one is marked in the text rather than by the selection,
-        // because the selection is what somebody is *about* to do and the mark
-        // is what the clip is already doing. Using one for both would mean
-        // looking at a row could not tell you which.
-        angleList_->item(static_cast<int>(i))
-            ->setText(QString("%1  %2").arg(
-                i == live ? QString::fromUtf8("\u25CF") : QString::fromUtf8("\u25CB"), name));
-    }
-    if (angleList_->currentRow() != wanted) {
-        angleList_->setCurrentRow(wanted);
-    }
-    if (rebuild && angleList_->count() > 0) {
-        // Tall enough for the cameras there are, up to six -- measured from a
-        // row the list has actually laid out rather than from the font, which
-        // is smaller than a row by however much the style puts around it. Six
-        // because the panel is a column and the rest of it has to stay
-        // reachable; past that the list scrolls.
-        const int row = angleList_->sizeHintForRow(0);
-        const int rows = std::min(angleList_->count(), 6);
-        angleList_->setFixedHeight((row * rows) + (2 * angleList_->frameWidth()) + 4);
-    }
-
-    const int row = angleList_->currentRow();
-    const bool picked = row >= 0 && static_cast<std::size_t>(row) < clip->angles.size();
-    angleOffset_->setEnabled(picked);
-    // Switching to the angle that is already live is refused by the operation,
-    // so the button says so rather than letting somebody find out.
-    angleSwitch_->setEnabled(picked && static_cast<std::size_t>(row) != live &&
-                             clip->timelineRange.contains(position_));
-    if (picked) {
-        const QSignalBlocker blockOffset{angleOffset_};
-        angleOffset_->setValue(
-            clip->angles[static_cast<std::size_t>(row)].offset.toSecondsDouble());
-    }
-}
-
-void EffectControls::pushAngleOffset() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    const model::Clip* clip = selectedClip();
-    const int row = angleList_->currentRow();
-    if (clip == nullptr || row < 0 || static_cast<std::size_t>(row) >= clip->angles.size()) {
-        return;
-    }
-    // At the sequence's rate, because that is the timebase the offset is used
-    // against when the angle is read.
-    const model::Sequence* sequence = project_->findSequence(sequenceId_);
-    const time::Rational rate =
-        sequence != nullptr ? sequence->frameRate() : clip->timelineRange.start().rate();
-    const time::RationalTime offset =
-        time::RationalTime::fromSeconds(time::Rational::approximate(angleOffset_->value()), rate);
-
-    auto built = edit::makeSetAngleOffsets(*project_, {sequenceId_, track_}, clip_,
-                                           {{static_cast<std::int32_t>(row), offset}});
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    emit edited();
-}
-
-void EffectControls::switchToAngle() {
-    if (commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    const int row = angleList_->currentRow();
-    if (row < 0) {
-        return;
-    }
-    auto built = edit::makeSwitchAngle(*project_, {sequenceId_, track_}, clip_,
-                                       static_cast<std::int32_t>(row), position_);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    commands_->breakMerge();
-    // The selection keeps the part *before* the cut, which still plays the
-    // angle it did -- so the list is right to go on showing that one as live.
-    // Switching at the very first frame is not a cut at all and changes the
-    // whole clip, which the re-read below picks up either way.
-    applyToWidgets();
     emit edited();
 }
 
@@ -3762,21 +3319,6 @@ void EffectControls::pushLut(const model::LutRef& lut) {
     commands_->execute(*project_, std::move(*built));
     commands_->breakMerge();
     applyToWidgets();
-    emit edited();
-}
-
-void EffectControls::pushSecondary() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    const model::Secondary secondary = secondaryFromWidgets();
-    auto built = edit::makeSetSecondary(*project_, {sequenceId_, track_}, clip_, secondary);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    hueBand_->setWindow(secondary.qualifier.hueCentre, secondary.qualifier.hueWidth,
-                        secondary.qualifier.hueSoftness);
     emit edited();
 }
 

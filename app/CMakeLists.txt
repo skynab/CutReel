@@ -120,8 +120,20 @@ add_library(zaro_app_ui STATIC
     commands/Templates.cpp
     commands/Templates.h
 
+    inspector/AnglesGroup.cpp
+    inspector/AnglesGroup.h
+    inspector/ClipGroup.cpp
+    inspector/ClipGroup.h
     inspector/Fields.cpp
     inspector/Fields.h
+    inspector/KeyGroup.cpp
+    inspector/KeyGroup.h
+    inspector/MaskGroup.cpp
+    inspector/MaskGroup.h
+    inspector/NestedGroup.cpp
+    inspector/NestedGroup.h
+    inspector/SecondaryGroup.cpp
+    inspector/SecondaryGroup.h
     inspector/TrackPage.cpp
     inspector/TrackPage.h
     inspector/TransitionPage.cpp
