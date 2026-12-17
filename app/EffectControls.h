@@ -25,13 +25,17 @@ class QFormLayout;
 class QPushButton;
 class QToolButton;
 class QLabel;
-class QLineEdit;
 class QButtonGroup;
 class QFrame;
 class QScrollArea;
 class QSlider;
 
 #include "zaro/ui/SequenceBinding.h"
+
+namespace zaro::app::inspector {
+class TrackPage;
+class TransitionPage;
+}  // namespace zaro::app::inspector
 
 namespace zaro::app {
 
@@ -612,64 +616,18 @@ private:
     void buildProcessingGroup();
     void pushProcessing();
 
-    /// The track page: what a track is, rather than what is on it.
-    QWidget* trackGroup_{nullptr};
-    QLineEdit* trackName_{nullptr};
-    QLabel* trackKind_{nullptr};
-    QCheckBox* trackMuted_{nullptr};
-    QCheckBox* trackLocked_{nullptr};
-    QCheckBox* trackSyncLocked_{nullptr};
-    QWidget* trackLevelGroup_{nullptr};
-    QDoubleSpinBox* trackGain_{nullptr};
-    QDoubleSpinBox* trackPan_{nullptr};
-    QCheckBox* trackSoloed_{nullptr};
+    /// The track page: what a track is, rather than what is on it. Its own
+    /// selection, never valid at the same time as `clip_`. See TrackPage.h.
+    inspector::TrackPage* trackPage_{nullptr};
     void buildTrackGroup();
-    void pushTrackState();
-    void pushTrackLock();
-    void pushTrackName();
-    /// The track this panel is showing, if it is showing one. Never valid at
-    /// the same time as `clip_`.
-    model::TrackId trackSelection_;
-    [[nodiscard]] const model::Track* selectedTrack() const;
     /// Fill the track page, and the identity row above it, from the model.
     void applyTrack();
 
-    /// The transition page: what a cut blends like.
-    QWidget* transitionGroup_{nullptr};
-    QFormLayout* transitionForm_{nullptr};
-    QComboBox* transitionKind_{nullptr};
-    QComboBox* transitionDirection_{nullptr};
-    QDoubleSpinBox* transitionSoftness_{nullptr};
-    QComboBox* transitionEasing_{nullptr};
-    QDoubleSpinBox* transitionDuration_{nullptr};
-    QComboBox* transitionAlignment_{nullptr};
-    QPushButton* transitionRemove_{nullptr};
+    /// The transition page: what a cut blends like. Its own selection, never
+    /// valid at the same time as `clip_` or the track page's. See
+    /// TransitionPage.h.
+    inspector::TransitionPage* transitionPage_{nullptr};
     void buildTransitionGroup();
-    /// Kind, direction, softness and easing are one write: they are one
-    /// question -- what does this cut do -- and `edit::TransitionSettings`
-    /// carries all four, so choosing a wipe and then softening its edge is one
-    /// thing to undo rather than two.
-    void pushTransitionSettings();
-    /// Duration and alignment are the other. Both are the span's range, and
-    /// which one moved decides which end stays put -- see `transitionRange`.
-    void pushTransitionRange();
-    /// The range the duration and alignment controls currently describe, or
-    /// nothing when they describe what the transition already is.
-    ///
-    /// Separate from pushing it so the two controls can share one answer: a
-    /// duration change on a fade keeps the pinned end, a duration change on a
-    /// cross fade keeps the alignment, and an alignment change keeps the
-    /// length. One function, three questions, rather than three functions that
-    /// each have to know where the cut is.
-    [[nodiscard]] std::optional<time::TimeRange> transitionRange() const;
-    /// Which transition this panel is showing, and the track it is on. Never
-    /// valid at the same time as `clip_` or `trackSelection_`.
-    model::TrackId transitionTrack_;
-    model::TransitionId transitionSelection_;
-    [[nodiscard]] const model::Transition* selectedTransition() const;
-    /// Where the cut a two-sided span straddles falls. Nothing for a fade,
-    /// which lies inside its clip and straddles no cut at all.
-    [[nodiscard]] std::optional<time::RationalTime> transitionCut() const;
     /// Fill the transition page, and the identity row above it, from the model.
     void applyTransition();
 

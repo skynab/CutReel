@@ -119,6 +119,13 @@ add_library(zaro_app_ui STATIC
     commands/Structure.h
     commands/Templates.cpp
     commands/Templates.h
+
+    inspector/Fields.cpp
+    inspector/Fields.h
+    inspector/TrackPage.cpp
+    inspector/TrackPage.h
+    inspector/TransitionPage.cpp
+    inspector/TransitionPage.h
 )
 
 target_link_libraries(zaro_app_ui

@@ -14,7 +14,6 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
 #include <QListWidget>
 #include <QMargins>
 #include <QMessageBox>
@@ -41,24 +40,16 @@
 #include "Icons.h"
 #include "Say.h"
 #include "Theme.h"
+#include "inspector/Fields.h"
+#include "inspector/TrackPage.h"
+#include "inspector/TransitionPage.h"
 
 namespace zaro::app {
-namespace {
 
-/// The width a spin box needs to show any value in [minimum, maximum] whole,
-/// with its suffix.
-///
-/// A field that shrinks with the panel eventually cuts the unit off, and
-/// "0.00 E" reads as a different number rather than as a shorter label -- which
-/// has now happened twice, once to " stops" and once to " EV".
-int widthForRange(const QDoubleSpinBox* spin, double minimum, double maximum, int decimals,
-                  const QString& suffix, int pad = 34) {
-    QString widest = QString::number(minimum, 'f', decimals) + suffix;
-    if (QString::number(maximum, 'f', decimals).size() > widest.size()) {
-        widest = QString::number(maximum, 'f', decimals) + suffix;
-    }
-    return spin->fontMetrics().horizontalAdvance(widest) + pad;
-}
+using inspector::makeSpin;
+using inspector::widthForRange;
+
+namespace {
 
 /// What a value field needs around its text once the steppers are gone: the
 /// frame, and enough air that a digit does not touch it.
@@ -299,26 +290,6 @@ constexpr int kSliderSteps = 1000;
 int stepFor(double value, double lo, double hi) {
     const double where = hi > lo ? (value - lo) / (hi - lo) : 0.0;
     return static_cast<int>(std::lround(std::clamp(where, 0.0, 1.0) * kSliderSteps));
-}
-
-QDoubleSpinBox* makeSpin(double minimum, double maximum, double step, int decimals,
-                         const QString& suffix = {}) {
-    auto* spin = new QDoubleSpinBox;
-    spin->setRange(minimum, maximum);
-    spin->setSingleStep(step);
-    spin->setDecimals(decimals);
-    if (!suffix.isEmpty()) {
-        spin->setSuffix(suffix);
-    }
-    // Keyboard focus only on click, so scrolling the panel does not silently
-    // change whatever value happens to be under the pointer.
-    spin->setFocusPolicy(Qt::StrongFocus);
-
-    // Wide enough for the largest value it can hold. `addRow` narrows this
-    // again for a parameter whose slider covers less than its spin box allows:
-    // the field only has to fit the values it will actually show.
-    spin->setMinimumWidth(widthForRange(spin, minimum, maximum, decimals, suffix));
-    return spin;
 }
 
 }  // namespace
@@ -1146,388 +1117,60 @@ void EffectControls::buildNestedGroup() {
 }
 
 void EffectControls::buildTrackGroup() {
-    auto* track = new QGroupBox("Track", this);
-    track->setObjectName("inspector-group-track");
-    auto* form = new QFormLayout(track);
-
-    trackName_ = new QLineEdit(this);
-    trackName_->setObjectName("track-name");
-    trackName_->setPlaceholderText("Unnamed");
-    // What the track is *for* -- "Dialogue", "B-roll" -- as distinct from V1
-    // or A2, which say where it sits and are not stored at all.
-    trackName_->setToolTip("What this track is for. V1 and A2 say where it sits, and are fixed");
-    form->addRow("Name", trackName_);
-
-    trackKind_ = new QLabel(QString::fromUtf8("\u2014"), this);
-    trackKind_->setObjectName("track-kind");
-    form->addRow("Kind", trackKind_);
-
-    trackMuted_ = new QCheckBox("Muted", this);
-    trackMuted_->setObjectName("track-muted");
-    form->addRow(trackMuted_);
-
-    trackLocked_ = new QCheckBox("Locked", this);
-    trackLocked_->setObjectName("track-locked");
-    trackLocked_->setToolTip("Nothing on this track can be moved, trimmed or changed");
-    form->addRow(trackLocked_);
-
-    trackSyncLocked_ = new QCheckBox("Sync lock", this);
-    trackSyncLocked_->setObjectName("track-sync-locked");
-    trackSyncLocked_->setToolTip("Ripple edits elsewhere move this track too, keeping it in sync");
-    form->addRow(trackSyncLocked_);
-    trackGroup_ = track;
-
-    // On editing finished rather than per keystroke, for the reason a title's
-    // words are: a command per character is one undo step per character, and
-    // re-reading the model between each two fights the cursor.
-    connect(trackName_, &QLineEdit::editingFinished, this, [this] { pushTrackName(); });
-    connect(trackMuted_, &QCheckBox::toggled, this, [this] { pushTrackState(); });
-    for (QCheckBox* box : {trackLocked_, trackSyncLocked_}) {
-        connect(box, &QCheckBox::toggled, this, [this] { pushTrackLock(); });
-    }
-
-    // The mix side, on the Audio page. Level, balance and solo only: a track's
-    // EQ and compressor have a purpose-built editor in the mixer, with a curve
-    // to drag and a meter beside it, and a second set of numbered fields for
-    // the same six values would be a second thing to keep in step.
-    auto* level = new QGroupBox("Track level", this);
-    level->setObjectName("inspector-group-track-level");
-    auto* levelForm = new QFormLayout(level);
-    trackGain_ = makeSpin(-96.0, 24.0, 0.5, 2, " dB");
-    trackGain_->setObjectName("track-gain");
-    trackPan_ = makeSpin(-1.0, 1.0, 0.05, 3);
-    trackPan_->setObjectName("track-pan");
-    trackSoloed_ = new QCheckBox("Solo", this);
-    trackSoloed_->setObjectName("track-soloed");
-    levelForm->addRow("Gain", trackGain_);
-    levelForm->addRow("Pan", trackPan_);
-    levelForm->addRow(trackSoloed_);
-    trackLevelGroup_ = level;
-
-    for (QDoubleSpinBox* spin : {trackGain_, trackPan_}) {
-        connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { pushTrackState(); });
-    }
-    connect(trackSoloed_, &QCheckBox::toggled, this, [this] { pushTrackState(); });
-}
-
-const model::Track* EffectControls::selectedTrack() const {
-    if (project_ == nullptr || !trackSelection_.isValid()) {
-        return nullptr;
-    }
-    const model::Sequence* sequence = project_->findSequence(sequenceId_);
-    return sequence == nullptr ? nullptr : sequence->findTrack(trackSelection_);
+    trackPage_ = new inspector::TrackPage(this);
+    connect(trackPage_, &inspector::TrackPage::edited, this, &EffectControls::edited);
 }
 
 void EffectControls::setTrackSelection(model::TrackId track) {
     commitText();
-    trackSelection_ = track;
+    trackPage_->select(track);
     if (track.isValid()) {
         // Exclusive with a clip selection: two things called "the selection"
         // is one too many, and the header can only name one of them.
         track_ = {};
         clip_ = {};
         others_.clear();
-        transitionTrack_ = {};
-        transitionSelection_ = {};
+        transitionPage_->select({}, {});
     }
     refresh();
 }
 
 void EffectControls::buildTransitionGroup() {
-    auto* box = new QGroupBox("Transition", this);
-    box->setObjectName("inspector-group-transition");
-    auto* form = new QFormLayout(box);
-    transitionForm_ = form;
-
-    // A list, not a grid of pictures. Every other enum in this panel is a
-    // combo -- the blend mode, the key, the shape, the audio role -- and one
-    // control drawn differently because its options happen to be visual would
-    // be the only one of its kind here, sized and styled on its own.
-    transitionKind_ = new QComboBox(this);
-    transitionKind_->setObjectName("transition-kind");
-    transitionKind_->addItem("Cross dissolve",
-                             static_cast<int>(model::TransitionKind::CrossDissolve));
-    transitionKind_->addItem("Wipe", static_cast<int>(model::TransitionKind::Wipe));
-    transitionKind_->addItem("Slide", static_cast<int>(model::TransitionKind::Slide));
-    transitionKind_->addItem("Push", static_cast<int>(model::TransitionKind::Push));
-    transitionKind_->addItem("Iris", static_cast<int>(model::TransitionKind::Iris));
-    transitionKind_->addItem("Zoom", static_cast<int>(model::TransitionKind::Zoom));
-    transitionKind_->addItem("Dip to black", static_cast<int>(model::TransitionKind::DipToBlack));
-    form->addRow("Type", transitionKind_);
-
-    // One word for both kinds, as the model has it: a wipe to the right
-    // uncovers from the left and a slide to the right enters from the left, so
-    // somebody who has chosen a direction for one already knows what it does
-    // for the other.
-    transitionDirection_ = new QComboBox(this);
-    transitionDirection_->setObjectName("transition-direction");
-    transitionDirection_->addItem("Right", static_cast<int>(model::TransitionDirection::Right));
-    transitionDirection_->addItem("Left", static_cast<int>(model::TransitionDirection::Left));
-    transitionDirection_->addItem("Down", static_cast<int>(model::TransitionDirection::Down));
-    transitionDirection_->addItem("Up", static_cast<int>(model::TransitionDirection::Up));
-    form->addRow("Direction", transitionDirection_);
-
-    // A fraction of the distance the edge travels, so the same number reads
-    // the same on a wide frame and a tall one. At 1 the ramp is as wide as the
-    // frame, which is a wipe most of the way to a dissolve -- an odd thing to
-    // want, but the honest end of the range rather than a cap chosen by eye.
-    transitionSoftness_ = makeSpin(0.0, 1.0, 0.05, 2);
-    transitionSoftness_->setObjectName("transition-softness");
-    transitionSoftness_->setToolTip("How soft the travelling edge is. 0 is a hard line");
-    form->addRow("Softness", transitionSoftness_);
-
-    // Applies to every kind, unlike the two above: pacing is a property of the
-    // blend rather than of the shape it makes, which is also why it is applied
-    // where the sound can see it.
-    transitionEasing_ = new QComboBox(this);
-    transitionEasing_->setObjectName("transition-easing");
-    transitionEasing_->addItem("Constant", static_cast<int>(model::TransitionEasing::Linear));
-    transitionEasing_->addItem("Slow to start", static_cast<int>(model::TransitionEasing::In));
-    transitionEasing_->addItem("Slow to finish", static_cast<int>(model::TransitionEasing::Out));
-    transitionEasing_->addItem("Slow at both ends",
-                               static_cast<int>(model::TransitionEasing::InOut));
-    transitionEasing_->setToolTip("How the blend is paced. Eases the sound with the picture");
-    form->addRow("Pacing", transitionEasing_);
-
-    // In seconds rather than frames, because it is a length of time somebody
-    // has an opinion about -- "half a second" -- and the sequence's rate is
-    // what turns that into frames. The floor is one frame's worth at any rate
-    // anybody works at; below that there is no span left to blend across.
-    transitionDuration_ = makeSpin(0.02, 60.0, 0.1, 2, " s");
-    transitionDuration_->setObjectName("transition-duration");
-    transitionDuration_->setToolTip("How long the blend lasts");
-    form->addRow("Duration", transitionDuration_);
-
-    // Where the span sits against the cut. The model already allows an
-    // asymmetric one -- a dissolve that starts on the cut and runs into the
-    // incoming clip is an ordinary thing to ask for -- and dragging an edge is
-    // how it was reachable. This is the same three answers, named.
-    transitionAlignment_ = new QComboBox(this);
-    transitionAlignment_->setObjectName("transition-alignment");
-    transitionAlignment_->addItem("Centred on the cut", 0);
-    transitionAlignment_->addItem("Starts at the cut", 1);
-    transitionAlignment_->addItem("Ends at the cut", 2);
-    form->addRow("Alignment", transitionAlignment_);
-
-    transitionRemove_ = new QPushButton("Remove", this);
-    transitionRemove_->setObjectName("transition-remove");
-    transitionRemove_->setToolTip("Take the blend off this cut, leaving both clips where they are");
-    form->addRow(transitionRemove_);
-    transitionGroup_ = box;
-
-    for (QComboBox* combo : {transitionKind_, transitionDirection_, transitionEasing_}) {
-        connect(combo, &QComboBox::currentIndexChanged, this, [this] { pushTransitionSettings(); });
-    }
-    connect(transitionSoftness_, &QDoubleSpinBox::valueChanged, this,
-            [this] { pushTransitionSettings(); });
-    connect(transitionDuration_, &QDoubleSpinBox::valueChanged, this,
-            [this] { pushTransitionRange(); });
-    connect(transitionAlignment_, &QComboBox::currentIndexChanged, this,
-            [this] { pushTransitionRange(); });
-    connect(transitionRemove_, &QPushButton::clicked, this,
-            [this] { emit removeTransitionRequested(); });
-}
-
-const model::Transition* EffectControls::selectedTransition() const {
-    if (project_ == nullptr || !transitionSelection_.isValid()) {
-        return nullptr;
-    }
-    const model::Sequence* sequence = project_->findSequence(sequenceId_);
-    const model::Track* track =
-        sequence == nullptr ? nullptr : sequence->findTrack(transitionTrack_);
-    return track == nullptr ? nullptr : track->findTransition(transitionSelection_);
-}
-
-std::optional<time::RationalTime> EffectControls::transitionCut() const {
-    const model::Transition* transition = selectedTransition();
-    if (transition == nullptr || !transition->isCrossFade()) {
-        return std::nullopt;
-    }
-    const model::Sequence* sequence = project_->findSequence(sequenceId_);
-    const model::Track* track =
-        sequence == nullptr ? nullptr : sequence->findTrack(transitionTrack_);
-    if (track == nullptr) {
-        return std::nullopt;
-    }
-    // The outgoing clip's out point. The two clips a span joins are adjacent
-    // and do not overlap -- that is the invariant the whole design rests on --
-    // so this is also the incoming clip's in point, and asking either gives
-    // the same answer.
-    const model::Clip* outgoing = track->find(transition->from);
-    return outgoing == nullptr ? std::optional<time::RationalTime>{} : outgoing->endExclusive();
+    transitionPage_ = new inspector::TransitionPage(this);
+    connect(transitionPage_, &inspector::TransitionPage::settingsEdited, this, [this] {
+        // A dissolve has no direction to travel in, so choosing one changes
+        // which rows the page shows and not only what the model says.
+        applyPaneVisibility();
+        // And the header names the kind, so it goes stale otherwise. Nothing
+        // else brings it back: `edited` reaches the monitor and the timeline,
+        // and only an edit made *elsewhere* comes back round to this panel as a
+        // refresh. The header sat saying "Cross dissolve" over a wipe.
+        applyIdentity();
+        emit edited();
+    });
+    connect(transitionPage_, &inspector::TransitionPage::rangeEdited, this, [this] {
+        // The header carries the length, so it goes stale otherwise -- the
+        // same reason a change of kind re-reads it.
+        applyIdentity();
+        emit edited();
+    });
+    // Put the controls back to what the transition actually is.
+    connect(transitionPage_, &inspector::TransitionPage::rangeRefused, this, [this] { refresh(); });
+    connect(transitionPage_, &inspector::TransitionPage::removeRequested, this,
+            &EffectControls::removeTransitionRequested);
 }
 
 void EffectControls::setTransitionSelection(model::TrackId track, model::TransitionId transition) {
     commitText();
-    transitionTrack_ = track;
-    transitionSelection_ = transition;
+    transitionPage_->select(track, transition);
     if (transition.isValid()) {
         // The third of the three, exclusive with both, as the timeline has it.
         track_ = {};
         clip_ = {};
         others_.clear();
-        trackSelection_ = {};
+        trackPage_->select({});
     }
     refresh();
-}
-
-void EffectControls::pushTransitionSettings() {
-    if (updating_ || commands_ == nullptr || project_ == nullptr ||
-        !transitionSelection_.isValid()) {
-        return;
-    }
-    edit::TransitionSettings wanted;
-    wanted.kind = static_cast<model::TransitionKind>(transitionKind_->currentData().toInt());
-    wanted.direction =
-        static_cast<model::TransitionDirection>(transitionDirection_->currentData().toInt());
-    wanted.softness = transitionSoftness_->value();
-    wanted.easing = static_cast<model::TransitionEasing>(transitionEasing_->currentData().toInt());
-    auto built = edit::makeSetTransitionSettings(*project_, {sequenceId_, transitionTrack_},
-                                                 transitionSelection_, wanted);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    commands_->breakMerge();
-    // A dissolve has no direction to travel in, so choosing one changes which
-    // rows the page shows and not only what the model says.
-    applyPaneVisibility();
-    // And the header names the kind, so it goes stale otherwise. Nothing else
-    // brings it back: `edited` reaches the monitor and the timeline, and only
-    // an edit made *elsewhere* comes back round to this panel as a refresh.
-    // The header sat saying "Cross dissolve" over a wipe.
-    applyIdentity();
-    emit edited();
-}
-
-std::optional<time::TimeRange> EffectControls::transitionRange() const {
-    const model::Transition* transition = selectedTransition();
-    const model::Sequence* sequence =
-        project_ == nullptr ? nullptr : project_->findSequence(sequenceId_);
-    if (transition == nullptr || sequence == nullptr) {
-        return std::nullopt;
-    }
-    const auto rate = sequence->frameRate();
-    // Rounded to whole frames, because that is what a span is made of. A
-    // duration of "0.33 s" at 24fps is eight frames, and carrying the
-    // remainder would make the same typed number mean different things on
-    // different sequences.
-    const auto frames =
-        static_cast<std::int64_t>(std::llround(transitionDuration_->value() * rate.toDouble()));
-    if (frames <= 0) {
-        return std::nullopt;
-    }
-    const time::RationalTime span{frames, rate};
-
-    // A fade lies inside its clip and is pinned to the end it fades at, so its
-    // length has only one way to grow: away from that end. There is no
-    // alignment to choose, and the control that offers one is hidden.
-    if (!transition->isCrossFade()) {
-        const time::TimeRange was = transition->range.rescaledTo(rate);
-        return transition->isFadeOut() ? time::TimeRange{was.endExclusive() - span, span}
-                                       : time::TimeRange{was.start(), span};
-    }
-
-    const auto cut = transitionCut();
-    if (!cut) {
-        return std::nullopt;
-    }
-    const time::RationalTime at = cut->rescaledTo(rate);
-    switch (transitionAlignment_->currentData().toInt()) {
-        case 1:
-            return time::TimeRange{at, span};
-        case 2:
-            return time::TimeRange{at - span, span};
-        default:
-            // Centred, and centred the way `makeAddCrossDissolve` centres one:
-            // half the length before the cut, rounded down, so an odd frame
-            // falls on the incoming side. Rounding the other way here would be
-            // a second answer to where a centred span sits, and the two would
-            // disagree by a frame every time somebody typed an odd duration.
-            return time::TimeRange{at - time::RationalTime{frames / 2, rate}, span};
-    }
-}
-
-void EffectControls::pushTransitionRange() {
-    if (updating_ || commands_ == nullptr || project_ == nullptr ||
-        !transitionSelection_.isValid()) {
-        return;
-    }
-    const auto wanted = transitionRange();
-    const model::Transition* transition = selectedTransition();
-    if (!wanted || transition == nullptr || *wanted == transition->range) {
-        return;
-    }
-    auto built = edit::makeSetTransitionRange(*project_, {sequenceId_, transitionTrack_},
-                                              transitionSelection_, *wanted);
-    if (!built) {
-        // Refused: there is not enough material either side of the cut to
-        // reach into for a span that long. Put the controls back to what the
-        // transition actually is, rather than leaving a number on screen that
-        // nothing acted on -- a spin box that keeps a value the model rejected
-        // is the silent partial edit this panel exists to avoid.
-        refresh();
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    commands_->breakMerge();
-    // The header carries the length, so it goes stale otherwise -- the same
-    // reason `pushTransitionSettings` re-reads it.
-    applyIdentity();
-    emit edited();
-}
-
-void EffectControls::pushTrackState() {
-    if (updating_ || commands_ == nullptr || !trackSelection_.isValid()) {
-        return;
-    }
-    const model::Track* track = selectedTrack();
-    if (track == nullptr) {
-        return;
-    }
-    edit::TrackState state;
-    state.muted = trackMuted_->isChecked();
-    state.soloed = trackSoloed_->isChecked();
-    state.gainDb = trackGain_->value();
-    state.pan = trackPan_->value();
-    auto built = edit::makeSetTrackState(*project_, sequenceId_, trackSelection_, state);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    emit edited();
-}
-
-void EffectControls::pushTrackLock() {
-    if (updating_ || commands_ == nullptr || !trackSelection_.isValid()) {
-        return;
-    }
-    auto built = edit::makeSetTrackLock(*project_, sequenceId_, trackSelection_,
-                                        trackLocked_->isChecked(), trackSyncLocked_->isChecked());
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    commands_->breakMerge();
-    emit edited();
-}
-
-void EffectControls::pushTrackName() {
-    if (updating_ || commands_ == nullptr || !trackSelection_.isValid()) {
-        return;
-    }
-    const model::Track* track = selectedTrack();
-    if (track == nullptr || track->name() == trackName_->text().toStdString()) {
-        return;
-    }
-    auto built = edit::makeRenameTrack(*project_, sequenceId_, trackSelection_,
-                                       trackName_->text().toStdString());
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    commands_->breakMerge();
-    emit edited();
 }
 
 void EffectControls::buildProcessingGroup() {
@@ -1663,11 +1306,11 @@ void EffectControls::assemblePanel() {
     // group, which is where all the space in a stack of forms is.
     layout->setSpacing(kGroupGap);
     layout->addWidget(enabled_);
-    layout->addWidget(trackGroup_);
-    layout->addWidget(trackLevelGroup_);
+    layout->addWidget(trackPage_->inspectorGroup());
+    layout->addWidget(trackPage_->levelGroup());
     // Above everything a clip has, beside the track page, because it is the
     // same sort of thing: a page about something that is not a clip.
-    layout->addWidget(transitionGroup_);
+    layout->addWidget(transitionPage_->group());
     layout->addWidget(videoGroup_);
     // Under Motion, because what a clip is made of comes before what has been
     // done to it, and above everything a grade touches.
@@ -1801,6 +1444,8 @@ void EffectControls::bind(const ui::SequenceBinding& binding) {
     project_ = binding.project;
     sequenceId_ = binding.sequence;
     commands_ = binding.commands;
+    trackPage_->bind(binding);
+    transitionPage_->bind(binding);
     setSelection({}, {});
 }
 
@@ -1813,9 +1458,8 @@ void EffectControls::setSelection(model::TrackId track, model::ClipId clip) {
     track_ = track;
     clip_ = clip;
     others_.clear();
-    trackSelection_ = {};
-    transitionTrack_ = {};
-    transitionSelection_ = {};
+    trackPage_->select({});
+    transitionPage_->select({}, {});
     refresh();
 }
 
@@ -1837,9 +1481,8 @@ void EffectControls::setSelection(const std::vector<edit::ClipRef>& clips) {
     // In this branch only, as with the track: the timeline announces an empty
     // clip selection on its way to picking one of the other two, and clearing
     // them on that would undo the selection being made a moment later.
-    trackSelection_ = {};
-    transitionTrack_ = {};
-    transitionSelection_ = {};
+    trackPage_->select({});
+    transitionPage_->select({}, {});
     refresh();
 }
 
@@ -1991,7 +1634,7 @@ void EffectControls::setEditingEnabled(bool enabled) {
     effectGroup_->setEnabled(enabled);
     audioGroup_->setEnabled(enabled);
     processingGroup_->setEnabled(enabled);
-    transitionGroup_->setEnabled(enabled);
+    transitionPage_->group()->setEnabled(enabled);
 }
 
 void EffectControls::refresh() {
@@ -2008,14 +1651,14 @@ void EffectControls::applyToWidgets() {
     // Here rather than at each of the three ways in, because there are three:
     // a clip, a track, and nothing at all can each replace a transition, and
     // the rule is the same for all of them.
-    if (pane_ == Pane::Transition && !transitionSelection_.isValid()) {
+    if (pane_ == Pane::Transition && !transitionPage_->hasSelection()) {
         setPane(Pane::Inspector);
     }
-    if (trackSelection_.isValid()) {
+    if (trackPage_->hasSelection()) {
         applyTrack();
         return;
     }
-    if (transitionSelection_.isValid()) {
+    if (transitionPage_->hasSelection()) {
         applyTransition();
         return;
     }
@@ -2362,44 +2005,24 @@ void EffectControls::applyToWidgets() {
 }
 
 void EffectControls::applyTrack() {
-    const model::Track* track = selectedTrack();
+    const model::Track* track = trackPage_->selected();
     if (track == nullptr) {
         // The track went away -- removed, or the panel was rebound to another
         // sequence. Fall back to having nothing selected rather than showing a
         // page about it.
-        trackSelection_ = {};
+        trackPage_->select({});
         setEditingEnabled(false);
         applyIdentity();
         applyPaneVisibility();
         return;
     }
     setEditingEnabled(true);
-    trackGroup_->setEnabled(true);
-    trackLevelGroup_->setEnabled(true);
-
-    updating_ = true;
-    // Only when it differs, so a re-read does not take the cursor back to the
-    // start of a name somebody is partway through typing.
-    const QString named = QString::fromStdString(track->name());
-    if (trackName_->text() != named) {
-        trackName_->setText(named);
-    }
-    const bool sound = track->kind() == model::TrackKind::Audio;
-    trackKind_->setText(sound ? "Sound" : "Picture");
-    // What muting a track means depends on what is on it, and "muted" for a
-    // picture track is a word for something nobody can hear.
-    trackMuted_->setText(sound ? "Muted" : "Hidden");
-    trackMuted_->setChecked(track->isMuted());
-    trackLocked_->setChecked(track->isLocked());
-    trackSyncLocked_->setChecked(track->isSyncLocked());
-    trackSoloed_->setChecked(track->isSoloed());
-    trackGain_->setValue(track->gainDb());
-    trackPan_->setValue(track->pan());
-    updating_ = false;
+    trackPage_->fill(*track);
 
     applyIdentity();
     // A picture track's Audio page has nothing on it, so a selection that
     // arrives while that page is up is moved to the one that has.
+    const bool sound = track->kind() == model::TrackKind::Audio;
     if (pane_ == Pane::Audio && !sound) {
         setPane(Pane::Inspector);
     } else {
@@ -2408,56 +2031,19 @@ void EffectControls::applyTrack() {
 }
 
 void EffectControls::applyTransition() {
-    const model::Transition* transition = selectedTransition();
+    const model::Transition* transition = transitionPage_->selected();
     if (transition == nullptr) {
         // It went away -- removed, undone, or the panel was rebound to another
         // sequence. Fall back to having nothing selected rather than showing a
         // page about it, exactly as a vanished track does.
-        transitionTrack_ = {};
-        transitionSelection_ = {};
+        transitionPage_->select({}, {});
         setEditingEnabled(false);
         applyIdentity();
         setPane(Pane::Inspector);
         return;
     }
     setEditingEnabled(true);
-    transitionGroup_->setEnabled(true);
-
-    const model::Sequence* sequence = project_->findSequence(sequenceId_);
-    const auto rate = sequence->frameRate();
-
-    updating_ = true;
-    transitionKind_->setCurrentIndex(transitionKind_->findData(static_cast<int>(transition->kind)));
-    transitionDirection_->setCurrentIndex(
-        transitionDirection_->findData(static_cast<int>(transition->direction)));
-    transitionSoftness_->setValue(transition->softness);
-    transitionEasing_->setCurrentIndex(
-        transitionEasing_->findData(static_cast<int>(transition->easing)));
-    transitionDuration_->setValue(transition->range.duration().toSecondsDouble());
-
-    // Which of the three the span already is. Worked out rather than
-    // remembered: the edges can be dragged, so the panel is not the only thing
-    // that decides where a span sits, and a control showing the last thing
-    // *it* was set to would contradict the timeline.
-    int alignment = 0;
-    if (const auto cut = transitionCut()) {
-        const time::RationalTime at = cut->rescaledTo(rate);
-        const time::TimeRange span = transition->range.rescaledTo(rate);
-        if (span.start() == at) {
-            alignment = 1;
-        } else if (span.endExclusive() == at) {
-            alignment = 2;
-        } else if (span.start() != at - time::RationalTime{span.duration().frames() / 2, rate}) {
-            // Dragged to somewhere none of the three names, which the edges
-            // allow and this panel should not misreport. Left blank rather
-            // than shown as centred: an empty box reads as "none of these",
-            // and picking one still sets it.
-            alignment = -1;
-        }
-    }
-    transitionAlignment_->setCurrentIndex(
-        alignment < 0 ? -1 : transitionAlignment_->findData(alignment));
-    updating_ = false;
+    transitionPage_->fill(*transition);
 
     applyIdentity();
     // A transition has one page, and this is it. A selection that arrives
@@ -2853,35 +2439,20 @@ void EffectControls::applyPaneVisibility() {
     // own. Handled first and returned from, for the reason the track branch
     // below is: none of the clip rules should run against a selection with no
     // clip in it.
-    const model::Transition* transition = selectedTransition();
-    transitionGroup_->setVisible(transition != nullptr && pane_ == Pane::Transition);
+    const model::Transition* transition = transitionPage_->selected();
+    transitionPage_->group()->setVisible(transition != nullptr && pane_ == Pane::Transition);
     transitionTab_->setEnabled(transition != nullptr);
     if (transition != nullptr) {
         for (QWidget* widget :
              {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, anglesGroup_,
               nestedGroup_, colourGroup_, secondaryGroup_, keyGroup_, effectGroup_, maskGroup_,
-              graphicGroup_, textGroup_, audioGroup_, processingGroup_, trackGroup_,
-              trackLevelGroup_, infoGroup_}) {
+              graphicGroup_, textGroup_, audioGroup_, processingGroup_,
+              trackPage_->inspectorGroup(), trackPage_->levelGroup(), infoGroup_}) {
             if (widget != nullptr) {
                 widget->setVisible(false);
             }
         }
-        if (transitionForm_ != nullptr) {
-            // A dissolve has nowhere to travel, so it has no direction to
-            // choose. A fade lies inside its clip and straddles no cut, so it
-            // has no alignment to choose either -- rows go rather than grey
-            // out, because a control for a question this kind does not ask
-            // says less than no control at all.
-            //
-            // Which kinds those are is the model's answer, not a second list
-            // kept here: a kind that travels in the shape but not in this
-            // panel is a transition nobody can aim.
-            transitionForm_->setRowVisible(transitionDirection_,
-                                           model::transitionTravels(transition->kind));
-            transitionForm_->setRowVisible(transitionSoftness_,
-                                           model::transitionHasEdge(transition->kind));
-            transitionForm_->setRowVisible(transitionAlignment_, transition->isCrossFade());
-        }
+        transitionPage_->showRowsFor(*transition);
         // The other three describe a clip, and there is not one. Disabled
         // rather than hidden, which is the rule the strip already follows.
         inspectorTab_->setEnabled(false);
@@ -2905,10 +2476,10 @@ void EffectControls::applyPaneVisibility() {
     // and a track has none of it: no transform, no grade, no mask. Handled
     // first and returned from, so none of the clip rules run against a
     // selection that has no clip in it.
-    const model::Track* track = selectedTrack();
-    trackGroup_->setVisible(track != nullptr && inspector);
+    const model::Track* track = trackPage_->selected();
+    trackPage_->inspectorGroup()->setVisible(track != nullptr && inspector);
     const bool trackSound = track != nullptr && track->kind() == model::TrackKind::Audio;
-    trackLevelGroup_->setVisible(trackSound && pane_ == Pane::Audio);
+    trackPage_->levelGroup()->setVisible(trackSound && pane_ == Pane::Audio);
     if (track != nullptr) {
         for (QWidget* widget :
              {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, anglesGroup_,
@@ -3052,14 +2623,13 @@ void EffectControls::applyPaneVisibility() {
 }
 
 void EffectControls::applyIdentity() {
-    if (const model::Transition* span = selectedTransition(); span != nullptr) {
+    if (const model::Transition* span = transitionPage_->selected(); span != nullptr) {
         identityTile_->setPixmap(icons::pixmap(icons::Glyph::CrossFade, 14, theme::accent(300)));
         // The name the picker uses, read back from the picker. A second table
         // of display names here would be a second thing to keep in step, and
         // the first symptom of it drifting is a header naming a kind the list
         // below it does not offer.
-        identityNameFull_ =
-            transitionKind_->itemText(transitionKind_->findData(static_cast<int>(span->kind)));
+        identityNameFull_ = transitionPage_->kindName(span->kind);
         identityName_->setToolTip(identityNameFull_);
 
         // What it joins is the fact worth putting here: a fade and a cross
@@ -3073,7 +2643,7 @@ void EffectControls::applyIdentity() {
         elideIdentity();
         return;
     }
-    if (const model::Track* picked = selectedTrack(); picked != nullptr) {
+    if (const model::Track* picked = trackPage_->selected(); picked != nullptr) {
         const bool sound = picked->kind() == model::TrackKind::Audio;
         identityTile_->setPixmap(icons::pixmap(
             sound ? icons::Glyph::Waveform : icons::Glyph::FilmStrip, 14, theme::accent(300)));
@@ -3336,20 +2906,11 @@ void EffectControls::resetPane() {
     // a list -- so back to a plain cross dissolve, straddling the same cut for
     // exactly as long as it did.
     if (pane_ == Pane::Transition) {
-        if (commands_ == nullptr || project_ == nullptr || selectedTransition() == nullptr) {
+        if (commands_ == nullptr || project_ == nullptr || transitionPage_->selected() == nullptr) {
             return;
         }
         commands_->breakMerge();
-        updating_ = true;
-        const edit::TransitionSettings plain;
-        transitionKind_->setCurrentIndex(transitionKind_->findData(static_cast<int>(plain.kind)));
-        transitionDirection_->setCurrentIndex(
-            transitionDirection_->findData(static_cast<int>(plain.direction)));
-        transitionSoftness_->setValue(plain.softness);
-        transitionEasing_->setCurrentIndex(
-            transitionEasing_->findData(static_cast<int>(plain.easing)));
-        updating_ = false;
-        pushTransitionSettings();
+        transitionPage_->resetToPlain();
         commands_->breakMerge();
         refresh();
         emit edited();
