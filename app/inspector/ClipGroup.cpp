@@ -22,6 +22,17 @@ void ClipGroup::fill(const model::Clip& clip) {
     filling_ = false;
 }
 
+std::optional<time::RationalTime> ClipGroup::keyframeTime() const {
+    return inspector::keyframeTime(selectedClip(), position_);
+}
+
+void ClipGroup::applyToSelection(const ClipEditBuilder& build) {
+    if (commands_ == nullptr || project_ == nullptr || !clip_.isValid()) {
+        return;
+    }
+    applyToEach(*project_, *commands_, {track_, clip_}, others_, build);
+}
+
 const model::Clip* ClipGroup::selectedClip() const {
     if (project_ == nullptr || !clip_.isValid()) {
         return nullptr;

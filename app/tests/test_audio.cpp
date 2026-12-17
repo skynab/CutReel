@@ -514,6 +514,100 @@ TEST_CASE("A clip's own repair, set from the inspector", "[gui]") {
     }
 }
 
+// The repair is a value, not a piece of work on one clip, so it stays up for a
+// multi-selection -- and then it has to reach every clip in it, as one undo
+// step. The group writes through the same helper the panel's own rows do (see
+// inspector/ClipEdits.h), and this is what says the selection reaches it.
+TEST_CASE("A repair set on several sound clips reaches all of them", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    auto* panel = window.effects();
+    const auto& sequence = *window.sequence();
+    const auto sequenceId = sequence.id();
+    const auto rate = sequence.frameRate();
+    const auto& audioTrack = sequence.audioTracks().front();
+    if (audioTrack.clips().empty()) {
+        zaro::app::testing::failf("the fixture has no sound clip\n");
+    }
+    const auto trackId = audioTrack.id();
+    const zaro::model::Clip original = audioTrack.clips().front();
+
+    // Three short copies of the fixture's sound clip, clear of everything else.
+    auto place = [&](std::int64_t start) {
+        zaro::model::Clip copy = original;
+        copy.id = window.project().ids().next<zaro::model::ClipTag>();
+        copy.sourceRange =
+            zaro::time::TimeRange{original.sourceRange.start(), zaro::time::RationalTime{20, rate}};
+        copy.timelineRange = zaro::time::TimeRange{zaro::time::RationalTime{start, rate},
+                                                   zaro::time::RationalTime{20, rate}};
+        auto built = zaro::edit::makeOverwrite(window.project(), {sequenceId, trackId}, copy);
+        if (!built) {
+            zaro::app::testing::failf("%s\n", built.error().toString().c_str());
+        }
+        window.commands().execute(window.project(), std::move(*built));
+        return zaro::edit::ClipRef{trackId, copy.id};
+    };
+    const std::vector<zaro::edit::ClipRef> picked{place(400), place(430), place(460)};
+
+    panel->setSelection(picked);
+    panel->setPane(zaro::app::EffectControls::Pane::Audio);
+    QApplication::processEvents();
+
+    auto* repair = panel->findChild<QGroupBox*>("inspector-group-processing");
+    if (repair == nullptr || !repair->isVisibleTo(panel)) {
+        zaro::app::testing::failf("a multi-selection of sound clips is not offered the repair\n");
+    }
+    auto* filterOn = panel->findChild<QCheckBox*>("clip-eq-on");
+    if (filterOn == nullptr) {
+        zaro::app::testing::failf("the repair group has no filter switch\n");
+    }
+
+    const auto filtered = [&](const zaro::edit::ClipRef& ref) {
+        const zaro::model::Clip* clip =
+            window.project().findSequence(sequenceId)->findTrack(ref.track)->find(ref.clip);
+        return clip != nullptr && clip->eq.enabled;
+    };
+    for (std::size_t i = 0; i < picked.size(); ++i) {
+        if (filtered(picked[i])) {
+            zaro::app::testing::failf("clip %zu arrives already filtered\n", i);
+        }
+    }
+
+    const auto stepsBefore = window.commands().depth();
+    filterOn->setChecked(true);
+    QApplication::processEvents();
+
+    for (std::size_t i = 0; i < picked.size(); ++i) {
+        if (!filtered(picked[i])) {
+            zaro::app::testing::failf("the filter did not reach clip %zu of %zu\n", i,
+                                      picked.size());
+        }
+    }
+    if (window.commands().depth() != stepsBefore + 1) {
+        zaro::app::testing::failf("filtering three clips took %zu undo steps\n",
+                                  window.commands().depth() - stepsBefore);
+    }
+    const auto& track = *window.project().findSequence(sequenceId)->findTrack(trackId);
+    if (track.eq().enabled) {
+        zaro::app::testing::failf("filtering the clips filtered their track\n");
+    }
+
+    window.commands().undo(window.project());
+    panel->refresh();
+    QApplication::processEvents();
+    for (std::size_t i = 0; i < picked.size(); ++i) {
+        if (filtered(picked[i])) {
+            zaro::app::testing::failf("one undo left clip %zu filtered\n", i);
+        }
+    }
+
+    std::printf("  repair on a selection: three clips filtered as one undo step\n");
+
+    while (window.commands().canUndo()) {
+        window.commands().undo(window.project());
+    }
+}
+
 // The gain line: the rubber-band drawn across an audio clip showing its
 // GainDb over time. Dragged with no keyframe yet, it changes the clip's
 // plain gain rather than starting an animation; dragged near a point already

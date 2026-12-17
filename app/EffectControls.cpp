@@ -14,7 +14,6 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QListWidget>
 #include <QMargins>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -40,10 +39,13 @@
 #include "Say.h"
 #include "Theme.h"
 #include "inspector/AnglesGroup.h"
+#include "inspector/ClipEdits.h"
+#include "inspector/EffectsGroup.h"
 #include "inspector/Fields.h"
 #include "inspector/KeyGroup.h"
 #include "inspector/MaskGroup.h"
 #include "inspector/NestedGroup.h"
+#include "inspector/ProcessingGroup.h"
 #include "inspector/SecondaryGroup.h"
 #include "inspector/TrackPage.h"
 #include "inspector/TransitionPage.h"
@@ -601,150 +603,23 @@ void EffectControls::adoptClipGroup(inspector::ClipGroup* group) {
     clipGroups_.push_back(group);
     connect(group, &inspector::ClipGroup::edited, this, &EffectControls::edited);
     connect(group, &inspector::ClipGroup::rereadWanted, this, [this] { applyToWidgets(); });
+    connect(group, &inspector::ClipGroup::keyframesChanged, this,
+            &EffectControls::keyframesChanged);
 }
 
-void EffectControls::setPrimary(model::TrackId track, model::ClipId clip) {
+void EffectControls::setClipSelection(model::TrackId track, model::ClipId clip,
+                                      std::vector<edit::ClipRef> others) {
     track_ = track;
     clip_ = clip;
+    others_ = std::move(others);
     for (inspector::ClipGroup* group : clipGroups_) {
-        group->select(track, clip);
+        group->select(track, clip, others_);
     }
 }
 
 void EffectControls::buildEffectsGroup() {
-    // The effect stack. A list, because order is what a list has: blurring and
-    // then sharpening is not the same picture as sharpening and then blurring.
-    effectList_ = new QListWidget(this);
-    effectList_->setObjectName("effect-list");
-    effectList_->setMaximumHeight(90);
-    effectKind_ = new QComboBox(this);
-    effectKind_->setObjectName("effect-kind");
-    for (const model::EffectKind kind : model::allEffectKinds()) {
-        effectKind_->addItem(QString::fromUtf8(model::toString(kind)), static_cast<int>(kind));
-    }
-    effectAdd_ = new QPushButton("Add", this);
-    effectAdd_->setObjectName("effect-add");
-    effectRemove_ = new QPushButton("Remove", this);
-    effectUp_ = new QPushButton("Up", this);
-    effectDown_ = new QPushButton("Down", this);
-    effectEnabled_ = new QCheckBox("Enabled", this);
-    effectEnabled_->setObjectName("effect-enabled");
-
-    auto* effectBox = new QGroupBox("Effects", this);
-    auto* effectForm = new QFormLayout(effectBox);
-    effectForm->addRow(effectList_);
-    auto* addRowWidget = new QWidget(this);
-    auto* addLayout = new QHBoxLayout(addRowWidget);
-    addLayout->setContentsMargins(0, 0, 0, 0);
-    addLayout->addWidget(effectKind_, 1);
-    addLayout->addWidget(effectAdd_);
-    effectForm->addRow(addRowWidget);
-    auto* orderRow = new QWidget(this);
-    auto* orderLayout = new QHBoxLayout(orderRow);
-    orderLayout->setContentsMargins(0, 0, 0, 0);
-    orderLayout->addWidget(effectUp_);
-    orderLayout->addWidget(effectDown_);
-    orderLayout->addWidget(effectRemove_);
-    effectForm->addRow(orderRow);
-    effectForm->addRow(effectEnabled_);
-    for (int i = 0; i < kMaxEffectParams; ++i) {
-        const auto slot = static_cast<std::size_t>(i);
-        effectParamLabels_[slot] = new QLabel(this);
-        effectParamSpins_[slot] = makeSpin(0.0, 1.0, 0.1, 3);
-        effectParamSpins_[slot]->setObjectName(QString("effect-param-%1").arg(i));
-
-        // The same two diamonds every other animatable row has, so an effect
-        // parameter animates the way a position does rather than being a
-        // parameter people have to learn is different.
-        auto* stopwatch = new QToolButton(this);
-        stopwatch->setText(QString::fromUtf8("\u23F1"));
-        stopwatch->setCheckable(true);
-        stopwatch->setAutoRaise(true);
-        stopwatch->setToolTip("Animate this parameter");
-        stopwatch->setObjectName(QString("effect-stopwatch-%1").arg(i));
-        auto* keyframe = new QToolButton(this);
-        keyframe->setText(QString::fromUtf8("\u25C6"));
-        keyframe->setCheckable(true);
-        keyframe->setAutoRaise(true);
-        keyframe->setToolTip("Keyframe at the playhead");
-        keyframe->setObjectName(QString("effect-keyframe-%1").arg(i));
-        const int side = stopwatch->fontMetrics().height() + 8;
-        for (QToolButton* button : {stopwatch, keyframe}) {
-            button->setFixedSize(side, side);
-        }
-        effectParamStopwatches_[slot] = stopwatch;
-        effectParamKeyframes_[slot] = keyframe;
-
-        auto* line = new QWidget(this);
-        auto* row = new QHBoxLayout(line);
-        row->setContentsMargins(0, 0, 0, 0);
-        row->setSpacing(4);
-        row->addWidget(stopwatch);
-        row->addWidget(keyframe);
-        row->addWidget(effectParamSpins_[slot], 1);
-        effectForm->addRow(effectParamLabels_[slot], line);
-
-        connect(effectParamSpins_[slot], &QDoubleSpinBox::valueChanged, this,
-                [this] { pushEffects(); });
-        connect(stopwatch, &QToolButton::clicked, this,
-                [this, i](bool on) { toggleEffectAnimated(i, on); });
-        connect(keyframe, &QToolButton::clicked, this, [this, i] { toggleEffectKeyframe(i); });
-    }
-    effectGroup_ = effectBox;
-    effectBox->setObjectName("inspector-group-effects");
-
-    connect(effectAdd_, &QPushButton::clicked, this, [this] {
-        const model::Clip* clip = selectedClip();
-        if (clip == nullptr) {
-            return;
-        }
-        std::vector<model::Effect> stack = clip->effects;
-        model::Effect added;
-        added.kind = static_cast<model::EffectKind>(effectKind_->currentData().toInt());
-        // Appended rather than inserted at the selection: an effect goes on top
-        // of what is there, which is what "add" means everywhere else.
-        stack.push_back(added);
-        const auto last = static_cast<int>(stack.size()) - 1;
-        if (applyEffectStack(stack)) {
-            {
-                const QSignalBlocker quiet{effectList_};
-                effectList_->addItem(QString::fromUtf8(model::toString(added.kind)));
-                effectList_->setCurrentRow(last);
-            }
-            showEffects();
-        }
-    });
-    connect(effectRemove_, &QPushButton::clicked, this, [this] {
-        const model::Clip* clip = selectedClip();
-        const int row = effectList_->currentRow();
-        if (clip == nullptr || row < 0 || row >= static_cast<int>(clip->effects.size())) {
-            return;
-        }
-        std::vector<model::Effect> stack = clip->effects;
-        stack.erase(stack.begin() + row);
-        if (applyEffectStack(stack)) {
-            effectList_->setCurrentRow(std::min(row, static_cast<int>(stack.size()) - 1));
-            showEffects();
-        }
-    });
-    const auto move = [this](int delta) {
-        const model::Clip* clip = selectedClip();
-        const int row = effectList_->currentRow();
-        const int to = row + delta;
-        if (clip == nullptr || row < 0 || to < 0 || to >= static_cast<int>(clip->effects.size())) {
-            return;
-        }
-        std::vector<model::Effect> stack = clip->effects;
-        std::swap(stack[static_cast<std::size_t>(row)], stack[static_cast<std::size_t>(to)]);
-        if (applyEffectStack(stack)) {
-            effectList_->setCurrentRow(to);
-            showEffects();
-        }
-    };
-    connect(effectUp_, &QPushButton::clicked, this, [move] { move(-1); });
-    connect(effectDown_, &QPushButton::clicked, this, [move] { move(1); });
-    connect(effectList_, &QListWidget::currentRowChanged, this, [this] { showEffects(); });
-    connect(effectEnabled_, &QCheckBox::toggled, this, [this] { pushEffects(); });
+    effectStack_ = new inspector::EffectsGroup(this);
+    adoptClipGroup(effectStack_);
 }
 
 void EffectControls::addWheelsTo(QFormLayout* colourForm) {
@@ -966,8 +841,7 @@ void EffectControls::setTrackSelection(model::TrackId track) {
     if (track.isValid()) {
         // Exclusive with a clip selection: two things called "the selection"
         // is one too many, and the header can only name one of them.
-        setPrimary({}, {});
-        others_.clear();
+        setClipSelection({}, {});
         transitionPage_->select({}, {});
     }
     refresh();
@@ -1003,105 +877,15 @@ void EffectControls::setTransitionSelection(model::TrackId track, model::Transit
     transitionPage_->select(track, transition);
     if (transition.isValid()) {
         // The third of the three, exclusive with both, as the timeline has it.
-        setPrimary({}, {});
-        others_.clear();
+        setClipSelection({}, {});
         trackPage_->select({});
     }
     refresh();
 }
 
 void EffectControls::buildProcessingGroup() {
-    auto* processing = new QGroupBox("Repair", this);
-    processing->setObjectName("inspector-group-processing");
-    auto* form = new QFormLayout(processing);
-
-    // "Repair" rather than "EQ and compression", because that is what these
-    // are for on a clip. The mix decision -- everything on this track gets the
-    // same high pass -- belongs to the track, and has a channel strip of its
-    // own in the mixer.
-    clipEqOn_ = new QCheckBox("Filter", this);
-    clipEqOn_->setObjectName("clip-eq-on");
-    clipEqOn_->setToolTip("Take the bottom, the top, or one frequency out of this clip alone");
-    form->addRow(clipEqOn_);
-
-    // Hertz, wide open at both ends, and zero means "not filtering" rather
-    // than "filtering at DC" -- which is what `AudioEq` already says a zero is.
-    clipHighPass_ = makeSpin(0.0, 20000.0, 10.0, 0, " Hz");
-    clipHighPass_->setObjectName("clip-highpass");
-    clipHighPass_->setToolTip("Everything below this is removed. 0 leaves the bottom alone");
-    clipLowPass_ = makeSpin(0.0, 20000.0, 10.0, 0, " Hz");
-    clipLowPass_->setObjectName("clip-lowpass");
-    clipLowPass_->setToolTip("Everything above this is removed. 0 leaves the top alone");
-    clipPeakHz_ = makeSpin(20.0, 20000.0, 10.0, 0, " Hz");
-    clipPeakHz_->setObjectName("clip-peak-hz");
-    clipPeakGain_ = makeSpin(-24.0, 24.0, 0.5, 1, " dB");
-    clipPeakGain_->setObjectName("clip-peak-gain");
-    clipPeakQ_ = makeSpin(0.1, 12.0, 0.1, 2);
-    clipPeakQ_->setObjectName("clip-peak-q");
-    clipPeakQ_->setToolTip("How narrow the bell is. Higher is narrower");
-    form->addRow("High pass", clipHighPass_);
-    form->addRow("Low pass", clipLowPass_);
-    form->addRow("Bell at", clipPeakHz_);
-    form->addRow("Bell gain", clipPeakGain_);
-    form->addRow("Bell Q", clipPeakQ_);
-
-    clipCompressorOn_ = new QCheckBox("Compress", this);
-    clipCompressorOn_->setObjectName("clip-compressor-on");
-    clipCompressorOn_->setToolTip("Hold this clip down when it gets loud");
-    form->addRow(clipCompressorOn_);
-
-    clipThreshold_ = makeSpin(-60.0, 0.0, 0.5, 1, " dB");
-    clipThreshold_->setObjectName("clip-threshold");
-    clipRatio_ = makeSpin(1.0, 20.0, 0.5, 2, ":1");
-    clipRatio_->setObjectName("clip-ratio");
-    clipAttack_ = makeSpin(0.1, 200.0, 1.0, 1, " ms");
-    clipAttack_->setObjectName("clip-attack");
-    clipRelease_ = makeSpin(1.0, 2000.0, 10.0, 0, " ms");
-    clipRelease_->setObjectName("clip-release");
-    clipMakeup_ = makeSpin(-12.0, 24.0, 0.5, 1, " dB");
-    clipMakeup_->setObjectName("clip-makeup");
-    form->addRow("Threshold", clipThreshold_);
-    form->addRow("Ratio", clipRatio_);
-    form->addRow("Attack", clipAttack_);
-    form->addRow("Release", clipRelease_);
-    form->addRow("Makeup", clipMakeup_);
-
-    processingGroup_ = processing;
-
-    for (QDoubleSpinBox* spin :
-         {clipHighPass_, clipLowPass_, clipPeakHz_, clipPeakGain_, clipPeakQ_, clipThreshold_,
-          clipRatio_, clipAttack_, clipRelease_, clipMakeup_}) {
-        connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { pushProcessing(); });
-    }
-    for (QCheckBox* box : {clipEqOn_, clipCompressorOn_}) {
-        connect(box, &QCheckBox::toggled, this, [this] { pushProcessing(); });
-    }
-}
-
-void EffectControls::pushProcessing() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    model::AudioEq eq;
-    eq.enabled = clipEqOn_->isChecked();
-    eq.highPassHz = clipHighPass_->value();
-    eq.lowPassHz = clipLowPass_->value();
-    eq.peakHz = clipPeakHz_->value();
-    eq.peakGainDb = clipPeakGain_->value();
-    eq.peakQ = clipPeakQ_->value();
-
-    model::Compressor compressor;
-    compressor.enabled = clipCompressorOn_->isChecked();
-    compressor.thresholdDb = clipThreshold_->value();
-    compressor.ratio = clipRatio_->value();
-    compressor.attackMs = clipAttack_->value();
-    compressor.releaseMs = clipRelease_->value();
-    compressor.makeupDb = clipMakeup_->value();
-
-    applyToSelection([this, eq, compressor](model::TrackId track, model::ClipId id) {
-        return edit::makeSetClipProcessing(*project_, {sequenceId_, track}, id, eq, compressor);
-    });
-    emit edited();
+    processing_ = new inspector::ProcessingGroup(this);
+    adoptClipGroup(processing_);
 }
 
 void EffectControls::buildAudioGroup() {
@@ -1162,9 +946,9 @@ void EffectControls::assemblePanel() {
     layout->addWidget(colourGroup_);
     layout->addWidget(secondary_->group());
     layout->addWidget(key_->group());
-    layout->addWidget(effectGroup_);
+    layout->addWidget(effectStack_->group());
     layout->addWidget(audioGroup_);
-    layout->addWidget(processingGroup_);
+    layout->addWidget(processing_->group());
     layout->addWidget(infoGroup_);
     layout->addStretch(1);
 
@@ -1295,8 +1079,7 @@ void EffectControls::setSelection(model::TrackId track, model::ClipId clip) {
     // not depend on the field having been given up focus first. Focus-out is
     // the usual path; this is the one that catches everything else.
     commitText();
-    setPrimary(track, clip);
-    others_.clear();
+    setClipSelection(track, clip);
     trackPage_->select({});
     transitionPage_->select({}, {});
     refresh();
@@ -1305,13 +1088,11 @@ void EffectControls::setSelection(model::TrackId track, model::ClipId clip) {
 void EffectControls::setSelection(const std::vector<edit::ClipRef>& clips) {
     commitText();
     if (clips.empty()) {
-        setPrimary({}, {});
-        others_.clear();
+        setClipSelection({}, {});
         refresh();
         return;
     }
-    setPrimary(clips.front().track, clips.front().clip);
-    others_.assign(clips.begin() + 1, clips.end());
+    setClipSelection(clips.front().track, clips.front().clip, {clips.begin() + 1, clips.end()});
     // Picking clips turns a track or a transition selection off, the same way
     // the timeline treats the three as exclusive.
     //
@@ -1328,23 +1109,7 @@ void EffectControls::applyToSelection(
     if (commands_ == nullptr || project_ == nullptr || !clip_.isValid()) {
         return;
     }
-    // One undo step for the whole gesture. Merge keys cannot do this: they name
-    // what is being changed, so five clips is five keys -- and undoing a change
-    // to five clips a clip at a time is not what anybody meant by it.
-    edit::CommandStack::Group group{*commands_};
-    auto run = [&](model::TrackId track, model::ClipId clip) {
-        auto built = build(track, clip);
-        if (built) {
-            commands_->execute(*project_, std::move(*built));
-        }
-        // A clip the edit does not apply to is skipped rather than aborting the
-        // rest: a selection is not required to be uniform, and one clip that
-        // cannot take a value is not a reason the other four should not.
-    };
-    run(track_, clip_);
-    for (const edit::ClipRef& other : others_) {
-        run(other.track, other.clip);
-    }
+    inspector::applyToEach(*project_, *commands_, {track_, clip_}, others_, build);
 }
 
 bool EffectControls::selectionAgreesOn(model::Param param) const {
@@ -1468,9 +1233,9 @@ void EffectControls::setEditingEnabled(bool enabled) {
     colourGroup_->setEnabled(enabled);
     secondary_->group()->setEnabled(enabled);
     key_->group()->setEnabled(enabled);
-    effectGroup_->setEnabled(enabled);
+    effectStack_->group()->setEnabled(enabled);
     audioGroup_->setEnabled(enabled);
-    processingGroup_->setEnabled(enabled);
+    processing_->group()->setEnabled(enabled);
     transitionPage_->group()->setEnabled(enabled);
 }
 
@@ -1524,8 +1289,7 @@ void EffectControls::applyToWidgets() {
         timeRemap_->setChecked(false);
         role_->setCurrentIndex(role_->findData(static_cast<int>(model::AudioRole::Unassigned)));
         key_->clear();
-        effectList_->clear();
-        showEffects();
+        effectStack_->clear();
         angles_->clear();
         nested_->clear();
         kind_.reset();
@@ -1543,20 +1307,7 @@ void EffectControls::applyToWidgets() {
         saturation_->setValue(neutral.saturation);
         gain_->setValue(0.0);
         pan_->setValue(0.0);
-        const model::AudioEq noEq;
-        const model::Compressor noCompressor;
-        clipEqOn_->setChecked(false);
-        clipHighPass_->setValue(noEq.highPassHz);
-        clipLowPass_->setValue(noEq.lowPassHz);
-        clipPeakHz_->setValue(noEq.peakHz);
-        clipPeakGain_->setValue(noEq.peakGainDb);
-        clipPeakQ_->setValue(noEq.peakQ);
-        clipCompressorOn_->setChecked(false);
-        clipThreshold_->setValue(noCompressor.thresholdDb);
-        clipRatio_->setValue(noCompressor.ratio);
-        clipAttack_->setValue(noCompressor.attackMs);
-        clipRelease_->setValue(noCompressor.releaseMs);
-        clipMakeup_->setValue(noCompressor.makeupDb);
+        processing_->clear();
         enabled_->setChecked(false);
         updating_ = false;
         applyIdentity();
@@ -1686,7 +1437,7 @@ void EffectControls::applyToWidgets() {
     lutAmount_->setEnabled(!path.isEmpty());
     lutClear_->setEnabled(!path.isEmpty());
 
-    showEffects();
+    effectStack_->fill(*clip);
 
     key_->fill(*clip);
 
@@ -1745,18 +1496,7 @@ void EffectControls::applyToWidgets() {
     saturation_->setValue(color.saturation);
     gain_->setValue(clip->gainDbAt(position_));
     pan_->setValue(clip->panAt(position_));
-    clipEqOn_->setChecked(clip->eq.enabled);
-    clipHighPass_->setValue(clip->eq.highPassHz);
-    clipLowPass_->setValue(clip->eq.lowPassHz);
-    clipPeakHz_->setValue(clip->eq.peakHz);
-    clipPeakGain_->setValue(clip->eq.peakGainDb);
-    clipPeakQ_->setValue(clip->eq.peakQ);
-    clipCompressorOn_->setChecked(clip->compressor.enabled);
-    clipThreshold_->setValue(clip->compressor.thresholdDb);
-    clipRatio_->setValue(clip->compressor.ratio);
-    clipAttack_->setValue(clip->compressor.attackMs);
-    clipRelease_->setValue(clip->compressor.releaseMs);
-    clipMakeup_->setValue(clip->compressor.makeupDb);
+    processing_->fill(*clip);
     enabled_->setChecked(clip->enabled);
     updating_ = false;
     applyIdentity();
@@ -1949,14 +1689,7 @@ void EffectControls::setPosition(const time::RationalTime& position) {
 }
 
 std::optional<time::RationalTime> EffectControls::keyframeTime() const {
-    const model::Clip* clip = selectedClip();
-    if (clip == nullptr || position_.rate().isZero()) {
-        return std::nullopt;
-    }
-    if (!clip->timelineRange.contains(position_.rescaledTo(clip->start().rate()))) {
-        return std::nullopt;
-    }
-    return clip->baseSourceTimeAt(position_);
+    return inspector::keyframeTime(selectedClip(), position_);
 }
 
 void EffectControls::toggleAnimated(model::Param param, bool on) {
@@ -2218,9 +1951,10 @@ void EffectControls::applyPaneVisibility() {
     if (transition != nullptr) {
         for (QWidget* widget :
              {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, angles_->group(),
-              nested_->group(), colourGroup_, secondary_->group(), key_->group(), effectGroup_,
-              mask_->group(), graphicGroup_, textGroup_, audioGroup_, processingGroup_,
-              trackPage_->inspectorGroup(), trackPage_->levelGroup(), infoGroup_}) {
+              nested_->group(), colourGroup_, secondary_->group(), key_->group(),
+              effectStack_->group(), mask_->group(), graphicGroup_, textGroup_, audioGroup_,
+              processing_->group(), trackPage_->inspectorGroup(), trackPage_->levelGroup(),
+              infoGroup_}) {
             if (widget != nullptr) {
                 widget->setVisible(false);
             }
@@ -2256,8 +1990,9 @@ void EffectControls::applyPaneVisibility() {
     if (track != nullptr) {
         for (QWidget* widget :
              {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, angles_->group(),
-              nested_->group(), colourGroup_, secondary_->group(), key_->group(), effectGroup_,
-              mask_->group(), graphicGroup_, textGroup_, audioGroup_, processingGroup_}) {
+              nested_->group(), colourGroup_, secondary_->group(), key_->group(),
+              effectStack_->group(), mask_->group(), graphicGroup_, textGroup_, audioGroup_,
+              processing_->group()}) {
             if (widget != nullptr) {
                 widget->setVisible(false);
             }
@@ -2307,7 +2042,7 @@ void EffectControls::applyPaneVisibility() {
     colourGroup_->setVisible(inspector && groups.colour);
     secondary_->group()->setVisible(inspector && groups.secondary);
     key_->group()->setVisible(inspector && groups.key);
-    effectGroup_->setVisible(inspector && groups.effects);
+    effectStack_->group()->setVisible(inspector && groups.effects);
     mask_->group()->setVisible(inspector && groups.mask);
     graphicGroup_->setVisible(inspector && groups.graphic);
     textGroup_->setVisible(inspector && groups.text);
@@ -2333,7 +2068,7 @@ void EffectControls::applyPaneVisibility() {
         }
     }
     audioGroup_->setVisible(pane_ == Pane::Audio && groups.audio);
-    processingGroup_->setVisible(pane_ == Pane::Audio && groups.audio);
+    processing_->group()->setVisible(pane_ == Pane::Audio && groups.audio);
 
     // Inside Motion: the four rows that place a picture in the frame, and the
     // ones that need a file behind the clip. An adjustment layer has neither
@@ -2843,230 +2578,6 @@ void EffectControls::pushCurves(const model::ToneCurves& curves, bool committed)
         commands_->breakMerge();
     }
     emit edited();
-}
-
-/// Rebuild the list and the parameter rows from the selected clip.
-///
-/// Driven from `model::parametersOf` rather than from a hand-written set of
-/// controls: the claim that adding an effect is data only holds if the panel
-/// reads the same table the renderer does.
-bool EffectControls::applyEffectStack(const std::vector<model::Effect>& stack) {
-    if (commands_ == nullptr || !clip_.isValid()) {
-        return false;
-    }
-    auto built = edit::makeSetEffects(*project_, {sequenceId_, track_}, clip_, stack);
-    if (!built) {
-        return false;
-    }
-    commands_->execute(*project_, std::move(*built));
-    emit edited();
-    return true;
-}
-
-void EffectControls::showEffects() {
-    const model::Clip* clip = selectedClip();
-    const bool wasUpdating = updating_;
-    updating_ = true;
-
-    const int wanted = effectList_->currentRow();
-    {
-        // Blocked while rebuilding: clearing a list emits currentRowChanged,
-        // which is wired back to this function -- so without this it re-enters
-        // itself halfway through, having already thrown away the selection it
-        // is in the middle of restoring.
-        const QSignalBlocker quiet{effectList_};
-        effectList_->clear();
-        if (clip != nullptr) {
-            for (const model::Effect& effect : clip->effects) {
-                QString label = QString::fromUtf8(model::toString(effect.kind));
-                if (!effect.enabled) {
-                    label += " (off)";
-                }
-                effectList_->addItem(label);
-            }
-            if (wanted >= 0 && wanted < static_cast<int>(clip->effects.size())) {
-                effectList_->setCurrentRow(wanted);
-            }
-        }
-    }
-
-    const int row = effectList_->currentRow();
-    const model::Effect* chosen =
-        clip != nullptr && row >= 0 && row < static_cast<int>(clip->effects.size())
-            ? &clip->effects[static_cast<std::size_t>(row)]
-            : nullptr;
-    effectEnabled_->setChecked(chosen != nullptr && chosen->enabled);
-    effectEnabled_->setEnabled(chosen != nullptr);
-    effectRemove_->setEnabled(chosen != nullptr);
-    effectUp_->setEnabled(chosen != nullptr && row > 0);
-    effectDown_->setEnabled(clip != nullptr && chosen != nullptr &&
-                            row + 1 < static_cast<int>(clip->effects.size()));
-
-    std::size_t shown = 0;
-    if (chosen != nullptr) {
-        for (const model::EffectParamInfo& info : model::parametersOf(chosen->kind)) {
-            if (shown >= static_cast<std::size_t>(kMaxEffectParams)) {
-                break;
-            }
-            QLabel* label = effectParamLabels_[shown];
-            QDoubleSpinBox* spin = effectParamSpins_[shown];
-            QString name = QString::fromUtf8(model::toString(info.param));
-            name[0] = name[0].toUpper();
-            label->setText(name);
-            spin->setRange(info.minimum, info.maximum);
-            spin->setSingleStep(info.step);
-            effectParamOf_[shown] = info.param;
-
-            // The value at the playhead, not the static one: an animated
-            // parameter reads differently on every frame, and a control showing
-            // the value it had before it was animated is a control that lies.
-            const model::Clip* owner = selectedClip();
-            const double seconds = owner != nullptr ? owner->sourceSecondsAt(position_) : 0.0;
-            spin->setValue(chosen->valueAt(info.param, seconds));
-
-            const bool animated = chosen->isAnimated(info.param);
-            const auto when = keyframeTime();
-            effectParamStopwatches_[shown]->setChecked(animated);
-            effectParamStopwatches_[shown]->setEnabled(when.has_value());
-            effectParamKeyframes_[shown]->setEnabled(animated && when.has_value());
-            effectParamKeyframes_[shown]->setChecked(
-                animated && when.has_value() && chosen->curve(info.param)->at(*when) != nullptr);
-
-            label->setVisible(true);
-            spin->setVisible(true);
-            effectParamStopwatches_[shown]->setVisible(true);
-            effectParamKeyframes_[shown]->setVisible(true);
-            ++shown;
-        }
-    }
-    for (std::size_t i = shown; i < static_cast<std::size_t>(kMaxEffectParams); ++i) {
-        effectParamLabels_[i]->setVisible(false);
-        effectParamSpins_[i]->setVisible(false);
-        effectParamStopwatches_[i]->setVisible(false);
-        effectParamKeyframes_[i]->setVisible(false);
-    }
-
-    updating_ = wasUpdating;
-}
-
-/// Turn a curve on or off for one effect parameter.
-///
-/// Switching the stopwatch on seeds a keyframe at the playhead holding the
-/// value that is showing, so the picture does not move; switching it off keeps
-/// the value that is showing as the static one, so it does not move then
-/// either. The same bargain the clip's own parameters make.
-void EffectControls::toggleEffectAnimated(int row, bool on) {
-    const model::Clip* clip = selectedClip();
-    const int chosen = effectList_->currentRow();
-    const auto when = keyframeTime();
-    if (updating_ || clip == nullptr || !when.has_value() || chosen < 0 ||
-        chosen >= static_cast<int>(clip->effects.size())) {
-        showEffects();  // put the button back where the model says it is
-        return;
-    }
-    const model::EffectParam param = effectParamOf_[static_cast<std::size_t>(row)];
-
-    std::vector<model::Effect> stack = clip->effects;
-    model::Effect& effect = stack[static_cast<std::size_t>(chosen)];
-    const double showing = effect.valueAt(param, clip->sourceSecondsAt(position_));
-    if (on) {
-        model::Keyframe key;
-        key.time = *when;
-        key.value = showing;
-        effect.animation[param].set(key);
-    } else {
-        effect.animation.erase(param);
-        effect.setValue(param, showing);
-    }
-    if (applyEffectStack(stack)) {
-        commands_->breakMerge();
-        showEffects();
-        emit keyframesChanged();
-    }
-}
-
-void EffectControls::toggleEffectKeyframe(int row) {
-    const model::Clip* clip = selectedClip();
-    const int chosen = effectList_->currentRow();
-    const auto when = keyframeTime();
-    if (updating_ || clip == nullptr || !when.has_value() || chosen < 0 ||
-        chosen >= static_cast<int>(clip->effects.size())) {
-        showEffects();
-        return;
-    }
-    const model::EffectParam param = effectParamOf_[static_cast<std::size_t>(row)];
-    if (!clip->effects[static_cast<std::size_t>(chosen)].isAnimated(param)) {
-        // A keyframe on a parameter that is not animated has nowhere to go.
-        // Rather than quietly turning animation on, the button is inert until
-        // the stopwatch is -- which is what makes the two mean different things.
-        showEffects();
-        return;
-    }
-
-    std::vector<model::Effect> stack = clip->effects;
-    model::Effect& effect = stack[static_cast<std::size_t>(chosen)];
-    model::Curve& curve = effect.animation[param];
-    if (curve.at(*when) != nullptr) {
-        curve.removeAt(*when);
-        if (curve.empty()) {
-            // The last keyframe gone is no animation, and a curve with nothing
-            // in it must not linger as a parameter that reads zero everywhere.
-            effect.animation.erase(param);
-        }
-    } else {
-        model::Keyframe key;
-        key.time = *when;
-        key.value = effect.valueAt(param, clip->sourceSecondsAt(position_));
-        curve.set(key);
-    }
-    if (applyEffectStack(stack)) {
-        commands_->breakMerge();
-        showEffects();
-        emit keyframesChanged();
-    }
-}
-
-void EffectControls::pushEffects() {
-    const model::Clip* clip = selectedClip();
-    const int row = effectList_->currentRow();
-    if (updating_ || clip == nullptr || row < 0 || row >= static_cast<int>(clip->effects.size())) {
-        return;
-    }
-    std::vector<model::Effect> stack = clip->effects;
-    model::Effect& chosen = stack[static_cast<std::size_t>(row)];
-    chosen.enabled = effectEnabled_->isChecked();
-
-    const auto when = keyframeTime();
-    std::size_t index = 0;
-    bool keyed = false;
-    for (const model::EffectParamInfo& info : model::parametersOf(chosen.kind)) {
-        if (index >= static_cast<std::size_t>(kMaxEffectParams)) {
-            break;
-        }
-        const double typed = effectParamSpins_[index]->value();
-        if (chosen.isAnimated(info.param)) {
-            // Editing an animated parameter writes a keyframe at the playhead
-            // rather than a static value nothing would read. Anything else
-            // means turning a knob and watching the number spring back the
-            // moment the playhead moves.
-            if (when.has_value()) {
-                model::Keyframe key;
-                key.time = *when;
-                key.value = typed;
-                chosen.animation[info.param].set(key);
-                keyed = true;
-            }
-        } else {
-            chosen.setValue(info.param, typed);
-        }
-        ++index;
-    }
-    if (applyEffectStack(stack)) {
-        showEffects();
-        if (keyed) {
-            emit keyframesChanged();
-        }
-    }
 }
 
 /// Write this clip's grade out as a .cube.

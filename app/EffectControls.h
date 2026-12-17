@@ -16,7 +16,6 @@
 
 class QCheckBox;
 class QFontComboBox;
-class QListWidget;
 class QPlainTextEdit;
 class QComboBox;
 class QDoubleSpinBox;
@@ -34,9 +33,11 @@ class QSlider;
 namespace zaro::app::inspector {
 class AnglesGroup;
 class ClipGroup;
+class EffectsGroup;
 class KeyGroup;
 class MaskGroup;
 class NestedGroup;
+class ProcessingGroup;
 class SecondaryGroup;
 class TrackPage;
 class TransitionPage;
@@ -276,6 +277,8 @@ private:
     void buildAnglesGroup();
     /// The one control a nested clip has that no other kind does: a way in.
     void buildNestedGroup();
+    /// The repair: a clip's own filter and compressor. See ProcessingGroup.h.
+    void buildProcessingGroup();
     void buildAudioGroup();
     /// The sticky header: the three tabs, the reset button beside them, and
     /// the row underneath that says which clip this is.
@@ -543,52 +546,6 @@ private:
     QCheckBox* timeRemap_{nullptr};
     QPushButton* freeze_{nullptr};
 
-    /// The effect stack. A fixed pool of parameter rows, relabelled from
-    /// model::parametersOf, so that adding an effect to the model is data
-    /// rather than another widget here.
-    static constexpr int kMaxEffectParams = 4;
-    QListWidget* effectList_{nullptr};
-    QComboBox* effectKind_{nullptr};
-    QPushButton* effectAdd_{nullptr};
-    QPushButton* effectRemove_{nullptr};
-    QPushButton* effectUp_{nullptr};
-    QPushButton* effectDown_{nullptr};
-    QCheckBox* effectEnabled_{nullptr};
-    std::array<QLabel*, kMaxEffectParams> effectParamLabels_{};
-    std::array<QDoubleSpinBox*, kMaxEffectParams> effectParamSpins_{};
-    std::array<QToolButton*, kMaxEffectParams> effectParamStopwatches_{};
-    std::array<QToolButton*, kMaxEffectParams> effectParamKeyframes_{};
-    /// Which parameter each row is showing at the moment. The rows are a pool
-    /// that gets relabelled, so a handler cannot capture its parameter the way
-    /// the fixed rows above do.
-    std::array<model::EffectParam, kMaxEffectParams> effectParamOf_{};
-    void toggleEffectAnimated(int row, bool on);
-    void toggleEffectKeyframe(int row);
-    QWidget* effectGroup_{nullptr};
-    void pushEffects();
-    void showEffects();
-    bool applyEffectStack(const std::vector<model::Effect>& stack);
-
-    /// Filtering and compression for the selected clip: the repair a track's
-    /// channel strip cannot do, because a track's applies to everything on it.
-    /// Two switches and their settings, written as one command -- see
-    /// `edit::makeSetClipProcessing`.
-    QWidget* processingGroup_{nullptr};
-    QCheckBox* clipEqOn_{nullptr};
-    QDoubleSpinBox* clipHighPass_{nullptr};
-    QDoubleSpinBox* clipLowPass_{nullptr};
-    QDoubleSpinBox* clipPeakHz_{nullptr};
-    QDoubleSpinBox* clipPeakGain_{nullptr};
-    QDoubleSpinBox* clipPeakQ_{nullptr};
-    QCheckBox* clipCompressorOn_{nullptr};
-    QDoubleSpinBox* clipThreshold_{nullptr};
-    QDoubleSpinBox* clipRatio_{nullptr};
-    QDoubleSpinBox* clipAttack_{nullptr};
-    QDoubleSpinBox* clipRelease_{nullptr};
-    QDoubleSpinBox* clipMakeup_{nullptr};
-    void buildProcessingGroup();
-    void pushProcessing();
-
     /// The track page: what a track is, rather than what is on it. Its own
     /// selection, never valid at the same time as `clip_`. See TrackPage.h.
     inspector::TrackPage* trackPage_{nullptr};
@@ -622,21 +579,26 @@ private:
 
     QWidget* audioGroup_{nullptr};
 
-    /// The groups that are about one clip and nothing else -- see ClipGroup.h.
-    /// Each is shown only for a single clip, so none of them needs to know
-    /// about the rest of a selection.
+    /// The groups that each read and write one part of a clip -- see
+    /// ClipGroup.h.
     inspector::SecondaryGroup* secondary_{nullptr};
     inspector::MaskGroup* mask_{nullptr};
     inspector::KeyGroup* key_{nullptr};
     inspector::AnglesGroup* angles_{nullptr};
     inspector::NestedGroup* nested_{nullptr};
+    inspector::EffectsGroup* effectStack_{nullptr};
+    /// The repair. The one clip group that stays up for a multi-selection,
+    /// and so writes to every selected clip.
+    inspector::ProcessingGroup* processing_{nullptr};
     /// All of them, so binding, selecting and moving the playhead reach every
     /// one by saying so once.
     std::vector<inspector::ClipGroup*> clipGroups_;
     /// Connect what a clip group reports, and add it to the list.
     void adoptClipGroup(inspector::ClipGroup* group);
-    /// Which clip the panel is about, told to every clip group with it.
-    void setPrimary(model::TrackId track, model::ClipId clip);
+    /// Which clips the panel is about -- the primary, and the rest of the
+    /// selection -- told to every clip group with it.
+    void setClipSelection(model::TrackId track, model::ClipId clip,
+                          std::vector<edit::ClipRef> others = {});
 };
 
 }  // namespace zaro::app
