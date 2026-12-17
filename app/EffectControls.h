@@ -15,8 +15,6 @@
 #include "CurveEditor.h"
 
 class QCheckBox;
-class QFontComboBox;
-class QPlainTextEdit;
 class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
@@ -30,15 +28,18 @@ class QScrollArea;
 
 namespace zaro::app::inspector {
 class AnglesGroup;
+class AudioGroup;
 class ClipGroup;
 class ClipTarget;
 class EffectsGroup;
+class GraphicGroup;
 class KeyGroup;
 class MaskGroup;
 class NestedGroup;
 class ParamRows;
 class ProcessingGroup;
 class SecondaryGroup;
+class TextGroup;
 class TrackPage;
 class TransitionPage;
 }  // namespace zaro::app::inspector
@@ -131,7 +132,7 @@ public:
     void setDrawingMask(bool drawing);
 
     /// Where the dialogue is read from when ducking. Not owned.
-    void setAudioSource(render::AudioSource* audio) { audio_ = audio; }
+    void setAudioSource(render::AudioSource* audio);
 
     /// Where the playhead is.
     ///
@@ -282,12 +283,10 @@ private:
     /// of. See inspector/ParamRows.h.
     void writeStaticParameter(model::Param param);
     void pushTransform();
-    void pushAudio();
     void pushColor();
     void pushCurves(const model::ToneCurves& curves, bool committed);
     void pushColorCurves(const model::ColorCurves& curves, bool committed);
     void pushLut(const model::LutRef& lut);
-    void pushGraphic();
     void applyToWidgets();
     void setEditingEnabled(bool enabled);
 
@@ -371,8 +370,6 @@ private:
     QDoubleSpinBox* cropBottom_{nullptr};
     QDoubleSpinBox* opacity_{nullptr};
     QComboBox* blend_{nullptr};
-    QDoubleSpinBox* gain_{nullptr};
-    QDoubleSpinBox* pan_{nullptr};
     QDoubleSpinBox* temperature_{nullptr};
     QDoubleSpinBox* tint_{nullptr};
     QDoubleSpinBox* exposure_{nullptr};
@@ -391,52 +388,11 @@ private:
     QWidget* lutRow_{nullptr};
     QWidget* wheelsBox_{nullptr};
     QScrollArea* scroll_{nullptr};
-    QDoubleSpinBox* introSeconds_{nullptr};
-    QDoubleSpinBox* outroSeconds_{nullptr};
-    void pushResponsive();
     QPushButton* pin_{nullptr};
     QPushButton* unpin_{nullptr};
     QPushButton* reframe_{nullptr};
     QPushButton* stabilise_{nullptr};
     QPushButton* unstabilise_{nullptr};
-    QWidget* graphicGroup_{nullptr};
-    QFormLayout* graphicForm_{nullptr};
-    QComboBox* shapeKind_{nullptr};
-    QDoubleSpinBox* shapeWidth_{nullptr};
-    QDoubleSpinBox* shapeHeight_{nullptr};
-    QDoubleSpinBox* shapeCorner_{nullptr};
-    QDoubleSpinBox* shapeFeather_{nullptr};
-    QDoubleSpinBox* shapeRed_{nullptr};
-    QDoubleSpinBox* shapeGreen_{nullptr};
-    QDoubleSpinBox* shapeBlue_{nullptr};
-    /// How transparent the fill is. Coverage rather than brightness: a shape at
-    /// 0.5 is a half-transparent shape, not a darker one. Distinct from the
-    /// clip's own opacity, which fades the shape *and* anything the graphic
-    /// draws inside it.
-    QDoubleSpinBox* shapeAlpha_{nullptr};
-    QWidget* textGroup_{nullptr};
-    QPlainTextEdit* textBody_{nullptr};
-    QFontComboBox* textFamily_{nullptr};
-    /// Says so when the family a title asks for is not on this machine.
-    QLabel* textFontNote_{nullptr};
-    /// How much of the line is shown: a typewriter, animated like any other
-    /// parameter.
-    QDoubleSpinBox* textReveal_{nullptr};
-    QDoubleSpinBox* textSize_{nullptr};
-    QCheckBox* textBold_{nullptr};
-    QCheckBox* textItalic_{nullptr};
-    QComboBox* textAlign_{nullptr};
-    /// Send what the text widgets say to the model. The same command as
-    /// `pushGraphic` -- a title's words and its box are one `model::Graphic` --
-    /// so the two share a writer and neither can drop what the other set.
-    void pushText();
-    /// Send the typed words, if any have changed since the last time. Called
-    /// when the field loses focus. See `eventFilter`.
-    void commitText();
-    /// Whether the text field holds something the model has not been told
-    /// about yet.
-    bool textDirty_{false};
-
     /// The rows of Motion that only mean something for a clip with a file
     /// behind it: pinning, auto-reframe, stabilisation, and retiming. Held as
     /// widgets rather than layouts so they can be hidden for a clip that
@@ -484,12 +440,6 @@ private:
     /// Fill the transition page, and the identity row above it, from the model.
     void applyTransition();
 
-    QComboBox* role_{nullptr};
-    QPushButton* duck_{nullptr};
-    render::AudioSource* audio_{nullptr};
-    void pushRole();
-    void duckUnderDialogue();
-
     /// Shadows, midtones and highlights: offset, power and slope per channel.
     std::array<QDoubleSpinBox*, 9> wheels_{};
     void pushWheels();
@@ -499,8 +449,6 @@ private:
     QDoubleSpinBox* vignetteFeather_{nullptr};
     QDoubleSpinBox* vignetteRoundness_{nullptr};
     void pushVignette();
-
-    QWidget* audioGroup_{nullptr};
 
     /// The groups that each read and write one part of a clip -- see
     /// ClipGroup.h.
@@ -513,6 +461,11 @@ private:
     /// The repair. The one clip group that stays up for a multi-selection,
     /// and so writes to every selected clip.
     inspector::ProcessingGroup* processing_{nullptr};
+    inspector::GraphicGroup* graphic_{nullptr};
+    inspector::TextGroup* text_{nullptr};
+    /// The Audio page's level and role. Named for the sound rather than the
+    /// page, since `Pane::Audio` is the page.
+    inspector::AudioGroup* sound_{nullptr};
     /// Every clip group, and the rows, so binding, selecting and moving the
     /// playhead reach every one of them by saying so once.
     std::vector<inspector::ClipTarget*> clipTargets_;

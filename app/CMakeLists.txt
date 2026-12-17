@@ -122,6 +122,8 @@ add_library(zaro_app_ui STATIC
 
     inspector/AnglesGroup.cpp
     inspector/AnglesGroup.h
+    inspector/AudioGroup.cpp
+    inspector/AudioGroup.h
     inspector/ClipEdits.cpp
     inspector/ClipEdits.h
     inspector/ClipGroup.cpp
@@ -132,6 +134,8 @@ add_library(zaro_app_ui STATIC
     inspector/EffectsGroup.h
     inspector/Fields.cpp
     inspector/Fields.h
+    inspector/GraphicGroup.cpp
+    inspector/GraphicGroup.h
     inspector/KeyGroup.cpp
     inspector/KeyGroup.h
     inspector/MaskGroup.cpp
@@ -144,6 +148,8 @@ add_library(zaro_app_ui STATIC
     inspector/ProcessingGroup.h
     inspector/SecondaryGroup.cpp
     inspector/SecondaryGroup.h
+    inspector/TextGroup.cpp
+    inspector/TextGroup.h
     inspector/TrackPage.cpp
     inspector/TrackPage.h
     inspector/TransitionPage.cpp

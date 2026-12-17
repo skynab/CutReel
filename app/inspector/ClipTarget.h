@@ -61,6 +61,10 @@ protected:
 
     /// The selected clip, or null when there is none or it has gone.
     [[nodiscard]] const model::Clip* selectedClip() const;
+    /// Any clip in the bound sequence, by track and id. A writer for a
+    /// multi-selection needs it, because each clip's edit reads that clip's own
+    /// state rather than the primary's.
+    [[nodiscard]] const model::Clip* clipAt(model::TrackId track, model::ClipId clip) const;
     /// The playhead in the selected clip's source time. See
     /// `inspector::keyframeTime`.
     [[nodiscard]] std::optional<time::RationalTime> keyframeTime() const;

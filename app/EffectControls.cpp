@@ -6,9 +6,6 @@
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QFileDialog>
-#include <QFontComboBox>
-#include <QFontDatabase>
-#include <QFontInfo>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGroupBox>
@@ -16,7 +13,6 @@
 #include <QLabel>
 #include <QMargins>
 #include <QMessageBox>
-#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -30,21 +26,23 @@
 #include "zaro/core/edit/Operations.h"
 #include "zaro/core/model/ColorCorrection.h"
 #include "zaro/core/render/BakeLut.h"
-#include "zaro/core/render/Ducking.h"
 
 #include "Icons.h"
 #include "Say.h"
 #include "Theme.h"
 #include "inspector/AnglesGroup.h"
+#include "inspector/AudioGroup.h"
 #include "inspector/ClipEdits.h"
 #include "inspector/EffectsGroup.h"
 #include "inspector/Fields.h"
+#include "inspector/GraphicGroup.h"
 #include "inspector/KeyGroup.h"
 #include "inspector/MaskGroup.h"
 #include "inspector/NestedGroup.h"
 #include "inspector/ParamRows.h"
 #include "inspector/ProcessingGroup.h"
 #include "inspector/SecondaryGroup.h"
+#include "inspector/TextGroup.h"
 #include "inspector/TrackPage.h"
 #include "inspector/TransitionPage.h"
 
@@ -248,8 +246,6 @@ void EffectControls::createParameterWidgets() {
     contrast_ = makeSpin(-100.0, 100.0, 1.0, 1);
     saturation_ = makeSpin(0.0, 200.0, 1.0, 1);
 
-    gain_ = makeSpin(-96.0, 24.0, 0.5, 2, " dB");
-    pan_ = makeSpin(-1.0, 1.0, 0.05, 3);
     enabled_ = new QCheckBox("Enabled", this);
     enabled_->setObjectName("clip-enabled");
 }
@@ -559,147 +555,13 @@ void EffectControls::buildKeyGroup() {
 }
 
 void EffectControls::buildGraphicGroup() {
-    // A generated picture's box and fill. Shown for a clip that is one --
-    // shape or title, since a title has a box and a colour and they are the
-    // same fields. The controls are meaningless on a clip with media, and a
-    // panel full of inert fields is worse than one that says nothing.
-    shapeKind_ = new QComboBox(this);
-    shapeKind_->setObjectName("shape-kind");
-    // Text is in the list even though the Kind row is hidden for a title, so
-    // that `findData` finds it. Without it the combo went to index -1 on a
-    // title and the next edit to any field read that back as GraphicKind::None
-    // -- which unset the graphic and deleted the title.
-    for (const model::GraphicKind kind :
-         {model::GraphicKind::Rectangle, model::GraphicKind::Ellipse, model::GraphicKind::Text}) {
-        shapeKind_->addItem(QString::fromUtf8(model::toString(kind)), static_cast<int>(kind));
-    }
-    shapeWidth_ = makeSpin(0.0, 20000.0, 10.0, 1, " px");
-    shapeHeight_ = makeSpin(0.0, 20000.0, 10.0, 1, " px");
-    shapeCorner_ = makeSpin(0.0, 5000.0, 5.0, 1, " px");
-    shapeFeather_ = makeSpin(0.0, 2000.0, 2.0, 1, " px");
-    shapeRed_ = makeSpin(0.0, 1.0, 0.05, 3);
-    shapeGreen_ = makeSpin(0.0, 1.0, 0.05, 3);
-    shapeBlue_ = makeSpin(0.0, 1.0, 0.05, 3);
-    shapeAlpha_ = makeSpin(0.0, 1.0, 0.05, 3);
-    shapeAlpha_->setObjectName("shape-alpha");
-    shapeAlpha_->setToolTip("How much of the shape is there, rather than how bright it is");
-
-    auto* graphic = new QGroupBox("Shape", this);
-    auto* graphicForm = new QFormLayout(graphic);
-    graphicForm_ = graphicForm;
-    graphicForm->addRow("Kind", shapeKind_);
-    graphicForm->addRow("Width", shapeWidth_);
-    graphicForm->addRow("Height", shapeHeight_);
-    graphicForm->addRow("Corner", shapeCorner_);
-    graphicForm->addRow("Feather", shapeFeather_);
-    graphicForm->addRow("Red", shapeRed_);
-    graphicForm->addRow("Green", shapeGreen_);
-    graphicForm->addRow("Blue", shapeBlue_);
-    graphicForm->addRow("Alpha", shapeAlpha_);
-
-    // Responsive timing lives with the shape because it is a title's problem:
-    // a graphic is the thing whose animation has a beginning and an end that
-    // are supposed to stay put while the middle takes up the slack.
-    introSeconds_ = makeSpin(0.0, 60.0, 0.1, 2, " s");
-    introSeconds_->setObjectName("responsive-intro");
-    outroSeconds_ = makeSpin(0.0, 60.0, 0.1, 2, " s");
-    outroSeconds_->setObjectName("responsive-outro");
-    introSeconds_->setToolTip("Keep this much of the animation glued to the start of the clip");
-    outroSeconds_->setToolTip("Keep this much of the animation glued to the end of the clip");
-    graphicForm->addRow("Intro", introSeconds_);
-    graphicForm->addRow("Outro", outroSeconds_);
-    for (QDoubleSpinBox* spin : {introSeconds_, outroSeconds_}) {
-        connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { pushResponsive(); });
-    }
-    graphicGroup_ = graphic;
-    graphic->setObjectName("inspector-group-shape");
-
-    for (QDoubleSpinBox* spin : {shapeWidth_, shapeHeight_, shapeCorner_, shapeFeather_, shapeRed_,
-                                 shapeGreen_, shapeBlue_, shapeAlpha_}) {
-        connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { pushGraphic(); });
-    }
-    connect(shapeKind_, &QComboBox::currentIndexChanged, this, [this] { pushGraphic(); });
+    graphic_ = new inspector::GraphicGroup(this);
+    adopt(graphic_);
 }
 
 void EffectControls::buildTextGroup() {
-    // What a title says, and in what. The box it says it in is the graphic
-    // group above, which a title shares with a shape.
-    auto* text = new QGroupBox("Text", this);
-    auto* form = new QFormLayout(text);
-
-    textBody_ = new QPlainTextEdit(this);
-    textBody_->setObjectName("text-body");
-    textBody_->setTabChangesFocus(true);
-    textBody_->setPlaceholderText("Title");
-    // Four lines: enough for a lower third without taking the panel over, and
-    // it scrolls past that. A field that grew with the text would move every
-    // control under it while somebody was typing.
-    textBody_->setFixedHeight(textBody_->fontMetrics().lineSpacing() * 4 + 12);
-
-    textFamily_ = new QFontComboBox(this);
-    textFamily_->setObjectName("text-family");
-    textSize_ = makeSpin(1.0, 2000.0, 1.0, 1, " pt");
-    textSize_->setObjectName("text-size");
-    textBold_ = new QCheckBox("Bold", this);
-    textBold_->setObjectName("text-bold");
-    textItalic_ = new QCheckBox("Italic", this);
-    textItalic_->setObjectName("text-italic");
-    textAlign_ = new QComboBox(this);
-    textAlign_->setObjectName("text-align");
-    textAlign_->addItem("Left", -1);
-    textAlign_->addItem("Centre", 0);
-    textAlign_->addItem("Right", 1);
-
-    form->addRow(textBody_);
-    form->addRow("Font", textFamily_);
-
-    // What happens when a project arrives from a machine with a different set
-    // of fonts. The family is stored as a name and resolved when the text is
-    // drawn -- deliberately, so the title comes back to itself on a machine
-    // that has the typeface -- but the substitution is otherwise silent, and a
-    // silent substitution is a delivery somebody signs off without noticing.
-    textFontNote_ = new QLabel(this);
-    textFontNote_->setObjectName("text-font-note");
-    textFontNote_->setWordWrap(true);
-    textFontNote_->setProperty("muted", true);
-    textFontNote_->hide();
-    form->addRow(textFontNote_);
-    form->addRow("Size", textSize_);
-    auto* styleRow = new QWidget(this);
-    auto* style = new QHBoxLayout(styleRow);
-    style->setContentsMargins(0, 0, 0, 0);
-    style->addWidget(textBold_);
-    style->addWidget(textItalic_);
-    style->addStretch(1);
-    form->addRow(styleRow);
-    form->addRow("Align", textAlign_);
-
-    // A typewriter, as a parameter rather than an effect: it animates with the
-    // same stopwatch as everything else, and a title showing all of itself is
-    // the value it has when nobody has touched it.
-    textReveal_ = makeSpin(0.0, 1.0, 0.05, 3);
-    textReveal_->setObjectName("text-reveal");
-    textReveal_->setToolTip("How much of the line is shown. Animate it for a typewriter.");
-    paramRows_->add(form, "Reveal", model::Param::TextReveal, textReveal_);
-    textGroup_ = text;
-    text->setObjectName("inspector-group-text");
-
-    // On focus out and not on every keystroke. A command per character would
-    // be a hundred undo steps for one line of a title, and re-reading the
-    // model after each one would fight the cursor for where it is.
-    connect(textBody_, &QPlainTextEdit::textChanged, this, [this] {
-        if (updating_) {
-            return;
-        }
-        textDirty_ = true;
-    });
-    textBody_->installEventFilter(this);
-
-    connect(textFamily_, &QFontComboBox::currentFontChanged, this, [this] { pushText(); });
-    connect(textSize_, &QDoubleSpinBox::valueChanged, this, [this] { pushText(); });
-    connect(textBold_, &QCheckBox::toggled, this, [this] { pushText(); });
-    connect(textItalic_, &QCheckBox::toggled, this, [this] { pushText(); });
-    connect(textAlign_, &QComboBox::currentIndexChanged, this, [this] { pushText(); });
+    text_ = new inspector::TextGroup(this, *paramRows_);
+    adopt(text_);
 }
 
 void EffectControls::buildAnglesGroup() {
@@ -720,7 +582,7 @@ void EffectControls::buildTrackGroup() {
 }
 
 void EffectControls::setTrackSelection(model::TrackId track) {
-    commitText();
+    text_->commit();
     trackPage_->select(track);
     if (track.isValid()) {
         // Exclusive with a clip selection: two things called "the selection"
@@ -757,7 +619,7 @@ void EffectControls::buildTransitionGroup() {
 }
 
 void EffectControls::setTransitionSelection(model::TrackId track, model::TransitionId transition) {
-    commitText();
+    text_->commit();
     transitionPage_->select(track, transition);
     if (transition.isValid()) {
         // The third of the three, exclusive with both, as the timeline has it.
@@ -773,28 +635,12 @@ void EffectControls::buildProcessingGroup() {
 }
 
 void EffectControls::buildAudioGroup() {
-    auto* audio = new QGroupBox("Audio", this);
-    auto* audioForm = new QFormLayout(audio);
-    paramRows_->add(audioForm, "Gain", model::Param::GainDb, gain_);
-    paramRows_->add(audioForm, "Pan", model::Param::Pan, pan_);
+    sound_ = new inspector::AudioGroup(this, *paramRows_);
+    adopt(sound_);
+}
 
-    // What the sound is for, and the one decision that reads it. Together,
-    // because a role with nothing acting on it is a label somebody sets once
-    // and never sees again.
-    role_ = new QComboBox(this);
-    role_->setObjectName("audio-role");
-    for (const model::AudioRole kind : model::allAudioRoles()) {
-        role_->addItem(QString::fromUtf8(model::toString(kind)), static_cast<int>(kind));
-    }
-    audioForm->addRow("Role", role_);
-    duck_ = new QPushButton("Duck under dialogue", this);
-    duck_->setObjectName("duck-under-dialogue");
-    duck_->setToolTip("Write volume keyframes that keep this clip out of the way of speech");
-    audioForm->addRow(duck_);
-    connect(role_, &QComboBox::currentIndexChanged, this, [this] { pushRole(); });
-    connect(duck_, &QPushButton::clicked, this, [this] { duckUnderDialogue(); });
-    audioGroup_ = audio;
-    audio->setObjectName("inspector-group-audio");
+void EffectControls::setAudioSource(render::AudioSource* audio) {
+    sound_->setAudioSource(audio);
 }
 
 void EffectControls::assemblePanel() {
@@ -824,14 +670,14 @@ void EffectControls::assemblePanel() {
     // Text above the box it sits in: what a title says is the thing somebody
     // came to the panel to change, and how wide it is is the thing they change
     // afterwards. A shape has no text group, so the order costs it nothing.
-    layout->addWidget(textGroup_);
-    layout->addWidget(graphicGroup_);
+    layout->addWidget(text_->group());
+    layout->addWidget(graphic_->group());
     layout->addWidget(mask_->group());
     layout->addWidget(colourGroup_);
     layout->addWidget(secondary_->group());
     layout->addWidget(key_->group());
     layout->addWidget(effectStack_->group());
-    layout->addWidget(audioGroup_);
+    layout->addWidget(sound_->group());
     layout->addWidget(processing_->group());
     layout->addWidget(infoGroup_);
     layout->addStretch(1);
@@ -953,7 +799,7 @@ void EffectControls::setSelection(model::TrackId track, model::ClipId clip) {
     // the clip being left, and a title typed and then clicked away from should
     // not depend on the field having been given up focus first. Focus-out is
     // the usual path; this is the one that catches everything else.
-    commitText();
+    text_->commit();
     setClipSelection(track, clip);
     trackPage_->select({});
     transitionPage_->select({}, {});
@@ -961,7 +807,7 @@ void EffectControls::setSelection(model::TrackId track, model::ClipId clip) {
 }
 
 void EffectControls::setSelection(const std::vector<edit::ClipRef>& clips) {
-    commitText();
+    text_->commit();
     if (clips.empty()) {
         setClipSelection({}, {});
         refresh();
@@ -1052,8 +898,8 @@ void EffectControls::revealStage(int stage) {
 void EffectControls::setEditingEnabled(bool enabled) {
     enabled_->setEnabled(enabled);
     videoGroup_->setEnabled(enabled);
-    graphicGroup_->setEnabled(enabled);
-    textGroup_->setEnabled(enabled);
+    graphic_->group()->setEnabled(enabled);
+    text_->group()->setEnabled(enabled);
     angles_->group()->setEnabled(enabled);
     nested_->group()->setEnabled(enabled);
     mask_->group()->setEnabled(enabled);
@@ -1061,7 +907,7 @@ void EffectControls::setEditingEnabled(bool enabled) {
     secondary_->group()->setEnabled(enabled);
     key_->group()->setEnabled(enabled);
     effectStack_->group()->setEnabled(enabled);
-    audioGroup_->setEnabled(enabled);
+    sound_->group()->setEnabled(enabled);
     processing_->group()->setEnabled(enabled);
     transitionPage_->group()->setEnabled(enabled);
 }
@@ -1114,7 +960,6 @@ void EffectControls::applyToWidgets() {
         opacity_->setValue(identity.opacity);
         blend_->setCurrentIndex(blend_->findData(static_cast<int>(model::BlendMode::Normal)));
         timeRemap_->setChecked(false);
-        role_->setCurrentIndex(role_->findData(static_cast<int>(model::AudioRole::Unassigned)));
         key_->clear();
         effectStack_->clear();
         angles_->clear();
@@ -1132,8 +977,7 @@ void EffectControls::applyToWidgets() {
         exposure_->setValue(neutral.exposure);
         contrast_->setValue(neutral.contrast);
         saturation_->setValue(neutral.saturation);
-        gain_->setValue(0.0);
-        pan_->setValue(0.0);
+        sound_->clear();
         processing_->clear();
         enabled_->setChecked(false);
         updating_ = false;
@@ -1210,48 +1054,8 @@ void EffectControls::applyToWidgets() {
     unstabilise_->setEnabled(stabilised);
     reframe_->setEnabled(isVideo);
 
-    if (clip->graphic.isSet()) {
-        shapeKind_->setCurrentIndex(shapeKind_->findData(static_cast<int>(clip->graphic.kind)));
-        shapeWidth_->setValue(clip->graphic.width);
-        shapeHeight_->setValue(clip->graphic.height);
-        shapeCorner_->setValue(clip->graphic.cornerRadius);
-        shapeFeather_->setValue(clip->graphic.feather);
-        shapeRed_->setValue(clip->graphic.red);
-        shapeGreen_->setValue(clip->graphic.green);
-        shapeBlue_->setValue(clip->graphic.blue);
-        shapeAlpha_->setValue(clip->graphic.alpha);
-        introSeconds_->setValue(clip->responsive.intro.toSecondsDouble());
-        outroSeconds_->setValue(clip->responsive.outro.toSecondsDouble());
-
-        // Only if it differs. Writing the same words back would move the
-        // cursor to the start of the field, which is what a re-read triggered
-        // by a keystroke elsewhere in the panel would do to somebody midway
-        // through typing a title.
-        const QString said = QString::fromStdString(clip->graphic.text);
-        if (textBody_->toPlainText() != said) {
-            textBody_->setPlainText(said);
-        }
-        textDirty_ = false;
-        const QString wanted = QString::fromStdString(clip->graphic.family);
-        textFamily_->setCurrentFont(QFont{wanted});
-        // The combo lists what is installed, so a family this machine does not
-        // have cannot be shown in it: it silently reads back as whichever font
-        // Qt substituted. The note is what keeps the panel honest.
-        const bool missing =
-            !wanted.isEmpty() && !QFontDatabase::families().contains(wanted, Qt::CaseInsensitive);
-        if (missing) {
-            const QString instead = QFontInfo{QFont{wanted}}.family();
-            textFontNote_->setText(
-                QString("%1 is not on this machine \u2014 showing %2.").arg(wanted, instead));
-        }
-        textFontNote_->setVisible(missing);
-        textSize_->setValue(clip->graphic.pointSize);
-        textBold_->setChecked(clip->graphic.bold);
-        textItalic_->setChecked(clip->graphic.italic);
-        textReveal_->setValue(clip->parameterAt(model::Param::TextReveal, position_));
-        const int alignIndex = textAlign_->findData(clip->graphic.alignment);
-        textAlign_->setCurrentIndex(alignIndex >= 0 ? alignIndex : textAlign_->findData(0));
-    }
+    graphic_->fill(*clip);
+    text_->fill(*clip);
 
     curves_->setCurves(clip->curves);
     curves_->setColorCurves(clip->colorCurves);
@@ -1284,12 +1088,6 @@ void EffectControls::applyToWidgets() {
     wheels_[7]->setValue(wheels.slopeG);
     wheels_[8]->setValue(wheels.slopeB);
 
-    role_->setCurrentIndex(role_->findData(static_cast<int>(clip->role)));
-    // Ducking is for a bed that has to get out of the way; a clip that is
-    // itself the dialogue has nothing to duck under.
-    duck_->setEnabled(audio_ != nullptr && clip->role != model::AudioRole::Unassigned &&
-                      clip->role != model::AudioRole::Dialogue);
-
     // Read rather than stored: a clip's speed is the ratio between its two
     // ranges, and asking the clip is the only way to be sure the number here
     // agrees with the picture. A remapped clip has no single speed, so the
@@ -1321,8 +1119,7 @@ void EffectControls::applyToWidgets() {
     exposure_->setValue(color.exposure);
     contrast_->setValue(color.contrast);
     saturation_->setValue(color.saturation);
-    gain_->setValue(clip->gainDbAt(position_));
-    pan_->setValue(clip->panAt(position_));
+    sound_->fill(*clip);
     processing_->fill(*clip);
     enabled_->setChecked(clip->enabled);
     updating_ = false;
@@ -1406,7 +1203,7 @@ void EffectControls::writeStaticParameter(model::Param param) {
     switch (param) {
         case model::Param::GainDb:
         case model::Param::Pan:
-            pushAudio();
+            sound_->pushLevel();
             return;
         case model::Param::Temperature:
         case model::Param::Tint:
@@ -1579,9 +1376,9 @@ void EffectControls::applyPaneVisibility() {
         for (QWidget* widget :
              {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, angles_->group(),
               nested_->group(), colourGroup_, secondary_->group(), key_->group(),
-              effectStack_->group(), mask_->group(), graphicGroup_, textGroup_, audioGroup_,
-              processing_->group(), trackPage_->inspectorGroup(), trackPage_->levelGroup(),
-              infoGroup_}) {
+              effectStack_->group(), mask_->group(), graphic_->group(), text_->group(),
+              sound_->group(), processing_->group(), trackPage_->inspectorGroup(),
+              trackPage_->levelGroup(), infoGroup_}) {
             if (widget != nullptr) {
                 widget->setVisible(false);
             }
@@ -1618,8 +1415,8 @@ void EffectControls::applyPaneVisibility() {
         for (QWidget* widget :
              {enabled_ ? static_cast<QWidget*>(enabled_) : nullptr, videoGroup_, angles_->group(),
               nested_->group(), colourGroup_, secondary_->group(), key_->group(),
-              effectStack_->group(), mask_->group(), graphicGroup_, textGroup_, audioGroup_,
-              processing_->group()}) {
+              effectStack_->group(), mask_->group(), graphic_->group(), text_->group(),
+              sound_->group(), processing_->group()}) {
             if (widget != nullptr) {
                 widget->setVisible(false);
             }
@@ -1671,8 +1468,8 @@ void EffectControls::applyPaneVisibility() {
     key_->group()->setVisible(inspector && groups.key);
     effectStack_->group()->setVisible(inspector && groups.effects);
     mask_->group()->setVisible(inspector && groups.mask);
-    graphicGroup_->setVisible(inspector && groups.graphic);
-    textGroup_->setVisible(inspector && groups.text);
+    graphic_->group()->setVisible(inspector && groups.graphic);
+    text_->group()->setVisible(inspector && groups.text);
     angles_->group()->setVisible(inspector && groups.angles);
     nested_->group()->setVisible(inspector && groups.nested);
 
@@ -1694,7 +1491,7 @@ void EffectControls::applyPaneVisibility() {
             }
         }
     }
-    audioGroup_->setVisible(pane_ == Pane::Audio && groups.audio);
+    sound_->group()->setVisible(pane_ == Pane::Audio && groups.audio);
     processing_->group()->setVisible(pane_ == Pane::Audio && groups.audio);
 
     // Inside Motion: the four rows that place a picture in the frame, and the
@@ -1713,20 +1510,9 @@ void EffectControls::applyPaneVisibility() {
         }
     }
 
-    // A title shares the box and the fill with a shape and has neither a kind
-    // to pick nor corners to round, so those rows go and the heading says
-    // which of the two this is.
-    if (graphicForm_ != nullptr) {
-        const bool shape = kind_ == model::ClipKind::Shape;
-        for (QWidget* widget :
-             {static_cast<QWidget*>(shapeKind_), static_cast<QWidget*>(shapeCorner_),
-              static_cast<QWidget*>(shapeFeather_)}) {
-            graphicForm_->setRowVisible(widget, shape);
-        }
-        if (auto* box = qobject_cast<QGroupBox*>(graphicGroup_)) {
-            box->setTitle(shape ? "Shape" : "Box");
-        }
-    }
+    // A title shares the box and the fill with a shape; the rows a title has
+    // no answer for go, and the heading says which of the two this is.
+    graphic_->showAsShape(kind_ == model::ClipKind::Shape);
     infoGroup_->setVisible(pane_ == Pane::Info);
     // Whether the clip plays at all is a fact about the clip rather than about
     // any one page, but on a page of read-only answers it is the only thing
@@ -2002,27 +1788,7 @@ bool EffectControls::eventFilter(QObject* watched, QEvent* event) {
     if (event->type() == QEvent::Resize && (watched == identityName_ || watched == identityMeta_)) {
         elideIdentity();
     }
-    // A title's words reach the model when somebody stops typing them, not
-    // while they are. Per-keystroke would be one undo step per character and a
-    // re-read of the model between each two, which takes the cursor away from
-    // wherever it was.
-    if (watched == textBody_ && event->type() == QEvent::FocusOut) {
-        commitText();
-    }
     return QWidget::eventFilter(watched, event);
-}
-
-void EffectControls::commitText() {
-    if (!textDirty_) {
-        return;
-    }
-    textDirty_ = false;
-    pushText();
-    // Its own undo step: the next thing typed is a separate edit, and merging
-    // them would make one undo take back a paragraph.
-    if (commands_ != nullptr) {
-        commands_->breakMerge();
-    }
 }
 
 void EffectControls::resetPane() {
@@ -2080,10 +1846,9 @@ void EffectControls::resetPane() {
         updating_ = false;
         pushTransform();
     } else if (pane_ == Pane::Audio) {
-        gain_->setValue(0.0);
-        pan_->setValue(0.0);
+        sound_->setLevel(0.0, 0.0);
         updating_ = false;
-        pushAudio();
+        sound_->pushLevel();
     }
     updating_ = false;
     commands_->breakMerge();
@@ -2276,105 +2041,8 @@ void EffectControls::pushWheels() {
     emit edited();
 }
 
-void EffectControls::pushRole() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    const auto role = static_cast<model::AudioRole>(role_->currentData().toInt());
-    applyToSelection([this, role](model::TrackId track, model::ClipId id) {
-        return edit::makeSetAudioRole(*project_, {sequenceId_, track}, id, role);
-    });
-    commands_->breakMerge();
-    applyToWidgets();
-    emit edited();
-}
-
-/// Write the automation somebody would otherwise have drawn.
-///
-/// Reported through the panel rather than a dialog: the answer is visible on
-/// the timeline the moment it lands, and a clip with no speech over it is not
-/// an error -- it is a clip nothing was in the way of.
-void EffectControls::duckUnderDialogue() {
-    const model::Clip* clip = selectedClip();
-    const model::Sequence* sequence =
-        project_ != nullptr ? project_->findSequence(sequenceId_) : nullptr;
-    if (clip == nullptr || sequence == nullptr || audio_ == nullptr || commands_ == nullptr) {
-        return;
-    }
-    auto curve = render::duckingCurve(*sequence, *clip, *audio_);
-    if (!curve) {
-        return;
-    }
-    auto built =
-        edit::makeSetCurve(*project_, {sequenceId_, track_}, clip_, model::Param::GainDb, *curve);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    commands_->breakMerge();
-    applyToWidgets();
-    emit keyframesChanged();
-    emit edited();
-}
-
-void EffectControls::pushResponsive() {
-    const model::Clip* clip = selectedClip();
-    if (updating_ || clip == nullptr || commands_ == nullptr) {
-        return;
-    }
-    // Whole frames: a protected stretch that ended between two frames would
-    // be a boundary nothing on the timeline could line up with.
-    const auto rate = clip->sourceRange.duration().rate();
-    const auto frames = [&rate](double seconds) {
-        return time::RationalTime{
-            static_cast<std::int64_t>(std::llround(seconds * rate.toDouble())), rate};
-    };
-    auto built =
-        edit::makeSetResponsive(*project_, {sequenceId_, track_}, clip_,
-                                frames(introSeconds_->value()), frames(outroSeconds_->value()));
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    emit edited();
-}
-
 void EffectControls::setDrawingMask(bool drawing) {
     mask_->setDrawing(drawing);
-}
-
-void EffectControls::pushGraphic() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    const model::Clip* clip = selectedClip();
-    if (clip == nullptr || !clip->graphic.isSet()) {
-        return;
-    }
-    model::Graphic graphic = clip->graphic;
-    // Only if the list is actually on something. An index of -1 hands back an
-    // invalid QVariant, whose toInt() is 0 -- GraphicKind::None -- so a combo
-    // that had nothing selected would unset the graphic and delete the clip's
-    // picture on the next edit to any other field.
-    const QVariant chosen = shapeKind_->currentData();
-    if (chosen.isValid()) {
-        graphic.kind = static_cast<model::GraphicKind>(chosen.toInt());
-    }
-    graphic.width = shapeWidth_->value();
-    graphic.height = shapeHeight_->value();
-    graphic.cornerRadius = shapeCorner_->value();
-    graphic.feather = shapeFeather_->value();
-    graphic.red = shapeRed_->value();
-    graphic.green = shapeGreen_->value();
-    graphic.blue = shapeBlue_->value();
-    graphic.alpha = shapeAlpha_->value();
-
-    auto built = edit::makeSetGraphic(*project_, {sequenceId_, track_}, clip_, graphic);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
-    emit edited();
 }
 
 void EffectControls::pushSpeed() {
@@ -2396,33 +2064,6 @@ void EffectControls::pushSpeed() {
     // 33.06% -- and writing that into the box a moment after somebody typed
     // 33 would look like the panel arguing with them. The clip is right; the
     // field says what was asked for until the selection changes.
-    emit edited();
-}
-
-void EffectControls::pushText() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    const model::Clip* clip = selectedClip();
-    if (clip == nullptr || clip->graphic.kind != model::GraphicKind::Text) {
-        return;
-    }
-    // From what the clip already says, so nothing the graphic group owns --
-    // the box, the fill -- is dropped by an edit made here. One `Graphic` is
-    // written by two groups, and each has to leave the other's fields alone.
-    model::Graphic graphic = clip->graphic;
-    graphic.text = textBody_->toPlainText().toStdString();
-    graphic.family = textFamily_->currentFont().family().toStdString();
-    graphic.pointSize = textSize_->value();
-    graphic.bold = textBold_->isChecked();
-    graphic.italic = textItalic_->isChecked();
-    graphic.alignment = textAlign_->currentData().toInt();
-
-    auto built = edit::makeSetGraphic(*project_, {sequenceId_, track_}, clip_, graphic);
-    if (!built) {
-        return;
-    }
-    commands_->execute(*project_, std::move(*built));
     emit edited();
 }
 
@@ -2467,31 +2108,6 @@ void EffectControls::pushColor() {
         color.contrast = staticOr(model::Param::Contrast, contrast_);
         color.saturation = staticOr(model::Param::Saturation, saturation_);
         return edit::makeSetColorCorrection(*project_, {sequenceId_, track}, id, color);
-    });
-    emit edited();
-}
-
-void EffectControls::pushAudio() {
-    if (updating_ || commands_ == nullptr || !clip_.isValid()) {
-        return;
-    }
-    const model::Clip* clip = selectedClip();
-    if (clip == nullptr) {
-        return;
-    }
-    applyToSelection([this](model::TrackId track, model::ClipId id) -> Result<edit::CommandPtr> {
-        const model::Clip* each = clipAt(track, id);
-        if (each == nullptr) {
-            return Error{ErrorCode::NotFound, "no such clip"};
-        }
-        const auto staticOr = [each](model::Param param, QDoubleSpinBox* spin) {
-            const model::Curve* curve = each->animation.find(param);
-            return curve != nullptr && !curve->empty() ? each->parameterValue(param)
-                                                       : spin->value();
-        };
-        return edit::makeSetClipAudio(*project_, {sequenceId_, track}, id,
-                                      staticOr(model::Param::GainDb, gain_),
-                                      staticOr(model::Param::Pan, pan_));
     });
     emit edited();
 }

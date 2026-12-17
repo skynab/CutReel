@@ -22,15 +22,19 @@ void ClipTarget::applyToSelection(const ClipEditBuilder& build) {
 }
 
 const model::Clip* ClipTarget::selectedClip() const {
-    if (project_ == nullptr || !clip_.isValid()) {
+    return clipAt(track_, clip_);
+}
+
+const model::Clip* ClipTarget::clipAt(model::TrackId track, model::ClipId clip) const {
+    if (project_ == nullptr || !clip.isValid()) {
         return nullptr;
     }
     const model::Sequence* sequence = project_->findSequence(sequenceId_);
     if (sequence == nullptr) {
         return nullptr;
     }
-    const model::Track* track = sequence->findTrack(track_);
-    return track != nullptr ? track->find(clip_) : nullptr;
+    const model::Track* found = sequence->findTrack(track);
+    return found != nullptr ? found->find(clip) : nullptr;
 }
 
 }  // namespace zaro::app::inspector
