@@ -17,6 +17,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 
+#include "zaro/core/edit/CommandStack.h"
 #include "zaro/core/edit/Operations.h"
 
 #include "Icons.h"
@@ -1427,7 +1428,13 @@ void EffectControls::resetPane() {
     if (pane_ == Pane::Inspector) {
         motion_->showIdentity();
         updating_ = false;
+        // The transform and the blend are two commands and one click, so one
+        // undo step. The blend used to be put back in the list and never
+        // written, which left the clip blending as it had while the panel
+        // said Normal.
+        const edit::CommandStack::Group step{*commands_};
         motion_->pushTransform();
+        motion_->pushBlend();
     } else if (pane_ == Pane::Audio) {
         sound_->setLevel(0.0, 0.0);
         updating_ = false;

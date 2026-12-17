@@ -700,6 +700,9 @@ void PreviewWindow::wireEditingSignals() {
         monitor_->update();
         timeline_->update();
         refreshInstruments();
+        // Each of these went onto the undo stack, so the project is no longer
+        // what was saved, and the title and status bar have to say so.
+        updateTitle();
     });
     connect(effects_, &app::EffectControls::keyframesChanged, this,
             [this] { timeline_->update(); });
@@ -712,6 +715,9 @@ void PreviewWindow::wireEditingSignals() {
         monitor_->update();
         timeline_->update();
         refreshInstruments();
+        // And it is an edit like any other: without this an inspector change
+        // left the title and the status bar still saying the project was saved.
+        updateTitle();
     });
 
     // The two panels drive each other: scrubbing the timeline moves the

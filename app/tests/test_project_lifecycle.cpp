@@ -4,6 +4,7 @@
 // for what is shared and why.
 
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
@@ -1687,4 +1688,62 @@ TEST_CASE("A message box is drawn dark, like the rest of the window", "[gui]") {
         zaro::app::testing::failf("the message box grabbed at mean gray %.1f; the theme is dark\n",
                                   gray);
     }
+}
+
+// An edit made in a panel says so in the title, whichever panel made it. The
+// inspector and the mixer both wrote to the undo stack without telling the
+// window, so after an edit in either the title and the status bar went on
+// saying the project was saved.
+TEST_CASE("An edit in the inspector or the mixer marks the project modified", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const auto& sequence = *window.sequence();
+    const auto& videoTrack = sequence.videoTracks().front();
+    const auto videoClip = videoTrack.clips().front().id;
+
+    // Saved, and the title re-read so it says so: whatever an earlier test
+    // left in it is not what this one is about.
+    const auto startSaved = [&] {
+        window.commands().markSaved();
+        window.updateTitle();
+        if (window.windowTitle().contains('*')) {
+            zaro::app::testing::failf("a project just marked saved has a modified title\n");
+        }
+    };
+
+    startSaved();
+    window.effects()->setSelection(videoTrack.id(), videoClip);
+    QApplication::processEvents();
+    auto* opacity = window.effects()->findChild<QDoubleSpinBox*>("spin:opacity");
+    if (opacity == nullptr) {
+        zaro::app::testing::failf("the inspector has no opacity field\n");
+    }
+    opacity->setValue(opacity->value() > 0.5 ? 0.3 : 0.7);
+    QApplication::processEvents();
+    if (!window.commands().isModified()) {
+        zaro::app::testing::failf("the inspector edit did not reach the undo stack\n");
+    }
+    if (!window.windowTitle().contains('*')) {
+        zaro::app::testing::failf("an inspector edit left the title saying saved\n");
+    }
+
+    startSaved();
+    const auto audioTrack = sequence.audioTracks().front().id();
+    window.mixer()->refresh();
+    auto* strip = window.mixer()->findChild<app::AudioStrip*>(QString{"mixer-strip-"} +
+                                                              QString::number(audioTrack.value()));
+    if (strip == nullptr) {
+        zaro::app::testing::failf("the mixer has no strip for A1\n");
+    }
+    // What a click on the strip's mute switch does.
+    strip->setMuted(!strip->muted());
+    emit strip->switched();
+    QApplication::processEvents();
+    if (!window.commands().isModified()) {
+        zaro::app::testing::failf("the mixer edit did not reach the undo stack\n");
+    }
+    if (!window.windowTitle().contains('*')) {
+        zaro::app::testing::failf("a mixer edit left the title saying saved\n");
+    }
+    std::printf("  an edit in the inspector or the mixer marks the title modified\n");
 }

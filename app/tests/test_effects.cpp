@@ -1020,6 +1020,18 @@ TEST_CASE("The inspector's tabs", "[gui]") {
     if (std::fabs(clipNow()->transform.opacity - 0.4) > 1e-6) {
         zaro::app::testing::failf("the panel did not write 0.4\n");
     }
+    // The blend mode too, which the arrow's tooltip promises to put back. It
+    // used to move the list to Normal without writing it, so the clip went on
+    // multiplying while the panel said Normal.
+    auto* blend = panel->findChild<QComboBox*>("blend-mode");
+    if (blend == nullptr) {
+        zaro::app::testing::failf("the inspector has no blend list\n");
+    }
+    blend->setCurrentIndex(blend->findData(static_cast<int>(zaro::model::BlendMode::Multiply)));
+    QApplication::processEvents();
+    if (clipNow()->blend != zaro::model::BlendMode::Multiply) {
+        zaro::app::testing::failf("the panel did not write Multiply\n");
+    }
     for (auto* button : window.findChildren<QPushButton*>("bin-glyph-button")) {
         if (button->parentWidget() == window.findChild<QWidget*>("inspector-tabbar")) {
             button->click();
@@ -1029,12 +1041,19 @@ TEST_CASE("The inspector's tabs", "[gui]") {
     if (std::fabs(clipNow()->transform.opacity - 1.0) > 1e-6) {
         zaro::app::testing::failf("reset left opacity at %.3f\n", clipNow()->transform.opacity);
     }
+    if (clipNow()->blend != zaro::model::BlendMode::Normal) {
+        zaro::app::testing::failf("reset left the clip's blend mode as it was\n");
+    }
+    // One undo takes back the whole reset, blend and transform together.
     window.commands().undo(window.project());
     panel->refresh();
     QApplication::processEvents();
     if (std::fabs(clipNow()->transform.opacity - 0.4) > 1e-6) {
         zaro::app::testing::failf("undo did not take the reset back (%.3f)\n",
                                   clipNow()->transform.opacity);
+    }
+    if (clipNow()->blend != zaro::model::BlendMode::Multiply) {
+        zaro::app::testing::failf("one undo did not put the blend mode back too\n");
     }
     std::printf("  tabs: Inspector, Audio and Info, each offered only where it applies\n");
 

@@ -39,11 +39,15 @@ public:
     void build(ParamRows& rows);
 
     /// Put the identity transform and a normal blend in the controls, without
-    /// writing anything. The panel's reset arrow writes the transform after.
+    /// writing anything. The panel's reset arrow writes both after.
     void showIdentity();
     /// Write the transform the fields show to every selected clip. A parameter
     /// that animates on a clip keeps the static value it had there.
     void pushTransform();
+    /// Write the blend mode the list shows to every selected clip. Emits
+    /// nothing and leaves the merge alone: the list's own handler does both,
+    /// and the reset arrow folds this into the same step as the transform.
+    void pushBlend();
     /// Show or hide the rows that need a file behind the clip: pinning,
     /// auto-reframe, stabilisation and retiming.
     void showMediaRows(bool visible);

@@ -140,6 +140,29 @@ TEST_CASE("A picture with no sound has no other half on a picture row", "[ui][dr
     CHECK_FALSE(spot.partner.has_value());
 }
 
+TEST_CASE("A picture with no sound goes to a picture row whatever it was aimed at, alone",
+          "[ui][drop]") {
+    testing::Fixture f;
+
+    SECTION("aimed at a sound row") {
+        // It used to land on A1 as a silent sound clip, with its picture on V1
+        // linked to it.
+        const DropSpot spot = dropAt(f, kPictureOnly, kA1Y);
+        CHECK(spot.at.kind == model::TrackKind::Video);
+        CHECK(spot.at.track == f.v1);
+        CHECK_FALSE(spot.at.newTrack);
+        CHECK_FALSE(spot.partner.has_value());
+    }
+
+    SECTION("let go of past the last sound row") {
+        // No new sound row for it either: it has nothing to put on one.
+        const DropSpot spot = dropAt(f, kPictureOnly, kPastY);
+        CHECK(spot.at.kind == model::TrackKind::Video);
+        CHECK(spot.at.track == f.v1);
+        CHECK_FALSE(spot.partner.has_value());
+    }
+}
+
 TEST_CASE("The band under the ruler asks for a new picture row", "[ui][drop]") {
     testing::Fixture f;
 

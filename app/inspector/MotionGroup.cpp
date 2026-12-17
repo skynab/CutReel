@@ -36,6 +36,7 @@ MotionGroup::MotionGroup(QWidget* panel) : ClipGroup{panel}, panel_{panel} {
     cropBottom_ = makeSpin(0.0, 100.0, 1.0, 1, " %");
 
     blend_ = new QComboBox(panel);
+    blend_->setObjectName("blend-mode");
     for (const model::BlendMode mode : {model::BlendMode::Normal, model::BlendMode::Add,
                                         model::BlendMode::Multiply, model::BlendMode::Screen}) {
         blend_->addItem(QString::fromUtf8(model::toString(mode)), static_cast<int>(mode));
@@ -192,12 +193,19 @@ void MotionGroup::build(ParamRows& rows) {
         if (!writable()) {
             return;
         }
-        const auto mode = static_cast<model::BlendMode>(blend_->currentData().toInt());
-        applyToSelection([this, mode](model::TrackId track, model::ClipId id) {
-            return edit::makeSetBlendMode(*project_, {sequenceId_, track}, id, mode);
-        });
+        pushBlend();
         commands_->breakMerge();
         emit edited();
+    });
+}
+
+void MotionGroup::pushBlend() {
+    if (!writable()) {
+        return;
+    }
+    const auto mode = static_cast<model::BlendMode>(blend_->currentData().toInt());
+    applyToSelection([this, mode](model::TrackId track, model::ClipId id) {
+        return edit::makeSetBlendMode(*project_, {sequenceId_, track}, id, mode);
     });
 }
 

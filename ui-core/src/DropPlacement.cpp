@@ -43,12 +43,16 @@ DropSpot dropSpotAt(const model::Sequence& sequence, const TimelineLayout& layou
     // may be aimed at either block, and brings both halves either way; where
     // the pointer is decides which half lands under it.
     //
-    // A title is the mirror of the first case: it is picture and nothing else,
-    // so a sound row is not somewhere it can go, whatever it was aimed at.
+    // A title, and a file with picture but no sound, are the mirror of the
+    // first case: picture and nothing else, so a sound row is not somewhere
+    // they can go, whatever they were aimed at. Letting one land there made a
+    // silent sound clip on that row and the picture on V1, linked to it.
     if (item.title) {
         spot.at.kind = model::TrackKind::Video;
     } else if (!item.picture) {
         spot.at.kind = model::TrackKind::Audio;
+    } else if (!item.sound) {
+        spot.at.kind = model::TrackKind::Video;
     }
 
     // A band along the outer edge of the rows asks for a row of its own.
