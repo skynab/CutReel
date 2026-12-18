@@ -9,15 +9,21 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "zaro/core/edit/Operations.h"
 #include "zaro/core/io/ProjectIo.h"
 #include "zaro/core/media/MediaInfo.h"
+#include "zaro/core/model/Animation.h"
+#include "zaro/core/model/ClipEffects.h"
+#include "zaro/core/model/Effect.h"
 #include "zaro/core/model/Sequence.h"
+#include "zaro/core/model/Transition.h"
 #include "zaro/core/time/TimeRange.h"
 
 #include "Catalogue.h"
@@ -138,6 +144,120 @@ void run(Context& context, Result<edit::CommandPtr> built) {
     ++context.edits;
 }
 
+// --- Names ------------------------------------------------------------------
+//
+// The catalogue's own names for the model's enums: its own rather than the
+// project file's, so either can be renamed for its own reasons without the
+// other noticing. Each table is the whole of what its `enum:` parameter type
+// lists, in the same order.
+
+template <typename T>
+struct Named {
+    std::string_view name;
+    T value;
+};
+
+constexpr Named<model::BlendMode> kBlendModes[]{{"normal", model::BlendMode::Normal},
+                                                {"add", model::BlendMode::Add},
+                                                {"multiply", model::BlendMode::Multiply},
+                                                {"screen", model::BlendMode::Screen}};
+
+constexpr Named<model::Interpolation> kInterpolations[]{{"hold", model::Interpolation::Hold},
+                                                        {"linear", model::Interpolation::Linear},
+                                                        {"bezier", model::Interpolation::Bezier}};
+
+/// What a keyframe can drive. Left out: the mask offset, the stabiliser's
+/// curves and the time remap, which analysis and their own panels write, and
+/// the text reveal, which has its own presets. Each can arrive as an addition
+/// when a script has a use for it.
+constexpr Named<model::Param> kParams[]{{"positionX", model::Param::PositionX},
+                                        {"positionY", model::Param::PositionY},
+                                        {"scaleX", model::Param::ScaleX},
+                                        {"scaleY", model::Param::ScaleY},
+                                        {"rotation", model::Param::RotationDegrees},
+                                        {"anchorX", model::Param::AnchorX},
+                                        {"anchorY", model::Param::AnchorY},
+                                        {"opacity", model::Param::Opacity},
+                                        {"cropLeft", model::Param::CropLeft},
+                                        {"cropRight", model::Param::CropRight},
+                                        {"cropTop", model::Param::CropTop},
+                                        {"cropBottom", model::Param::CropBottom},
+                                        {"gainDb", model::Param::GainDb},
+                                        {"pan", model::Param::Pan},
+                                        {"temperature", model::Param::Temperature},
+                                        {"tint", model::Param::Tint},
+                                        {"exposure", model::Param::Exposure},
+                                        {"contrast", model::Param::Contrast},
+                                        {"saturation", model::Param::Saturation}};
+
+constexpr Named<model::EffectKind> kEffectKinds[]{{"blur", model::EffectKind::Blur},
+                                                  {"sharpen", model::EffectKind::Sharpen},
+                                                  {"distort", model::EffectKind::Distort}};
+
+constexpr Named<model::EffectParam> kEffectParams[]{{"radius", model::EffectParam::Radius},
+                                                    {"amount", model::EffectParam::Amount},
+                                                    {"curvature", model::EffectParam::Curvature},
+                                                    {"zoom", model::EffectParam::Zoom}};
+
+constexpr Named<model::TransitionKind> kTransitionKinds[]{
+    {"crossDissolve", model::TransitionKind::CrossDissolve},
+    {"wipe", model::TransitionKind::Wipe},
+    {"slide", model::TransitionKind::Slide},
+    {"iris", model::TransitionKind::Iris},
+    {"zoom", model::TransitionKind::Zoom},
+    {"push", model::TransitionKind::Push},
+    {"dipToBlack", model::TransitionKind::DipToBlack}};
+
+constexpr Named<model::TransitionDirection> kDirections[]{
+    {"right", model::TransitionDirection::Right},
+    {"left", model::TransitionDirection::Left},
+    {"down", model::TransitionDirection::Down},
+    {"up", model::TransitionDirection::Up}};
+
+/// The value a name stands for. The parameter's `enum:` type has already
+/// refused anything else, so a miss here is a table out of step with its type.
+template <typename T, std::size_t N>
+T valueNamed(const Named<T> (&table)[N], std::string_view name) {
+    for (const Named<T>& each : table) {
+        if (each.name == name) {
+            return each.value;
+        }
+    }
+    invalidParams("\"" + std::string{name} + "\" is not a name this catalogue knows");
+}
+
+/// The name of a value, or nothing for one the catalogue does not offer.
+template <typename T, std::size_t N>
+std::optional<std::string_view> nameOf(const Named<T> (&table)[N], T value) {
+    for (const Named<T>& each : table) {
+        if (each.value == value) {
+            return each.name;
+        }
+    }
+    return std::nullopt;
+}
+
+template <typename T, std::size_t N>
+Json nameOrNull(const Named<T> (&table)[N], T value) {
+    const auto name = nameOf(table, value);
+    return name ? Json(std::string{*name}) : Json(nullptr);
+}
+
+/// Refuse a call that would change nothing. An undo step that undoes nothing
+/// is one somebody presses undo on and sees no difference.
+void requireAny(const Params& params, std::initializer_list<std::string_view> names) {
+    for (const std::string_view name : names) {
+        if (params.has(name)) {
+            return;
+        }
+    }
+    std::string list;
+    for (const std::string_view name : names) {
+        list += (list.empty() ? "\"" : ", \"") + std::string{name} + "\"";
+    }
+    invalidParams("give at least one of " + list);
+}
+
 // --- Describing things ------------------------------------------------------
 
 Json describeMedia(const model::MediaRef& media) {
@@ -164,28 +284,38 @@ Json describeMedia(const model::MediaRef& media) {
                 {"duration", duration}};
 }
 
+Json describeClip(const model::Clip& clip) {
+    return Json{{"id", encode(Kind::Clip, clip.id)},
+                {"name", clip.name},
+                {"media", encode(Kind::Media, clip.source)},
+                {"start", encodeTime(clip.start())},
+                {"duration", encodeTime(clip.timelineRange.duration())},
+                {"sourceStart", encodeTime(clip.sourceRange.start())},
+                {"enabled", clip.enabled},
+                {"link", encode(Kind::Link, clip.link)}};
+}
+
 Json describeTrack(const Track& track) {
     Json clips = Json::array();
     for (const model::Clip& clip : track.clips()) {
-        clips.push_back(Json{{"id", encode(Kind::Clip, clip.id)},
-                             {"name", clip.name},
-                             {"media", encode(Kind::Media, clip.source)},
-                             {"start", encodeTime(clip.start())},
-                             {"duration", encodeTime(clip.timelineRange.duration())},
-                             {"sourceStart", encodeTime(clip.sourceRange.start())},
-                             {"enabled", clip.enabled},
-                             {"link", encode(Kind::Link, clip.link)}});
+        clips.push_back(describeClip(clip));
     }
     Json transitions = Json::array();
     for (const model::Transition& transition : track.transitions()) {
         transitions.push_back(Json{{"id", encode(Kind::Transition, transition.id)},
                                    {"start", encodeTime(transition.range.start())},
-                                   {"duration", encodeTime(transition.range.duration())}});
+                                   {"duration", encodeTime(transition.range.duration())},
+                                   {"kind", nameOrNull(kTransitionKinds, transition.kind)},
+                                   {"direction", nameOrNull(kDirections, transition.direction)}});
     }
     return Json{{"id", encode(Kind::Track, track.id())},
                 {"kind", track.kind() == TrackKind::Video ? "video" : "audio"},
                 {"name", track.name()},
                 {"locked", track.isLocked()},
+                {"muted", track.isMuted()},
+                {"soloed", track.isSoloed()},
+                {"gainDb", track.gainDb()},
+                {"pan", track.pan()},
                 {"clips", std::move(clips)},
                 {"transitions", std::move(transitions)}};
 }
@@ -568,6 +698,281 @@ Json transitionsRemove(Context& context, const Params& params) {
     return Json::object();
 }
 
+// --- A clip's properties ----------------------------------------------------
+
+/// The clip a request names, found on whichever track it is on.
+struct Found {
+    const Sequence& sequence;
+    edit::ClipRef ref;
+    const model::Clip& clip;
+
+    [[nodiscard]] edit::EditTarget target() const { return {sequence.id(), ref.track}; }
+};
+
+Found clipOf(Context& context, const Params& params) {
+    const Sequence& sequence = sequenceOf(context, params);
+    const edit::ClipRef ref = clipIn(sequence, params.clip("clip"));
+    return Found{sequence, ref, *sequence.findTrack(ref.track)->find(ref.clip)};
+}
+
+Json describeEffect(const model::Effect& effect) {
+    Json values = Json::object();
+    for (const model::EffectParamInfo& info : model::parametersOf(effect.kind)) {
+        if (const auto name = nameOf(kEffectParams, info.param)) {
+            values[std::string{*name}] = effect.value(info.param);
+        }
+    }
+    return Json{{"kind", nameOrNull(kEffectKinds, effect.kind)},
+                {"enabled", effect.enabled},
+                {"values", std::move(values)}};
+}
+
+Json clipsDescribe(Context& context, const Params& params) {
+    const Found found = clipOf(context, params);
+    const model::Clip& clip = found.clip;
+    Json out = describeClip(clip);
+    out["track"] = encode(Kind::Track, found.ref.track);
+    const model::Transform& transform = clip.transform;
+    out["transform"] = Json{{"positionX", transform.positionX},
+                            {"positionY", transform.positionY},
+                            {"scaleX", transform.scaleX},
+                            {"scaleY", transform.scaleY},
+                            {"rotation", transform.rotationDegrees},
+                            {"anchorX", transform.anchorX},
+                            {"anchorY", transform.anchorY},
+                            {"opacity", transform.opacity}};
+    out["blendMode"] = nameOrNull(kBlendModes, clip.blend);
+    out["audio"] = Json{{"gainDb", clip.gainDb}, {"pan", clip.pan}};
+    Json effects = Json::array();
+    for (const model::Effect& effect : clip.effects) {
+        effects.push_back(describeEffect(effect));
+    }
+    out["effects"] = std::move(effects);
+    // At their times on the timeline, where a script placed them. The model
+    // keeps them in the clip's source time (ADR-008), which no script should
+    // have to know about.
+    Json keyframes = Json::array();
+    for (const Named<model::Param>& param : kParams) {
+        const model::Curve* curve = clip.animation.find(param.value);
+        if (curve == nullptr || curve->empty()) {
+            continue;
+        }
+        Json keys = Json::array();
+        for (const model::Keyframe& key : curve->keyframes()) {
+            keys.push_back(Json{{"at", encodeTime(clip.timelineTimeOf(key.time))},
+                                {"value", key.value},
+                                {"interpolation", nameOrNull(kInterpolations, key.interpolation)}});
+        }
+        keyframes.push_back(Json{{"param", std::string{param.name}}, {"keys", std::move(keys)}});
+    }
+    out["keyframes"] = std::move(keyframes);
+    return out;
+}
+
+Json clipsSetTransform(Context& context, const Params& params) {
+    requireAny(params, {"positionX", "positionY", "scaleX", "scaleY", "rotation", "anchorX",
+                        "anchorY", "opacity"});
+    const Found found = clipOf(context, params);
+    model::Transform transform = found.clip.transform;
+    transform.positionX = params.number("positionX", transform.positionX);
+    transform.positionY = params.number("positionY", transform.positionY);
+    transform.scaleX = params.number("scaleX", transform.scaleX);
+    transform.scaleY = params.number("scaleY", transform.scaleY);
+    transform.rotationDegrees = params.number("rotation", transform.rotationDegrees);
+    transform.anchorX = params.number("anchorX", transform.anchorX);
+    transform.anchorY = params.number("anchorY", transform.anchorY);
+    transform.opacity = params.number("opacity", transform.opacity);
+    if (transform.opacity < 0.0 || transform.opacity > 1.0) {
+        invalidParams("\"opacity\" runs from 0 to 1");
+    }
+    run(context,
+        edit::makeSetTransform(context.project, found.target(), found.ref.clip, transform));
+    return Json::object();
+}
+
+Json clipsSetBlendMode(Context& context, const Params& params) {
+    const Found found = clipOf(context, params);
+    run(context, edit::makeSetBlendMode(context.project, found.target(), found.ref.clip,
+                                        valueNamed(kBlendModes, params.string("mode"))));
+    return Json::object();
+}
+
+double panParam(const Params& params, double fallback) {
+    const double pan = params.number("pan", fallback);
+    if (pan < -1.0 || pan > 1.0) {
+        invalidParams("\"pan\" runs from -1, all left, to 1, all right");
+    }
+    return pan;
+}
+
+Json clipsSetAudio(Context& context, const Params& params) {
+    requireAny(params, {"gainDb", "pan"});
+    const Found found = clipOf(context, params);
+    run(context, edit::makeSetClipAudio(context.project, found.target(), found.ref.clip,
+                                        params.number("gainDb", found.clip.gainDb),
+                                        panParam(params, found.clip.pan)));
+    return Json::object();
+}
+
+// --- Effects ----------------------------------------------------------------
+
+/// Set an effect's values from its `numbers` parameter, each checked against
+/// what that kind of effect takes and the range it takes it in.
+void applyEffectValues(model::Effect& effect, const Params& params) {
+    const auto infos = model::parametersOf(effect.kind);
+    for (const auto& [name, value] : params.numbers("values")) {
+        bool known = false;
+        for (const Named<model::EffectParam>& each : kEffectParams) {
+            if (each.name != name) {
+                continue;
+            }
+            for (const model::EffectParamInfo& info : infos) {
+                if (info.param != each.value) {
+                    continue;
+                }
+                known = true;
+                if (value < info.minimum || value > info.maximum) {
+                    invalidParams("\"" + name + "\" runs from " + std::to_string(info.minimum) +
+                                  " to " + std::to_string(info.maximum));
+                }
+                effect.setValue(each.value, value);
+            }
+        }
+        if (!known) {
+            invalidParams("a " + std::string{*nameOf(kEffectKinds, effect.kind)} +
+                          " has no value called \"" + name + "\"");
+        }
+    }
+}
+
+std::size_t effectIndex(const Found& found, const Params& params) {
+    const std::int64_t index = params.integer("index");
+    if (index < 0 || static_cast<std::size_t>(index) >= found.clip.effects.size()) {
+        notFound(encodeId(Kind::Clip, found.ref.clip.value()) + " has no effect at index " +
+                 std::to_string(index));
+    }
+    return static_cast<std::size_t>(index);
+}
+
+Json effectsAdd(Context& context, const Params& params) {
+    const Found found = clipOf(context, params);
+    model::Effect effect;
+    effect.kind = valueNamed(kEffectKinds, params.string("kind"));
+    effect.enabled = params.boolean("enabled", true);
+    applyEffectValues(effect, params);
+    std::vector<model::Effect> effects = found.clip.effects;
+    effects.push_back(std::move(effect));
+    const std::size_t index = effects.size() - 1;
+    run(context, edit::makeSetEffects(context.project, found.target(), found.ref.clip, effects));
+    return Json{{"index", index}};
+}
+
+Json effectsUpdate(Context& context, const Params& params) {
+    requireAny(params, {"enabled", "values"});
+    const Found found = clipOf(context, params);
+    const std::size_t index = effectIndex(found, params);
+    std::vector<model::Effect> effects = found.clip.effects;
+    effects[index].enabled = params.boolean("enabled", effects[index].enabled);
+    applyEffectValues(effects[index], params);
+    run(context, edit::makeSetEffects(context.project, found.target(), found.ref.clip, effects));
+    return Json::object();
+}
+
+Json effectsRemove(Context& context, const Params& params) {
+    const Found found = clipOf(context, params);
+    const std::size_t index = effectIndex(found, params);
+    std::vector<model::Effect> effects = found.clip.effects;
+    effects.erase(effects.begin() + static_cast<std::ptrdiff_t>(index));
+    run(context, edit::makeSetEffects(context.project, found.target(), found.ref.clip, effects));
+    return Json::object();
+}
+
+// --- Keyframes --------------------------------------------------------------
+
+/// Where in the clip's source a keyframe at timeline time `at` goes. Asked in
+/// timeline time because that is where a script means it; stored in source
+/// time because that is what keeps it on its frame through a trim (ADR-008).
+time::RationalTime keyframeSourceTime(const Found& found, const Params& params) {
+    const RationalTime at = timelineTime(found.sequence, params, "at");
+    if (!found.clip.timelineRange.contains(at)) {
+        invalidParams("\"at\" is outside the clip, where nothing reads a keyframe");
+    }
+    return found.clip.baseSourceTimeAt(at);
+}
+
+Json keyframesSet(Context& context, const Params& params) {
+    const Found found = clipOf(context, params);
+    run(context, edit::makeSetKeyframe(
+                     context.project, found.target(), found.ref.clip,
+                     valueNamed(kParams, params.string("param")), keyframeSourceTime(found, params),
+                     params.number("value", 0.0),
+                     valueNamed(kInterpolations, params.string("interpolation", "linear"))));
+    return Json::object();
+}
+
+Json keyframesRemove(Context& context, const Params& params) {
+    const Found found = clipOf(context, params);
+    run(context, edit::makeRemoveKeyframe(context.project, found.target(), found.ref.clip,
+                                          valueNamed(kParams, params.string("param")),
+                                          keyframeSourceTime(found, params)));
+    return Json::object();
+}
+
+// --- More of a track, and of a transition -----------------------------------
+
+Json tracksSetAudio(Context& context, const Params& params) {
+    requireAny(params, {"muted", "soloed", "gainDb", "pan"});
+    const Sequence& sequence = sequenceOf(context, params);
+    const Track& track = trackIn(sequence, params.track("track"));
+    edit::TrackState state{track.isMuted(), track.isSoloed(), track.gainDb(), track.pan()};
+    state.muted = params.boolean("muted", state.muted);
+    state.soloed = params.boolean("soloed", state.soloed);
+    state.gainDb = params.number("gainDb", state.gainDb);
+    state.pan = panParam(params, state.pan);
+    run(context, edit::makeSetTrackState(context.project, sequence.id(), track.id(), state));
+    return Json::object();
+}
+
+Json tracksSetLocked(Context& context, const Params& params) {
+    const Sequence& sequence = sequenceOf(context, params);
+    const Track& track = trackIn(sequence, params.track("track"));
+    run(context, edit::makeSetTrackLock(context.project, sequence.id(), track.id(),
+                                        params.boolean("locked", true), track.isSyncLocked()));
+    return Json::object();
+}
+
+Json tracksRename(Context& context, const Params& params) {
+    const Sequence& sequence = sequenceOf(context, params);
+    const Track& track = trackIn(sequence, params.track("track"));
+    run(context,
+        edit::makeRenameTrack(context.project, sequence.id(), track.id(), params.string("name")));
+    return Json::object();
+}
+
+Json transitionsSetRange(Context& context, const Params& params) {
+    const Sequence& sequence = sequenceOf(context, params);
+    const model::TransitionId id = params.transition("transition");
+    const model::TrackId track = trackOfTransition(sequence, id);
+    const TimeRange range{timelineTime(sequence, params, "start"),
+                          timelineTime(sequence, params, "duration")};
+    run(context, edit::makeSetTransitionRange(context.project, {sequence.id(), track}, id, range));
+    return Json::object();
+}
+
+Json transitionsSetKind(Context& context, const Params& params) {
+    const Sequence& sequence = sequenceOf(context, params);
+    const model::TransitionId id = params.transition("transition");
+    const model::TrackId track = trackOfTransition(sequence, id);
+    const model::Transition& transition = *sequence.findTrack(track)->findTransition(id);
+    const model::TransitionDirection direction =
+        params.has("direction") ? valueNamed(kDirections, params.string("direction"))
+                                : transition.direction;
+    run(context, edit::makeSetTransitionKind(context.project, {sequence.id(), track}, id,
+                                             valueNamed(kTransitionKinds, params.string("kind")),
+                                             direction));
+    return Json::object();
+}
+
 // --- transactions -----------------------------------------------------------
 
 Json transactionBegin(Context& context, const Params& /*params*/) {
@@ -649,7 +1054,66 @@ constexpr ParamSpec kDissolveParams[]{
     kSequence, {"track", "id:track", true}, {"at", "time", true}, {"duration", "time", true}};
 constexpr ParamSpec kRemoveTransitionParams[]{kSequence, {"transition", "id:transition", true}};
 
+constexpr ParamSpec kClipParams[]{kSequence, {"clip", "id:clip", true}};
+constexpr ParamSpec kTransformParams[]{kSequence,
+                                       {"clip", "id:clip", true},
+                                       {"positionX", "number", false},
+                                       {"positionY", "number", false},
+                                       {"scaleX", "number", false},
+                                       {"scaleY", "number", false},
+                                       {"rotation", "number", false},
+                                       {"anchorX", "number", false},
+                                       {"anchorY", "number", false},
+                                       {"opacity", "number", false}};
+constexpr ParamSpec kBlendParams[]{
+    kSequence, {"clip", "id:clip", true}, {"mode", "enum:normal|add|multiply|screen", true}};
+constexpr ParamSpec kClipAudioParams[]{
+    kSequence, {"clip", "id:clip", true}, {"gainDb", "number", false}, {"pan", "number", false}};
+constexpr ParamSpec kAddEffectParams[]{kSequence,
+                                       {"clip", "id:clip", true},
+                                       {"kind", "enum:blur|sharpen|distort", true},
+                                       {"enabled", "boolean", false},
+                                       {"values", "numbers", false}};
+constexpr ParamSpec kUpdateEffectParams[]{kSequence,
+                                          {"clip", "id:clip", true},
+                                          {"index", "integer", true},
+                                          {"enabled", "boolean", false},
+                                          {"values", "numbers", false}};
+constexpr ParamSpec kRemoveEffectParams[]{
+    kSequence, {"clip", "id:clip", true}, {"index", "integer", true}};
+constexpr std::string_view kParamNames =
+    "enum:positionX|positionY|scaleX|scaleY|rotation|anchorX|anchorY|opacity|cropLeft|"
+    "cropRight|cropTop|cropBottom|gainDb|pan|temperature|tint|exposure|contrast|saturation";
+constexpr ParamSpec kSetKeyframeParams[]{kSequence,
+                                         {"clip", "id:clip", true},
+                                         {"param", kParamNames, true},
+                                         {"at", "time", true},
+                                         {"value", "number", true},
+                                         {"interpolation", "enum:hold|linear|bezier", false}};
+constexpr ParamSpec kRemoveKeyframeParams[]{
+    kSequence, {"clip", "id:clip", true}, {"param", kParamNames, true}, {"at", "time", true}};
+constexpr ParamSpec kTrackAudioParams[]{kSequence,
+                                        {"track", "id:track", true},
+                                        {"muted", "boolean", false},
+                                        {"soloed", "boolean", false},
+                                        {"gainDb", "number", false},
+                                        {"pan", "number", false}};
+constexpr ParamSpec kTrackLockParams[]{
+    kSequence, {"track", "id:track", true}, {"locked", "boolean", true}};
+constexpr ParamSpec kRenameTrackParams[]{
+    kSequence, {"track", "id:track", true}, {"name", "string", true}};
+constexpr ParamSpec kTransitionRangeParams[]{kSequence,
+                                             {"transition", "id:transition", true},
+                                             {"start", "time", true},
+                                             {"duration", "time", true}};
+constexpr ParamSpec kTransitionKindParams[]{
+    kSequence,
+    {"transition", "id:transition", true},
+    {"kind", "enum:crossDissolve|wipe|slide|iris|zoom|push|dipToBlack", true},
+    {"direction", "enum:right|left|down|up", false}};
+
 constexpr ApiVersion v1_0{1, 0};
+constexpr ApiVersion v1_1{1, 1};
 constexpr std::span<const ParamSpec> kNoParams{};
 
 const std::array kMethods{
@@ -681,6 +1145,13 @@ const std::array kMethods{
            "{track}", false, tracksAdd},
     Method{"tracks.remove", v1_0, "Remove a track and everything on it.", kRemoveTrackParams, "{}",
            false, tracksRemove},
+    Method{"tracks.setAudio", v1_1,
+           "Mute, solo, or set the gain and pan of a track; what is not given stays.",
+           kTrackAudioParams, "{}", false, tracksSetAudio},
+    Method{"tracks.setLocked", v1_1, "Lock a track against edits, or unlock it.", kTrackLockParams,
+           "{}", false, tracksSetLocked},
+    Method{"tracks.rename", v1_1, "Name a track for what it holds.", kRenameTrackParams, "{}",
+           false, tracksRename},
 
     Method{"clips.place", v1_0,
            "Put part of a media file on a track: over what is there, or pushing it later. Times "
@@ -704,6 +1175,36 @@ const std::array kMethods{
            clipsUnlink},
     Method{"clips.setEnabled", v1_0, "Switch a clip on or off without moving it.", kEnableParams,
            "{}", false, clipsSetEnabled},
+    Method{"clips.describe", v1_1,
+           "Everything a clip is set to: its place, transform, blend mode, sound, effects and "
+           "keyframes, the keyframes at their times on the timeline.",
+           kClipParams, "clip", false, clipsDescribe},
+    Method{"clips.setTransform", v1_1,
+           "Move, scale, rotate or fade a clip's picture; what is not given stays.",
+           kTransformParams, "{}", false, clipsSetTransform},
+    Method{"clips.setBlendMode", v1_1, "How a clip's picture combines with what is under it.",
+           kBlendParams, "{}", false, clipsSetBlendMode},
+    Method{"clips.setAudio", v1_1, "A clip's gain in decibels and its pan from -1 to 1.",
+           kClipAudioParams, "{}", false, clipsSetAudio},
+
+    Method{"effects.add", v1_1,
+           "Add an effect to the end of a clip's stack, with any values that differ from its "
+           "defaults.",
+           kAddEffectParams, "{index}", false, effectsAdd},
+    Method{"effects.update", v1_1,
+           "Switch an effect on or off, or change its values; it is named by its index in the "
+           "stack.",
+           kUpdateEffectParams, "{}", false, effectsUpdate},
+    Method{"effects.remove", v1_1,
+           "Remove an effect from a clip's stack; the ones after it move up one.",
+           kRemoveEffectParams, "{}", false, effectsRemove},
+
+    Method{"keyframes.set", v1_1,
+           "Key a parameter of a clip at a time on the timeline inside the clip, replacing any "
+           "keyframe already there.",
+           kSetKeyframeParams, "{}", false, keyframesSet},
+    Method{"keyframes.remove", v1_1, "Remove the keyframe of a parameter at a time.",
+           kRemoveKeyframeParams, "{}", false, keyframesRemove},
 
     Method{"markers.add", v1_0, "Add a marker; a duration of zero makes a one-frame marker.",
            kAddMarkerParams, "{marker}", false, markersAdd},
@@ -717,6 +1218,11 @@ const std::array kMethods{
            kDissolveParams, "{transition}", false, transitionsAddDissolve},
     Method{"transitions.remove", v1_0, "Remove a transition.", kRemoveTransitionParams, "{}", false,
            transitionsRemove},
+    Method{"transitions.setRange", v1_1,
+           "Where a transition starts and how long it lasts; it has to stay across its cut.",
+           kTransitionRangeParams, "{}", false, transitionsSetRange},
+    Method{"transitions.setKind", v1_1, "What kind of transition it is, and which way it moves.",
+           kTransitionKindParams, "{}", false, transitionsSetKind},
 
     Method{"transaction.begin", v1_0,
            "Start gathering edits into one undo step. Transactions do not nest.", kNoParams, "{}",

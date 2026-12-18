@@ -130,6 +130,20 @@ bool fits(std::string_view type, const Json& value) {
     if (type == "integer") {
         return value.is_number_integer();
     }
+    if (type == "number") {
+        return value.is_number();
+    }
+    if (type == "numbers") {
+        if (!value.is_object()) {
+            return false;
+        }
+        for (const auto& each : value) {
+            if (!each.is_number()) {
+                return false;
+            }
+        }
+        return true;
+    }
     if (type == "boolean") {
         return value.is_boolean();
     }
@@ -188,6 +202,9 @@ std::string describeType(std::string_view type) {
     }
     if (type.starts_with("enum:")) {
         return "one of " + std::string{type.substr(5)};
+    }
+    if (type == "numbers") {
+        return "an object of named numbers, such as {\"radius\": 4}";
     }
     return "a " + std::string{type};
 }
@@ -291,6 +308,20 @@ std::int64_t Params::integer(std::string_view name) const {
 
 std::int64_t Params::integer(std::string_view name, std::int64_t fallback) const {
     return has(name) ? integer(name) : fallback;
+}
+
+double Params::number(std::string_view name, double fallback) const {
+    return has(name) ? at(name).get<double>() : fallback;
+}
+
+std::vector<std::pair<std::string, double>> Params::numbers(std::string_view name) const {
+    std::vector<std::pair<std::string, double>> out;
+    if (has(name)) {
+        for (const auto& [key, value] : at(name).items()) {
+            out.emplace_back(key, value.get<double>());
+        }
+    }
+    return out;
 }
 
 bool Params::boolean(std::string_view name, bool fallback) const {

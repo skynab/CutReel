@@ -33,7 +33,7 @@ struct ApiVersion {
     int major{0};
     int minor{0};
 };
-inline constexpr ApiVersion kApiVersion{1, 0};
+inline constexpr ApiVersion kApiVersion{1, 1};
 
 /// What `media.import` reads a file with.
 ///

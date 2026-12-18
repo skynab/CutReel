@@ -103,8 +103,9 @@ template <typename Tag>
 
 /// One parameter a method takes.
 ///
-/// `type` is one of: `string`, `integer`, `boolean`, `time`, `rate`,
-/// `id:<kind>`, `ids:<kind>` (a non-empty array of them) and
+/// `type` is one of: `string`, `integer`, `number`, `boolean`, `time`,
+/// `rate`, `id:<kind>`, `ids:<kind>` (a non-empty array of them), `numbers`
+/// (an object whose values are all numbers, keyed by name) and
 /// `enum:<a>|<b>|...`. The contract publishes these strings as they are.
 struct ParamSpec {
     std::string_view name;
@@ -126,6 +127,9 @@ public:
     [[nodiscard]] std::string string(std::string_view name, std::string fallback) const;
     [[nodiscard]] std::int64_t integer(std::string_view name) const;
     [[nodiscard]] std::int64_t integer(std::string_view name, std::int64_t fallback) const;
+    [[nodiscard]] double number(std::string_view name, double fallback) const;
+    /// A `numbers` parameter, name by name, in the order the script wrote it.
+    [[nodiscard]] std::vector<std::pair<std::string, double>> numbers(std::string_view name) const;
     [[nodiscard]] bool boolean(std::string_view name, bool fallback) const;
     [[nodiscard]] time::RationalTime time(std::string_view name) const;
     [[nodiscard]] time::Rational rate(std::string_view name) const;

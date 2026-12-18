@@ -1,7 +1,7 @@
 {
   "version": {
     "major": 1,
-    "minor": 0
+    "minor": 1
   },
   "methods": [
     {
@@ -159,6 +159,96 @@
         {
           "name": "track",
           "type": "id:track",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "tracks.setAudio",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Mute, solo, or set the gain and pan of a track; what is not given stays.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": true
+        },
+        {
+          "name": "muted",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "soloed",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "gainDb",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "pan",
+          "type": "number",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "tracks.setLocked",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Lock a track against edits, or unlock it.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": true
+        },
+        {
+          "name": "locked",
+          "type": "boolean",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "tracks.rename",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Name a track for what it holds.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "string",
           "required": true
         }
       ],
@@ -396,6 +486,306 @@
       "needsProjectFile": false
     },
     {
+      "name": "clips.describe",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Everything a clip is set to: its place, transform, blend mode, sound, effects and keyframes, the keyframes at their times on the timeline.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        }
+      ],
+      "returns": "clip",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.setTransform",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Move, scale, rotate or fade a clip's picture; what is not given stays.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "positionX",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "positionY",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "scaleX",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "scaleY",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "rotation",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "anchorX",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "anchorY",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "opacity",
+          "type": "number",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.setBlendMode",
+      "since": "1.1",
+      "stable": true,
+      "summary": "How a clip's picture combines with what is under it.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "mode",
+          "type": "enum:normal|add|multiply|screen",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.setAudio",
+      "since": "1.1",
+      "stable": true,
+      "summary": "A clip's gain in decibels and its pan from -1 to 1.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "gainDb",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "pan",
+          "type": "number",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "effects.add",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Add an effect to the end of a clip's stack, with any values that differ from its defaults.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "kind",
+          "type": "enum:blur|sharpen|distort",
+          "required": true
+        },
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "values",
+          "type": "numbers",
+          "required": false
+        }
+      ],
+      "returns": "{index}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "effects.update",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Switch an effect on or off, or change its values; it is named by its index in the stack.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "index",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "values",
+          "type": "numbers",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "effects.remove",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Remove an effect from a clip's stack; the ones after it move up one.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "index",
+          "type": "integer",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "keyframes.set",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Key a parameter of a clip at a time on the timeline inside the clip, replacing any keyframe already there.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "param",
+          "type": "enum:positionX|positionY|scaleX|scaleY|rotation|anchorX|anchorY|opacity|cropLeft|cropRight|cropTop|cropBottom|gainDb|pan|temperature|tint|exposure|contrast|saturation",
+          "required": true
+        },
+        {
+          "name": "at",
+          "type": "time",
+          "required": true
+        },
+        {
+          "name": "value",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "interpolation",
+          "type": "enum:hold|linear|bezier",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "keyframes.remove",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Remove the keyframe of a parameter at a time.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "param",
+          "type": "enum:positionX|positionY|scaleX|scaleY|rotation|anchorX|anchorY|opacity|cropLeft|cropRight|cropTop|cropBottom|gainDb|pan|temperature|tint|exposure|contrast|saturation",
+          "required": true
+        },
+        {
+          "name": "at",
+          "type": "time",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
       "name": "markers.add",
       "since": "1.0",
       "stable": true,
@@ -530,6 +920,66 @@
           "name": "transition",
           "type": "id:transition",
           "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "transitions.setRange",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Where a transition starts and how long it lasts; it has to stay across its cut.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "transition",
+          "type": "id:transition",
+          "required": true
+        },
+        {
+          "name": "start",
+          "type": "time",
+          "required": true
+        },
+        {
+          "name": "duration",
+          "type": "time",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "transitions.setKind",
+      "since": "1.1",
+      "stable": true,
+      "summary": "What kind of transition it is, and which way it moves.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "transition",
+          "type": "id:transition",
+          "required": true
+        },
+        {
+          "name": "kind",
+          "type": "enum:crossDissolve|wipe|slide|iris|zoom|push|dipToBlack",
+          "required": true
+        },
+        {
+          "name": "direction",
+          "type": "enum:right|left|down|up",
+          "required": false
         }
       ],
       "returns": "{}",
