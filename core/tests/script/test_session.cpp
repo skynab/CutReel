@@ -1309,7 +1309,9 @@ struct FakeEditor {
 
     void install(script::Session& session, model::SequenceId sequence) const {
         state->sequence = sequence;
-        state->playhead = time::RationalTime{0, time::rates::fps25};
+        // A time made with no rate, as an editor's playhead starts: at 24,
+        // whatever the sequence's.
+        state->playhead = time::RationalTime{};
         script::Editor editor;
         editor.view = [state = state] {
             return script::EditorView{state->sequence, state->playhead, state->selection};
@@ -1341,9 +1343,13 @@ TEST_CASE("A script puts the editor's playhead on a frame, exactly", "[script][e
     fake.install(s.session, s.f.sequenceId);
     s.place(0, 100);
 
+    // The playhead is said in the sequence's frames, whatever rate the editor
+    // keeps it in.
     const Json described = s.ok("editor.describe");
     CHECK(described.at("sequence") == s.sequence());
     CHECK(described.at("playhead") == at(0));
+    fake.state->playhead = time::RationalTime{48, time::rates::fps24};
+    CHECK(s.ok("editor.describe").at("playhead") == at(50));
     CHECK(described.at("selection") == Json::array());
 
     // Two seconds at 24 is frame fifty at 25, and the reply says where it is.

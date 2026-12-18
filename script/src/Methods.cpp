@@ -1150,18 +1150,26 @@ const Editor& editorOf(Context& context) {
     return context.editor;
 }
 
-Json describeView(const EditorView& view) {
+Json describeView(Context& context, const EditorView& view) {
     Json selection = Json::array();
     for (const edit::ClipRef& each : view.selection) {
         selection.push_back(encode(Kind::Clip, each.clip));
     }
+    // In the sequence's frames, as its clips' times are, whatever rate the
+    // editor happens to keep it in: a script compares the playhead with a
+    // clip's start, and 0@24 beside a clip at 0@25 reads as a question.
+    RationalTime playhead = view.playhead;
+    if (const Sequence* sequence = context.project.findSequence(view.sequence);
+        sequence != nullptr) {
+        playhead = playhead.rescaledTo(sequence->frameRate());
+    }
     return Json{{"sequence", encode(Kind::Sequence, view.sequence)},
-                {"playhead", encodeTime(view.playhead)},
+                {"playhead", encodeTime(playhead)},
                 {"selection", std::move(selection)}};
 }
 
 Json editorDescribe(Context& context, const Params& /*params*/) {
-    return describeView(editorOf(context).view());
+    return describeView(context, editorOf(context).view());
 }
 
 Json editorSetPlayhead(Context& context, const Params& params) {
@@ -1177,7 +1185,7 @@ Json editorSetPlayhead(Context& context, const Params& params) {
                       std::to_string(last));
     }
     editor.setPlayhead(at);
-    return describeView(editor.view());
+    return describeView(context, editor.view());
 }
 
 Json editorSelect(Context& context, const Params& params) {
@@ -1194,7 +1202,7 @@ Json editorSelect(Context& context, const Params& params) {
         }
     }
     editor.select(wanted);
-    return describeView(editor.view());
+    return describeView(context, editor.view());
 }
 
 // --- The table --------------------------------------------------------------
@@ -1466,8 +1474,8 @@ const std::array kMethods{
            kRunActionParams, "{messages: [{title, text, warning}]}", false, actionsRun},
 
     Method{"editor.describe", v1_3,
-           "Which sequence the editor shows, where its playhead is, and which clips are selected. "
-           "Only in the editor.",
+           "Which sequence the editor shows, where its playhead is in that sequence's frames, and "
+           "which clips are selected. Only in the editor.",
            kNoParams, "{sequence, playhead, selection: [clip]}", false, editorDescribe},
     Method{"editor.setPlayhead", v1_3,
            "Put the editor's playhead on a frame of the sequence it shows, where actions.run "

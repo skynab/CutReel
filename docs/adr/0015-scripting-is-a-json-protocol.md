@@ -104,7 +104,8 @@ editor has actions; headless, `actions.run` is refused.
 
 An action acts where the playhead is and on what is selected, so a script
 puts both there first: `editor.setPlayhead` and `editor.select`, with
-`editor.describe` to read them. The playhead goes on one of the shown
+`editor.describe` to read them, the playhead in the sequence's frames as its
+clips' times are. The playhead goes on one of the shown
 sequence's frames, from the first to the last with a picture, or is refused;
 selected clips must be in that sequence. These change no project, so they make
 no undo step. Like actions, they are the editor's alone.

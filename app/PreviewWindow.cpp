@@ -107,6 +107,9 @@ PreviewWindow::PreviewWindow(model::Project project, io::LoadedProject loaded, s
     // marks it so.
     document_.adopt(std::move(project), std::move(loaded), std::move(path));
     sequenceId_ = document_.project().activeSequence();
+    // At the sequence's rate, as everywhere else the playhead is set: a time
+    // made with none is at 24, which only reads the same at frame zero.
+    position_ = time::RationalTime{0, document_.project().findSequence(sequenceId_)->frameRate()};
     renderCache_.setBudgetBytes(app::renderCacheBudgetBytes());
 
     createPanels();
