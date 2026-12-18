@@ -636,15 +636,12 @@ private:
     /// gesture, the vertical half of what the keyframe lane's diamond already
     /// does horizontally -- so it is read once, at the press, from
     /// `TimelineLayout::GainPointHit` rather than re-read from the pointer's x
-    /// on every move. `animated` says whether the clip already carries a
-    /// `GainDb` curve at the time of the press: if it does not, the drag
-    /// changes the clip's plain gain instead of starting one, so nudging a
-    /// clip's overall level does not silently turn it into an animated one.
+    /// on every move. Whether the drag keys the gain or changes the clip's
+    /// plain gain is `ui::gainEdit`'s decision, made from the clip itself.
     struct GainDrag {
         model::TrackId track;
         model::ClipId clip;
         time::RationalTime time;
-        bool animated{false};
     };
     GainDrag gainDrag_;
     void updateGainPoint(int y);

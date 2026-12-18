@@ -30,6 +30,7 @@
 #include "zaro/core/edit/Snapping.h"
 #include "zaro/core/model/Graphic.h"
 #include "zaro/core/time/Timecode.h"
+#include "zaro/ui/TimelineDrags.h"
 
 #include "Icons.h"
 #include "Theme.h"
@@ -1423,17 +1424,10 @@ void TimelineWidget::dragKeyframeTo(double x) {
         return;
     }
 
-    // Clamped to the clip. A keyframe outside the clip's own range is
-    // unreachable: nothing samples the curve there, so it could never be
-    // grabbed again or seen to do anything.
-    time::RationalTime when = layout_.timeForX(x, seq->frameRate());
-    const time::RationalTime lastFrame =
-        clip->endExclusive() - time::RationalTime{1, clip->start().rate()};
-    when = std::clamp(when, clip->start(), lastFrame);
-
-    // Keyframes are placed against the un-remapped mapping, so dragging one
-    // has to speak the same coordinates.
-    const time::RationalTime target = clip->baseSourceTimeAt(when);
+    // Held to the clip, and in the coordinates keyframes are placed in. See
+    // `ui::keyframeTimeAt`.
+    const time::RationalTime target =
+        ui::keyframeTimeAt(*clip, layout_.timeForX(x, seq->frameRate()));
     if (target == keyframeDrag_.time) {
         return;
     }
@@ -1454,26 +1448,16 @@ void TimelineWidget::updateGainPoint(int y) {
     if (project_ == nullptr || commands_ == nullptr || !gainDrag_.clip.isValid()) {
         return;
     }
-    model::Sequence* seq = project_->findSequence(sequenceId_);
-    if (seq == nullptr) {
-        return;
-    }
-    const model::Track* track = seq->findTrack(gainDrag_.track);
-    const model::Clip* clip = track != nullptr ? track->find(gainDrag_.clip) : nullptr;
     const auto row = rowFor(gainDrag_.track);
-    if (clip == nullptr || !row) {
+    if (!row) {
         return;
     }
     const double gainDb = layout_.gainDbForY(y, row->top, row->height);
 
-    const edit::EditTarget target{sequenceId_, gainDrag_.track};
-    // A clip that was not already animated gets its plain gain changed
-    // instead of a curve started: nudging the overall level of a clip should
-    // not, on its own, turn it into a keyframed one.
-    auto built = gainDrag_.animated
-                     ? edit::makeSetKeyframe(*project_, target, gainDrag_.clip,
-                                             model::Param::GainDb, gainDrag_.time, gainDb)
-                     : edit::makeSetClipAudio(*project_, target, gainDrag_.clip, gainDb, clip->pan);
+    // A keyframe on a clip that already has a gain curve, its plain gain on
+    // one that has not. See `ui::gainEdit`.
+    auto built = ui::gainEdit(*project_, sequenceId_, {gainDrag_.track, gainDrag_.clip},
+                              gainDrag_.time, gainDb);
     if (!built) {
         return;
     }
@@ -2101,11 +2085,7 @@ void TimelineWidget::mousePressEvent(QMouseEvent* event) {
                 update();
                 return;
             }
-            const model::Track* track = seq->findTrack(gain->track);
-            const model::Clip* clip = track != nullptr ? track->find(gain->clip) : nullptr;
-            const bool animated =
-                clip != nullptr && clip->animation.find(model::Param::GainDb) != nullptr;
-            gainDrag_ = GainDrag{gain->track, gain->clip, gain->time, animated};
+            gainDrag_ = GainDrag{gain->track, gain->clip, gain->time};
             drag_ = Drag::GainPoint;
             update();
             return;
@@ -2243,19 +2223,14 @@ void TimelineWidget::updateTransitionDrag(double x) {
     // an invalid clip id asks for.
     const time::RationalTime wanted = maybeSnap(layout_.timeForX(x, seq->frameRate()), {});
 
-    const bool movingStart = drag_ == Drag::TransitionStart;
-    const time::TimeRange range =
-        movingStart ? time::TimeRange::fromStartEnd(wanted, transition->range.endExclusive())
-                    : time::TimeRange::fromStartEnd(transition->range.start(), wanted);
-    if (range.duration().frames() <= 0) {
-        return;
-    }
-    if (range == transition->range) {
+    const edit::Edge edge = drag_ == Drag::TransitionStart ? edit::Edge::In : edit::Edge::Out;
+    const auto range = ui::transitionRangeAt(transition->range, edge, wanted);
+    if (!range) {
         return;
     }
 
     auto built = edit::makeSetTransitionRange(*project_, {sequenceId_, transitionDrag_.track},
-                                              transitionDrag_.transition, range);
+                                              transitionDrag_.transition, *range);
     if (!built) {
         // Refused -- out of handles, or off its cut. The pointer can keep
         // moving and the stretch resumes when it becomes legal again, which is
@@ -2879,16 +2854,9 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent* event) {
         return;
     }
     if (drag_ == Drag::Band && seq != nullptr) {
-        const auto hits =
-            layout_.hitTestRect(*seq, band_.left(), band_.top(), band_.right(), band_.bottom());
-        if (!event->modifiers().testFlag(Qt::ShiftModifier)) {
-            selection_.clear();
-        }
-        for (const auto& hit : hits) {
-            if (!isSelected(hit.clip)) {
-                selection_.push_back(edit::ClipRef{hit.track, hit.clip});
-            }
-        }
+        selection_ =
+            ui::bandSelection(*seq, layout_, selection_, band_.left(), band_.top(), band_.right(),
+                              band_.bottom(), event->modifiers().testFlag(Qt::ShiftModifier));
         band_ = QRect();
         drag_ = Drag::None;
         snapMark_ = {};
@@ -3113,16 +3081,14 @@ void TimelineWidget::updateSlip(double x) {
     }
     // Measured in time rather than in pixels, so the gesture means the same
     // thing at every zoom level.
-    const time::RationalTime delta =
+    const time::RationalTime moved =
         layout_.timeForX(x, seq->frameRate()) - layout_.timeForX(slipAnchorX_, seq->frameRate());
-    if (delta.frames() == 0) {
-        return;
-    }
-    // Dragging right shows *earlier* source: the content moves with the
-    // pointer, which is the half of the gesture somebody is actually watching.
-    auto built = edit::makeSlip(*project_, {sequenceId_, selectedTrack_}, selected_, -delta);
+    // Dragging right shows earlier source; see `ui::slipEdit`.
+    auto built = ui::slipEdit(*project_, sequenceId_, {selectedTrack_, selected_}, moved);
     if (!built) {
-        return;  // out of source at one end; the drag can carry on the other way
+        // Not a whole frame yet, or out of source at one end -- the drag can
+        // carry on, the other way in the second case.
+        return;
     }
     commands_->execute(*project_, std::move(*built));
     // Only once a whole frame has been consumed, so slow drags at a high zoom
