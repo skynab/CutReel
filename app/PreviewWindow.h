@@ -869,6 +869,10 @@ private:
     void importPremiere();
     void exportFinalCut();
     void importFinalCut();
+    /// An EDL is the exception to naming the program: every conform and
+    /// grading suite reads one, so the format is what somebody asks for.
+    void exportEdl();
+    void importEdl();
 
     /// What both imports do once the file has been read: adopt it as an
     /// untitled project and say plainly what did not cross.

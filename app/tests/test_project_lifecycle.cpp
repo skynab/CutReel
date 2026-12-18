@@ -1629,7 +1629,8 @@ TEST_CASE("File > Import holds every import, OpenTimelineIO included", "[gui]") 
             ids << action->objectName();
         }
     }
-    CHECK(ids == QStringList{"import-media", "import-otio", "import-premiere", "import-finalcut"});
+    CHECK(ids == QStringList{"import-media", "import-otio", "import-premiere", "import-finalcut",
+                             "import-edl"});
     for (QAction* action : qobject_cast<QMenu*>(imports->parent())->actions()) {
         CHECK_FALSE(action->objectName().startsWith("import-"));
     }

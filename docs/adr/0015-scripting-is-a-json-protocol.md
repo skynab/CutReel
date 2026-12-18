@@ -97,7 +97,7 @@ selection. Only an action marked `scriptable` in the action catalogue can be
 run. It must open no dialog, menu or progress window, write no file a call
 did not name, leave the window and the project in place, and not walk the
 undo history, which inside a transaction would take apart the script's own
-step. 47 of the 86 qualify. Anything one of them would have said in a message
+step. 47 of the 88 qualify. Anything one of them would have said in a message
 box is returned to the script instead. The ids of the scriptable ones are part
 of the contract, so taking one off the list is a breaking change. Only the
 editor has actions; headless, `actions.run` is refused.

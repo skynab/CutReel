@@ -26,6 +26,7 @@ add_library(zaro_core
     src/edit/Snapping.cpp
     src/edit/Sync.cpp
     src/io/CubeLut.cpp
+    src/io/Edl.cpp
     src/io/FinalCutXml.cpp
     src/io/OtioIo.cpp
     src/io/PathUrl.h

@@ -39,6 +39,8 @@ constexpr std::array kActions{
     ActionInfo{"import-premiere", "Import Premiere XML…", "File", ""},
     ActionInfo{"export-finalcut", "Export Final Cut Pro XML…", "File", ""},
     ActionInfo{"import-finalcut", "Import Final Cut Pro XML…", "File", ""},
+    ActionInfo{"export-edl", "Export EDL…", "File", ""},
+    ActionInfo{"import-edl", "Import EDL…", "File", ""},
     ActionInfo{"save-template", "Save Graphic as Template…", "File", ""},
     ActionInfo{"place-template", "Place Graphic Template…", "File", ""},
     ActionInfo{"close-window", "Close Window", "File", "Ctrl+W"},

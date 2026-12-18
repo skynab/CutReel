@@ -4582,7 +4582,7 @@ object/segment masking · auto tone mapping
 
 ### 7.7 Interchange and export
 Export presets and queue · H.264/HEVC/ProRes/DNx/AV1 · alpha/RGBA export · image
-sequences · audio-only · social presets · watch folders · EDL, AAF, ✅ XML (FCP7 `xmeml`,
+sequences · audio-only · social presets · watch folders · ✅ EDL (CMX 3600), AAF, ✅ XML (FCP7 `xmeml`,
 which is what Premiere imports and exports), ✅ FCPXML (which is what Final Cut Pro
 imports and exports, and is a different format entirely), ✅ **OpenTimelineIO
 (highest leverage — get this early, it unlocks round-tripping with every other NLE)**
@@ -5239,7 +5239,7 @@ is precisely the failure being guarded.
 
 **Not done.** Image sequences, audio-only stems, and EDL: the remaining holes in
 §7.7 that need no new dependency. AAF needs one and is a decision rather than a
-task.
+task. EDL is Phase 8m.
 
 ---
 
@@ -5323,9 +5323,12 @@ outgoing clip and under the incoming one — a new operation in both render path
 which neither can currently do. The seven kinds here all reduce to an opacity, a
 transform or a mask, which is why they cost a table entry each.
 
-**Not done: transitions on the way out.** OTIO, FCPXML and Premiere carry
-transitions and this model still exports none of them, so a softness and a
-pacing are Zaro-only. Not a regression, but a wider gap than before.
+**Done since: transitions on the way out.** OTIO and Premiere's xmeml carried
+them within days, and FCPXML by the end of the month. Each writes the nearest
+blend the other tool knows, with the kind, pacing, direction and softness in
+this program's own namespace beside it, and each has a round-trip test. A fade
+has no second clip to join, so all three leave it out rather than write it as
+a join.
 
 ### Phase 8l — scripting ✅
 
@@ -5367,7 +5370,7 @@ looks finished and takes nothing away, and it will not replace a file unless the
 call says `replace`. The library links no encoder: the host hands it the export
 dialog's renderer.
 
-**An action can be run when it asks nothing.** 47 of the 86 actions are marked
+**An action can be run when it asks nothing.** 47 of the 88 actions are marked
 `scriptable`: they open no dialog, menu or progress window, write no file the
 call did not name, and leave the undo history alone, which inside a transaction
 would take apart the script's own step. What one would have said in a message
@@ -5393,3 +5396,60 @@ has been written but only ever compiled out, on Windows.
 
 **Not done, by design: work per frame.** A round trip per call is nothing for
 an edit and far too much for every frame, so there are no per-frame callbacks.
+
+### Phase 8m — edit decision lists §7.7 ✅
+
+The last interchange format on the list that needs no new dependency, and the
+oldest: a CMX 3600 list of events, each naming a source, its in and out, and
+where it lands in the record. It is still the first thing a grading suite or an
+online conform asks for, because it describes a cut and nothing about how it
+looks, so there is nothing in it for two programs to disagree about.
+`io::writeEdl` and `io::readEdl` (`core/io/Edl.*`) are behind File ▸ Export ▸
+Export EDL… and File ▸ Import ▸ Import EDL….
+
+**A list holds one picture track.** It has one video channel and two for sound,
+so the export writes the picture track of the selected clip, or the first, with
+the sequence's first two sound tracks beside it. Several picture tracks are
+several lists, which is how a conform takes them anyway.
+
+**A dissolve starts at its edit, and this model's do not.** In a list the
+incoming event's record in is where the blend begins, and the outgoing shot
+plays on past its out point for the length of it. Here the cut sits inside the
+span. So a span is written the way a list must have it, the outgoing event
+ending where the blend starts and the incoming one beginning there, which puts
+the same picture on the screen; where the cut really was rides in a `* ZARO:`
+comment beside it, which every other reader steps over and this one uses to put
+the cut back. A centred dissolve comes back centred, at the same frames, from
+the same source frames.
+
+**A list never says its rate.** `FCM:` says drop frame or not and nothing else,
+and a list counted at 24 and read at 25 puts every cut after the first second in
+the wrong place with nothing in the file to show it. A list this program writes
+says its rate, size and start in a comment at the top; any other is read at a
+rate somebody picks, the open sequence's offered first. Asked, not guessed.
+
+**A picture and its linked sound are one event.** Written apart they are two
+shots that happen to line up, and nothing reading them has a reason to keep
+them together. Written as one `B` or `AA/V` event they come back linked.
+
+**Breaking it on purpose found a step that did nothing.** Eighteen deliberate
+breakages were all caught, but working out which ones the tests would miss
+turned up a reader step that folded a dissolve's first line into its second.
+That line holds the outgoing shot still for no frames, and an event of no
+length places nothing anyway, so the step was removed rather than tested.
+Writing down what nothing caught also added tests for a drop-frame list
+written with colons, a list that does not start on the hour, a wipe from
+another program, two events over one frame, and a reversed clip.
+
+**Found in passing.** The Premiere import said transitions do not cross, which
+stopped being true days after Phase 8k; it no longer says so.
+
+**Not done: a source's own timecode.** Source timecode is counted from the
+file's first frame, as every other format here counts it, because nothing reads
+the timecode a camera stamps into a file. A conform against camera originals
+needs it, and it would serve all four formats at once.
+
+**Not done: the rest of what a list can say.** An `M2` speed line from another
+program is not read, so speed is only what the two ranges say; a dissolve from
+black is read as a cut rather than a fade; markers as locator comments, sound
+tracks past the second, and reversed playback are not written.

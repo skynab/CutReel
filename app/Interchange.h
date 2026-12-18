@@ -1,6 +1,6 @@
 // Handing a cut to another program, and taking one back.
 //
-// Three formats, six commands, and the knowledge of which file extension and
+// Four formats, eight commands, and the knowledge of which file extension and
 // which dialog title belongs to which of them. That was six methods on
 // PreviewWindow, and with them four `zaro/core/io` headers on a header that
 // 105 files and every GUI test already parse. None of it is about the window.
@@ -44,6 +44,11 @@ namespace zaro::app::interchange {
                                      model::SequenceId sequence, const QString& folder);
 [[nodiscard]] QString exportFinalCut(QWidget* parent, const model::Project& project,
                                      model::SequenceId sequence, const QString& folder);
+/// One picture track as an edit decision list, with the first two sound
+/// tracks: a list holds no more. An empty `video` is the first.
+[[nodiscard]] QString exportEdl(QWidget* parent, const model::Project& project,
+                                model::SequenceId sequence, model::TrackId video,
+                                const QString& folder);
 
 /// A cut read back from another program, and the plain truth about it.
 struct Imported {
@@ -75,5 +80,9 @@ struct Imported {
 [[nodiscard]] std::optional<Imported> importOtio(QWidget* parent);
 [[nodiscard]] std::optional<Imported> importPremiere(QWidget* parent);
 [[nodiscard]] std::optional<Imported> importFinalCut(QWidget* parent);
+/// An edit decision list, which does not say what rate it was counted at. One
+/// this program wrote says so in a comment; any other is read at a rate asked
+/// for, `current`'s offered first, and is sized as `current` is.
+[[nodiscard]] std::optional<Imported> importEdl(QWidget* parent, const model::Sequence* current);
 
 }  // namespace zaro::app::interchange

@@ -56,6 +56,7 @@ QMenuBar* buildMenuBar(QWidget* parent, ActionRouter& router, const QStringList&
     addItem(router, imports, "import-otio");
     addItem(router, imports, "import-premiere");
     addItem(router, imports, "import-finalcut");
+    addItem(router, imports, "import-edl");
     file->addSeparator();
     addItem(router, file, "save-project");
     addItem(router, file, "save-project-as");
@@ -81,6 +82,7 @@ QMenuBar* buildMenuBar(QWidget* parent, ActionRouter& router, const QStringList&
     addItem(router, exports, "export-otio");
     addItem(router, exports, "export-premiere");
     addItem(router, exports, "export-finalcut");
+    addItem(router, exports, "export-edl");
 
     QMenu* templates = file->addMenu("Templates");
     addItem(router, templates, "save-template");

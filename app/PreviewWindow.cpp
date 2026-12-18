@@ -887,6 +887,27 @@ void PreviewWindow::importFinalCut() {
     }
 }
 
+void PreviewWindow::exportEdl() {
+    // A list holds one picture track: the one somebody has a clip selected
+    // on, or else the first.
+    model::TrackId video;
+    if (const model::Sequence* sequence = document_.project().findSequence(sequenceId_)) {
+        for (const model::Track& track : sequence->videoTracks()) {
+            if (track.id() == selectedTrack_) {
+                video = selectedTrack_;
+            }
+        }
+    }
+    rememberExportFolder(
+        interchange::exportEdl(this, document_.project(), sequenceId_, video, exportFolder()));
+}
+
+void PreviewWindow::importEdl() {
+    if (auto read = interchange::importEdl(this, document_.project().findSequence(sequenceId_))) {
+        adoptImported(std::move(read->project), read->format, read->lost, read->sourceFolder);
+    }
+}
+
 void PreviewWindow::adoptImported(model::Project imported, const QString& format,
                                   const QString& lost, const QString& sourceFolder) {
     // Read out before the move below, not after it.
@@ -2800,6 +2821,8 @@ void PreviewWindow::bindCommands() {
     actions_.bind("import-premiere", [this] { importPremiere(); });
     actions_.bind("export-finalcut", [this] { exportFinalCut(); });
     actions_.bind("import-finalcut", [this] { importFinalCut(); });
+    actions_.bind("export-edl", [this] { exportEdl(); });
+    actions_.bind("import-edl", [this] { importEdl(); });
     actions_.bind("save-template", [this] { saveTemplateDialog(); });
     actions_.bind("place-template", [this] { placeTemplateDialog(); });
     actions_.bind("close-window", [this] { close(); });
