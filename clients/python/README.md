@@ -93,6 +93,11 @@ off raises `ScriptError` and leaves no file behind, and a file it would have
 replaced stays as it was. Headless, the tool waits for every render before it
 exits; a script that disconnects from the editor stops its renders.
 
+What is written follows the file's name: `mix.wav` is the sound alone, with no
+picture drawn. A picture sequence -- a name like `shot_%06d.png` -- is refused
+with `unsupported`, because its frames cannot all be moved into place at once;
+the Deliver workspace makes those.
+
 For more than one at a time, call `render.start` yourself and read
 `cut.notification()` for the `render.progress` and `render.finished` that
 follow.

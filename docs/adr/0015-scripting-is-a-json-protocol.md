@@ -86,8 +86,12 @@ that started it. The library links no encoder: the host hands it a renderer,
 the export dialog's own (`zaro::script_render`). A render is written beside
 the file it was asked for and moved over it only once complete, so a failed
 or cancelled one leaves nothing that looks finished and takes nothing away. It
-will not write over a file unless the call says `replace`. A failed render
-fails the script, as a failed request does. Ending input waits for every
+will not write over a file unless the call says `replace`. What the file is
+follows its name, as it does for every caller of the renderer: a `.wav` is the
+sound alone. A name with a frame number in it, which makes a picture sequence,
+is refused: a file per frame cannot all be moved into place at once, so a
+render stopped halfway would leave half a sequence that looks delivered. A
+failed render fails the script, as a failed request does. Ending input waits for every
 render headless; a script that disconnects from the editor takes its renders
 with it.
 

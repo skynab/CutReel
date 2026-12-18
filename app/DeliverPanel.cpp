@@ -125,6 +125,9 @@ struct DeliverPanel::Job {
     /// the encoder halfway through.
     model::Project project;
     platform::ffmpeg::RenderRequest request;
+    /// A file per frame, whose cleanup after a failure is every frame it could
+    /// have written rather than one path.
+    bool pictures{false};
     bool reveal{false};
 
     State state{State::Queued};
@@ -184,6 +187,19 @@ DeliverPanel::DeliverPanel(QWidget* parent) : QWidget{parent} {
                "its own rate from the profile, so the quality control does "
                "nothing here.",
                "mov", "prores_ks", "pcm_s24le", 1.0, false, "10-bit"},
+        Preset{"Frames", "PNG · sequence", "png · RGB, lossless",
+               "A lossless picture per frame, in a folder of its own and numbered by where each "
+               "frame sits on the timeline — for a grade, a VFX pull or a stills check. A "
+               "picture has nowhere to put sound: deliver the mix beside it as WAV.",
+               "png", "png", "", 1.0, false, "8-bit"},
+        Preset{"Frames", "TIFF · sequence", "tiff · RGB, uncompressed",
+               "The same pictures as TIFF, for the tools that take nothing else. Larger than "
+               "PNG, and no better for it.",
+               "tiff", "tiff", "", 1.0, false, "8-bit"},
+        Preset{"Sound", "WAV · PCM 24-bit", "pcm_s24le · no picture",
+               "The mix alone, uncompressed, for a dub stage, a podcast or the sound of a "
+               "deliverable. No picture is drawn, so it takes as long as mixing does.",
+               "wav", "", "pcm_s24le", 1.0, false, "24-bit"},
     };
 
     // A splitter rather than three fixed widths. The design is drawn at 1560
@@ -433,7 +449,7 @@ void DeliverPanel::buildSettings(QVBoxLayout* into) {
     video->addWidget(fieldLabel("Container", content), 0, 0);
     video->addWidget(fieldLabel("Codec", content), 0, 1);
     container_ = new QComboBox(content);
-    container_->addItems({"MP4", "MOV"});
+    container_->addItems({"MP4", "MOV", "PNG", "TIFF", "WAV"});
     codec_ = new QComboBox(content);
     // Menus size themselves to their longest entry by default, which sets a
     // floor under the whole column. The popup still shows the full text.
@@ -571,6 +587,12 @@ void DeliverPanel::buildSettings(QVBoxLayout* into) {
             codec_->addItems({"ProRes (prores_ks)", "H.264 (libx264)"});
             audioCodec_->clear();
             audioCodec_->addItems({"PCM 24-bit (pcm_s24le)", "PCM 16-bit (pcm_s16le)", "AAC"});
+        } else if (wanted == "PNG" || wanted == "TIFF") {
+            codec_->addItems({QString("%1 (%2)").arg(wanted, wanted.toLower())});
+            audioCodec_->clear();
+        } else if (wanted == "WAV") {
+            audioCodec_->clear();
+            audioCodec_->addItems({"PCM 24-bit (pcm_s24le)", "PCM 16-bit (pcm_s16le)"});
         } else {
             codec_->addItems({"H.264 (libx264)", "H.265 (libx265)"});
             audioCodec_->clear();
@@ -697,7 +719,7 @@ void DeliverPanel::applyPreset(int index) {
     preset_ = index;
     const Preset& preset = presets_[static_cast<std::size_t>(index)];
 
-    container_->setCurrentText(preset.extension == "mov" ? "MOV" : "MP4");
+    container_->setCurrentText(preset.extension.toUpper());
     // currentTextChanged rebuilt the codec menu; pick the preset's entry out of
     // it by the encoder name it carries in brackets.
     for (int i = 0; i < codec_->count(); ++i) {
@@ -873,9 +895,29 @@ std::int64_t DeliverPanel::bitRate() const {
 std::string DeliverPanel::outputPath() const {
     const QString name = fileName_->text().isEmpty() ? QString("delivery") : fileName_->text();
     const QString extension = container_->currentText().toLower();
-    return (std::filesystem::path(folder_->text().toStdString()) /
-            (name + "." + extension).toStdString())
-        .string();
+    const std::filesystem::path folder{folder_->text().toStdString()};
+    if (extension == "png" || extension == "tiff") {
+        // A folder of their own, named for the delivery: a sequence is
+        // thousands of files, and they belong together rather than loose
+        // among everything else in the destination.
+        return (folder / name.toStdString() / (name + "_%06d." + extension).toStdString()).string();
+    }
+    return (folder / (name + "." + extension).toStdString()).string();
+}
+
+platform::ffmpeg::OutputKind DeliverPanel::outputKind() const {
+    const auto kind = platform::ffmpeg::outputKindFor(outputPath());
+    return kind ? *kind : platform::ffmpeg::OutputKind::Movie;
+}
+
+bool DeliverPanel::choosePreset(const QString& name) {
+    for (std::size_t i = 0; i < presets_.size(); ++i) {
+        if (presets_[i].name == name) {
+            applyPreset(static_cast<int>(i));
+            return true;
+        }
+    }
+    return false;
 }
 
 void DeliverPanel::setDestination(const QString& folder, const QString& name) {
@@ -916,7 +958,12 @@ void DeliverPanel::updateDerived() {
     const Preset& preset = presets_[static_cast<std::size_t>(preset_)];
     presetName_->setText(preset.name);
     presetDescription_->setText(preset.description);
-    fullPath_->setText(QString::fromStdString(outputPath()));
+    // A sequence's frame number shown as the run of digits it becomes,
+    // rather than as the printf spelling the renderer is handed.
+    fullPath_->setText(QString::fromStdString(outputPath()).replace("%06d", "######"));
+    const platform::ffmpeg::OutputKind kind = outputKind();
+    const bool pictures = kind == platform::ffmpeg::OutputKind::Pictures;
+    const bool soundAlone = kind == platform::ffmpeg::OutputKind::Sound;
 
     const model::Sequence* seq = sequence();
     rebuildResolutions();
@@ -928,11 +975,14 @@ void DeliverPanel::updateDerived() {
         const bool dropFrame = time::supportsDropFrame(seq->frameRate());
         const time::Timecode span = time::timecodeFromFrames(count, seq->frameRate(), dropFrame);
         estimateDuration_->setText(QString::fromStdString(span.toString()));
-        estimateColour_->setText(seq->output().transfer == media::TransferFunction::BT709
+        // Sound alone has no picture to have a colour.
+        estimateColour_->setText(soundAlone ? QString("—")
+                                 : seq->output().transfer == media::TransferFunction::BT709
                                      ? QString("Rec.709")
                                      : QString("Rec.709 · rolled off"));
     }
-    depth_->setText(preset.depth);
+    depth_->setText(soundAlone && audioCodec_->currentText().contains("16") ? QString("16-bit")
+                                                                            : preset.depth);
 
     const std::int64_t rate = bitRate();
     const bool variable = preset.takesBitRate;
@@ -952,17 +1002,35 @@ void DeliverPanel::updateDerived() {
     if (seq != nullptr && variable && rate > 0) {
         const double seconds = static_cast<double>(count) / seq->frameRate().toDouble();
         estimateSize_->setText(chrome::humanSize(static_cast<double>(rate) * seconds / 8.0));
+    } else if (seq != nullptr && soundAlone) {
+        // PCM is the one delivery whose size is arithmetic rather than a
+        // guess: samples, times channels, times bytes.
+        const double bits = audioCodec_->currentText().contains("16") ? 16.0 : 24.0;
+        const double pcm = seq->audioSampleRate().toDouble() * 2.0 * bits;
+        const double seconds = static_cast<double>(count) / seq->frameRate().toDouble();
+        estimateBitrate_->setText(QString("%1 Mb/s").arg(pcm / 1e6, 0, 'f', 2));
+        estimateSize_->setText(chrome::humanSize(pcm * seconds / 8.0));
     } else {
         // ProRes is bounded by its profile rather than by a number we set, so
         // a size guessed here would be a number with nothing behind it.
         estimateSize_->setText("—");
     }
 
-    audioCodec_->setEnabled(audioOn_->isChecked());
-    audioChannels_->setEnabled(audioOn_->isChecked());
-    audioRate_->setEnabled(audioOn_->isChecked());
+    // What the file can hold decides what can be chosen: a picture has no
+    // sound to switch on, sound alone has no picture to size or encode, and
+    // neither is ever a copy of the source.
+    const bool withSound = soundAlone || (!pictures && audioOn_->isChecked());
+    audioOn_->setEnabled(!pictures && !soundAlone);
+    audioCodec_->setEnabled(withSound);
+    audioChannels_->setEnabled(withSound);
+    audioRate_->setEnabled(withSound);
+    codec_->setEnabled(!soundAlone);
+    resolution_->setEnabled(!soundAlone);
+    smartRender_->setEnabled(!pictures && !soundAlone);
     loudness_->setText(
-        audioOn_->isChecked()
+        pictures ? QString("A picture has nowhere to put sound. Deliver the mix beside the "
+                           "frames with the WAV preset.")
+        : withSound
             ? QString("Sound is written as mixed. Loudness normalisation is a separate step "
                       "— Sequence ▸ Loudness — and is not applied at export.")
             : QString("No sound will be written."));
@@ -1033,12 +1101,18 @@ void DeliverPanel::queueCurrent() {
 
     auto job = std::make_unique<Job>();
     job->path = outputPath();
-    job->name = QFileInfo(QString::fromStdString(job->path)).fileName();
+    const platform::ffmpeg::OutputKind kind = outputKind();
+    const bool soundAlone = kind == platform::ffmpeg::OutputKind::Sound;
+    job->pictures = kind == platform::ffmpeg::OutputKind::Pictures;
+    job->name = QFileInfo(QString::fromStdString(job->path)).fileName().replace("%06d", "######");
     const auto [outWidth, outHeight] = outputResolution();
-    job->spec = QString("%1 · %2 × %3")
-                    .arg(codec_->currentText().section(' ', 0, 0))
-                    .arg(outWidth)
-                    .arg(outHeight);
+    job->spec =
+        soundAlone
+            ? QString("WAV · %1 kHz").arg(seq->audioSampleRate().toDouble() / 1000.0, 0, 'g', 3)
+            : QString("%1 · %2 × %3")
+                  .arg(codec_->currentText().section(' ', 0, 0))
+                  .arg(outWidth)
+                  .arg(outHeight);
     job->project = *project_;
     job->reveal = revealWhenDone_->isChecked();
     job->framesTotal = count;
@@ -1047,18 +1121,19 @@ void DeliverPanel::queueCurrent() {
     job->request.sequence = sequenceId_;
     job->request.startFrame = start;
     job->request.frameCount = count;
-    job->request.includeAudio = audioOn_->isChecked();
+    job->request.includeAudio = soundAlone || (!job->pictures && audioOn_->isChecked());
     job->request.preferGpu = useGpu_->isChecked();
     job->request.allowCopy = smartRender_->isChecked();
-    job->request.videoCodec = encoderName(codec_->currentText()).toStdString();
-    job->request.audioCodec = audioOn_->isChecked()
+    job->request.videoCodec =
+        soundAlone ? std::string{} : encoderName(codec_->currentText()).toStdString();
+    job->request.audioCodec = job->request.includeAudio
                                   ? encoderName(audioCodec_->currentText()).toLower().toStdString()
                                   : std::string{};
     job->request.videoBitRate = preset.takesBitRate ? bitRate() : 0;
     // Left at zero when the delivery is the sequence's own size, so an export
     // that is not being scaled takes exactly the path it always took --
     // including the smart-render copy, which a resize necessarily rules out.
-    const bool scaled = outWidth != seq->width() || outHeight != seq->height();
+    const bool scaled = !soundAlone && (outWidth != seq->width() || outHeight != seq->height());
     job->request.width = scaled ? outWidth : 0;
     job->request.height = scaled ? outHeight : 0;
 
@@ -1130,6 +1205,11 @@ void DeliverPanel::startNext() {
         // was on screen. Constructed here because it belongs to this thread.
         platform::qtext::QtTextRasterizer text;
         platform::ffmpeg::RenderSummary summary;
+        const std::filesystem::path folder =
+            std::filesystem::path{queued.request.outputPath}.parent_path();
+        std::error_code made;
+        const bool newFolder = queued.pictures && !std::filesystem::exists(folder, made) &&
+                               std::filesystem::create_directories(folder, made);
         const Status status = platform::ffmpeg::renderSequence(
             queued.project, queued.request, onProgress, keepGoing, &summary, &text);
         QString message;
@@ -1143,9 +1223,22 @@ void DeliverPanel::startNext() {
         } else {
             message = QString::fromStdString(status.error().toString());
             // A partial file looks exactly like a finished one until somebody
-            // plays it.
+            // plays it. A sequence is every frame it could have written, and
+            // the folder it was given if it made one.
             std::error_code code;
-            std::filesystem::remove(queued.request.outputPath, code);
+            if (queued.pictures) {
+                for (std::int64_t frame = 0; frame < queued.request.frameCount; ++frame) {
+                    std::filesystem::remove(
+                        platform::ffmpeg::pictureFramePath(queued.request.outputPath,
+                                                           queued.request.startFrame + frame),
+                        code);
+                }
+                if (newFolder) {
+                    std::filesystem::remove(folder, code);
+                }
+            } else {
+                std::filesystem::remove(queued.request.outputPath, code);
+            }
         }
         QMetaObject::invokeMethod(
             this,

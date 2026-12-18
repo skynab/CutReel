@@ -7,6 +7,7 @@ add_executable(zaro_media_tests
     test_make_proxy.cpp
     test_smart_export.cpp
     test_render_sequence.cpp
+    test_output_kinds.cpp
     test_video_decoder.cpp
     test_alpha_export.cpp
     test_audio_decoder.cpp

@@ -21,6 +21,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "zaro/platform/ffmpeg/FFmpegMedia.h"
+
 #include "../AudioStrip.h"
 #include "../FrameGrab.h"
 #include "DeliverPanel.h"
@@ -112,6 +114,114 @@ TEST_CASE("The Deliver panel renders a file", "[gui]") {
     zaro::app::testing::discard(deliverRoot);
     window.setWorkspace("Edit");
     QApplication::processEvents();
+}
+
+// The two deliveries that are not movies: a picture per frame for a grade or
+// a VFX pull, and the mix alone for a dub stage. Through the panel rather than
+// the renderer, because the panel is what decides the folder, the numbering
+// and that a picture sequence carries no sound.
+TEST_CASE("The Deliver panel renders a picture sequence and the sound alone", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const std::filesystem::path deliverRoot =
+        std::filesystem::temp_directory_path() / "zaro-selftest-deliver-kinds";
+    zaro::app::testing::discard(deliverRoot);
+    std::filesystem::create_directories(deliverRoot);
+
+    app::DeliverPanel* deliver = window.deliver();
+    auto* clearFinished = deliver->findChild<QPushButton*>("deliver-clear");
+    REQUIRE(clearFinished != nullptr);
+    // Another test's finished job would count as one of these.
+    clearFinished->click();
+    window.setWorkspace("Deliver");
+    QApplication::processEvents();
+
+    const std::int64_t frames = window.sequence()->duration().frames();
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "frames");
+    if (!deliver->choosePreset("PNG · sequence")) {
+        zaro::app::testing::failf("there is no PNG sequence preset\n");
+    }
+    deliver->queueCurrent();
+
+    // Stopped part way, a sequence leaves none of its frames behind, nor the
+    // folder it was given: half a sequence looks delivered until somebody
+    // counts it.
+    const std::filesystem::path pictures = deliverRoot / "frames";
+    deliver->toggleRendering();
+    QElapsedTimer started;
+    started.start();
+    std::error_code code;
+    while (!std::filesystem::exists(pictures / "frames_000000.png", code) &&
+           started.elapsed() < 60000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 5);
+        QThread::msleep(1);
+    }
+    deliver->toggleRendering();
+    while (deliver->lastMessage().isEmpty() && started.elapsed() < 120000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    if (deliver->lastMessage() == "Stopped") {
+        if (std::filesystem::exists(pictures, code)) {
+            zaro::app::testing::failf("a stopped picture sequence left %s behind\n",
+                                      pictures.string().c_str());
+        }
+    } else {
+        std::printf("  deliver: the sequence finished before it could be stopped (%s)\n",
+                    deliver->lastMessage().toStdString().c_str());
+    }
+
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "mix");
+    if (!deliver->choosePreset("WAV · PCM 24-bit")) {
+        zaro::app::testing::failf("there is no WAV preset\n");
+    }
+    deliver->queueCurrent();
+    // Back to the first preset before anything can fail, so the next test
+    // finds the panel as a fresh one is.
+    deliver->choosePreset("H.264 · MP4");
+    if (deliver->queueLength() != 2) {
+        zaro::app::testing::failf("queueing two added %d jobs\n", deliver->queueLength());
+    }
+
+    deliver->toggleRendering();
+    QElapsedTimer clock;
+    clock.start();
+    while (deliver->rendering() && clock.elapsed() < 180000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    QApplication::processEvents();
+    const QString said = deliver->lastMessage();
+    const int finished = deliver->finishedCount();
+    clearFinished->click();
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    if (finished != 2) {
+        zaro::app::testing::failf("%d of the two finished (%s)\n", finished,
+                                  said.toStdString().c_str());
+    }
+
+    // Every frame of the timeline, in a folder of its own, numbered from zero
+    // because the range began there -- and nothing else in that folder.
+    std::int64_t written = 0;
+    for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator(pictures)) {
+        ++written;
+    }
+    const auto first = platform::ffmpeg::probe((pictures / "frames_000000.png").string());
+    const bool last = std::filesystem::exists(
+        pictures / QString("frames_%1.png").arg(frames - 1, 6, 10, QChar('0')).toStdString());
+    if (written != frames || !first || first->primaryVideo() == nullptr || !last) {
+        zaro::app::testing::failf("the sequence wrote %lld of %lld frames\n",
+                                  static_cast<long long>(written), static_cast<long long>(frames));
+    }
+
+    const auto mix = platform::ffmpeg::probe((deliverRoot / "mix.wav").string());
+    if (!mix || mix->primaryVideo() != nullptr || mix->primaryAudio() == nullptr) {
+        zaro::app::testing::failf("mix.wav is not sound alone\n");
+    }
+    std::printf("  deliver: %lld PNG frames and a %.2fs WAV\n", static_cast<long long>(written),
+                mix->duration.toDouble());
+    zaro::app::testing::discard(deliverRoot);
 }
 
 // A point marker -- what an ordinary "Add Marker" leaves, and what most

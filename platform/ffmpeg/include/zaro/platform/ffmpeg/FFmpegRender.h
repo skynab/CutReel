@@ -52,8 +52,40 @@ private:
     std::unique_ptr<State> state_;
 };
 
+/// What an output file holds, decided by the container its name chooses.
+///
+/// Three, because a delivery is three different things: a movie, the frames of
+/// one as pictures for a grade or a VFX pull, or its sound for a dub stage.
+/// Decided from the name rather than asked for, so every caller -- the Deliver
+/// panel, a script, the command-line renderer -- gets the same answer for the
+/// same file without having to be told.
+enum class OutputKind {
+    /// Picture and sound in one file: .mov, .mp4 and the like.
+    Movie,
+    /// A picture per frame -- .png, .tif, .jpg -- each named by its frame
+    /// number, which the path carries as `%06d` or similar. No sound: a
+    /// picture file has nowhere to put it.
+    Pictures,
+    /// Sound alone: .wav, .aif, .flac. No picture is rendered at all.
+    Sound,
+};
+
+/// What `path` would be written as.
+///
+/// Refused for a picture name with no frame number in it: one file written
+/// over once a frame, or an animated PNG nobody asked for, are the two things
+/// FFmpeg would otherwise make of `still.png`.
+[[nodiscard]] Result<OutputKind> outputKindFor(const std::string& path);
+
+/// The file one frame of a picture sequence goes to: `pattern` with `number`
+/// written into its frame number.
+[[nodiscard]] std::string pictureFramePath(const std::string& pattern, std::int64_t number);
+
 /// Everything a render needs beyond the project itself.
 struct RenderRequest {
+    /// Where, and as what: see `OutputKind`. A picture sequence's frames are
+    /// numbered by where they sit in the sequence, so a range from the middle
+    /// is written under the numbers its frames have on the timeline.
     std::string outputPath;
     model::SequenceId sequence;
     /// First frame, and how many. A count of -1 means to the end.
@@ -266,6 +298,9 @@ struct EncodeSettings {
     /// exports the same file it always did.
     media::TransferFunction transfer{media::TransferFunction::BT709};
     double highlightKnee{1.0};
+
+    /// The number a picture sequence's first frame is written under.
+    std::int64_t firstFrameNumber{0};
 };
 
 /// Writes a rendered sequence to a file.

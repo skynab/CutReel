@@ -1035,6 +1035,15 @@ Json renderStart(Context& context, const Params& params) {
     if (spec.path.empty()) {
         invalidParams("\"path\" is empty");
     }
+    // A frame number in the name makes it a picture sequence, a file per
+    // frame. A job writes beside its target and moves the finished file over
+    // it; a thousand files cannot be moved into place at once, so a render
+    // stopped halfway would leave half a sequence that looks delivered.
+    if (spec.path.find('%') != std::string::npos) {
+        refusedAs("unsupported", spec.path +
+                                     " names a picture sequence, which a script cannot render: "
+                                     "its frames cannot all be moved into place at once");
+    }
     std::error_code code;
     if (!params.boolean("replace", false) && std::filesystem::exists(spec.path, code)) {
         refusedAs("already-exists",

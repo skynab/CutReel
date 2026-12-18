@@ -90,6 +90,14 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
     if (frameCount <= 0) {
         return Error{ErrorCode::InvalidData, "there is nothing in that range to render"};
     }
+    const auto kind = outputKindFor(request.outputPath);
+    if (!kind) {
+        return kind.error();
+    }
+    // Sound is mixed and nothing is composited; pictures have nowhere to put
+    // sound, so none is mixed for them.
+    const bool picture = *kind != OutputKind::Sound;
+    const bool sound = *kind == OutputKind::Pictures ? false : request.includeAudio;
 
     // Always the originals. Delivering the small copies because somebody left a
     // toggle on is a mistake with no warning attached and no way back once the
@@ -117,7 +125,8 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
     settings.height = outHeight;
     settings.frameRate = rate;
     settings.audioSampleRate = audioRate;
-    settings.includeAudio = request.includeAudio;
+    settings.includeAudio = sound;
+    settings.firstFrameNumber = request.startFrame;
     // Passed through rather than decided here: the container's defaults are
     // still what an empty name means, so every existing caller writes the file
     // it always did.
@@ -135,7 +144,12 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
     // has been done to it. Decided here rather than inside the encoder: what
     // makes a copy legal is a question about the edit, and the answer has to
     // be reportable whichever way it goes.
-    if (request.allowCopy && (!keepGoing || keepGoing())) {
+    if (*kind != OutputKind::Movie && summary != nullptr) {
+        summary->copyReason = *kind == OutputKind::Sound
+                                  ? "sound alone is mixed, never copied"
+                                  : "a picture sequence is drawn frame by frame, never copied";
+    }
+    if (request.allowCopy && *kind == OutputKind::Movie && (!keepGoing || keepGoing())) {
         render::SmartRenderTarget wanted;
         wanted.width = settings.width;
         wanted.height = settings.height;
@@ -223,23 +237,25 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
         const std::int64_t timelineFrame = request.startFrame + index;
         const time::RationalTime at{timelineFrame, rate};
 
-        if (Status status = video.compositeInto(*sequence, at, frame); !status) {
-            return status;
-        }
-        skippedText += video.lastSkippedTextCount();
-        // Scaled last, after everything has been composited at the sequence's
-        // own size. Compositing into the delivery size instead would lay out
-        // titles, masks and transforms against a frame they were never
-        // positioned for -- the framing has to be the framing that was judged
-        // on the monitor, only smaller.
-        if (scaling) {
-            render::resizeInto(frame, scaled);
-        }
-        if (Status status = encoder.writeVideo(scaling ? scaled : frame); !status) {
-            return status;
+        if (picture) {
+            if (Status status = video.compositeInto(*sequence, at, frame); !status) {
+                return status;
+            }
+            skippedText += video.lastSkippedTextCount();
+            // Scaled last, after everything has been composited at the
+            // sequence's own size. Compositing into the delivery size instead
+            // would lay out titles, masks and transforms against a frame they
+            // were never positioned for -- the framing has to be the framing
+            // that was judged on the monitor, only smaller.
+            if (scaling) {
+                render::resizeInto(frame, scaled);
+            }
+            if (Status status = encoder.writeVideo(scaling ? scaled : frame); !status) {
+                return status;
+            }
         }
 
-        if (request.includeAudio) {
+        if (sound) {
             const std::int64_t from = sampleAtFrame(timelineFrame);
             const std::int64_t to = sampleAtFrame(timelineFrame + 1);
             auto mixed = audio.mix(*sequence, time::RationalTime{from, audioRate}, to - from);
@@ -267,10 +283,9 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
         summary->textLayersSkipped = skippedText;
         summary->videoPacketsWritten = encoder.videoPacketsWritten();
         summary->audioSamplesWritten = encoder.samplesWritten();
-        summary->audioSamplesExpected =
-            request.includeAudio
-                ? sampleAtFrame(request.startFrame + frameCount) - sampleAtFrame(request.startFrame)
-                : 0;
+        summary->audioSamplesExpected = sound ? sampleAtFrame(request.startFrame + frameCount) -
+                                                    sampleAtFrame(request.startFrame)
+                                              : 0;
         summary->cacheHits = source.cache().hits();
         summary->cacheMisses = source.cache().misses();
     }

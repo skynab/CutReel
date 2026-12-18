@@ -1138,6 +1138,22 @@ TEST_CASE("A render writes over a file only when told to, and a failed one leave
     CHECK(scratch.files() == std::vector<std::string>{"cut.mp4"});
 }
 
+TEST_CASE("A script cannot render a picture sequence", "[script][render]") {
+    // A frame per file: a job that writes beside its target and moves it over
+    // at the end has no way to move a thousand files at once, so a render
+    // stopped halfway would leave half a sequence that looks delivered.
+    Scripted s;
+    FakeRenderer fake;
+    fake.install(s.session);
+    Scratch scratch;
+    s.place(0, 10);
+    CHECK(s.fails("render.start", {{"sequence", s.sequence()},
+                                   {"path", scratch.path("shot_%06d.png")}}) == "unsupported");
+    CHECK_FALSE(s.session.rendering());
+    CHECK(fake.shared->asked.empty());
+    CHECK(scratch.files().empty());
+}
+
 TEST_CASE("A render can be called off, queued or running, and leaves nothing", "[script][render]") {
     Scripted s;
     FakeRenderer fake;

@@ -4581,8 +4581,8 @@ vertical/square · remix (music retiming to length) · scene edit detection ·
 object/segment masking · auto tone mapping
 
 ### 7.7 Interchange and export
-Export presets and queue · H.264/HEVC/ProRes/DNx/AV1 · alpha/RGBA export · image
-sequences · audio-only · social presets · watch folders · ✅ EDL (CMX 3600), AAF, ✅ XML (FCP7 `xmeml`,
+Export presets and queue · H.264/HEVC/ProRes/DNx/AV1 · alpha/RGBA export · ✅ image
+sequences · ✅ audio-only · social presets · watch folders · ✅ EDL (CMX 3600), AAF, ✅ XML (FCP7 `xmeml`,
 which is what Premiere imports and exports), ✅ FCPXML (which is what Final Cut Pro
 imports and exports, and is a different format entirely), ✅ **OpenTimelineIO
 (highest leverage — get this early, it unlocks round-tripping with every other NLE)**
@@ -5239,7 +5239,8 @@ is precisely the failure being guarded.
 
 **Not done.** Image sequences, audio-only stems, and EDL: the remaining holes in
 §7.7 that need no new dependency. AAF needs one and is a decision rather than a
-task. EDL is Phase 8m.
+task. EDL is Phase 8m; image sequences and the sound alone are Phase 8n. Stems,
+a file per audio role, are not done.
 
 ---
 
@@ -5453,3 +5454,59 @@ needs it, and it would serve all four formats at once.
 program is not read, so speed is only what the two ranges say; a dissolve from
 black is read as a cut rather than a fade; markers as locator comments, sound
 tracks past the second, and reversed playback are not written.
+
+### Phase 8n — a picture per frame, and the sound alone §7.7 ✅
+
+The other two deliveries that need no new dependency. A grade, a VFX pull or a
+stills check wants the frames as pictures; a dub stage or a podcast wants the
+mix with no picture. The Deliver workspace has three new presets for them, PNG
+and TIFF sequences and WAV, and the command-line renderer and scripts get the
+sound alone for free.
+
+**What the file is follows its name.** `platform::ffmpeg::outputKindFor` says
+whether a path is a movie, a picture per frame or the sound alone, from the
+container the name chooses, and the encoder and the render loop both ask it.
+So every caller gets the same answer for the same file without being told: a
+script that renders `mix.wav` gets the sound, as the Deliver panel does.
+Asking the name rather than adding a flag is also what keeps the three from
+disagreeing, which a flag beside a path would make possible.
+
+**A picture needs a frame number in its name, and gets one from the
+timeline.** `still.png` is refused: FFmpeg's guess for it is the animated-PNG
+muxer, or one file written over once a frame, and neither is what anybody
+asking for a picture meant. The frames are numbered by where they sit in the
+sequence, so a range from the middle comes out under the numbers its frames
+have on the timeline, and the Deliver panel gives a sequence a folder of its
+own.
+
+**Sound alone draws nothing.** No picture is composited, so a WAV takes as long
+as the mix does, and it is never a copy of the source even when the cut is one
+untouched piece of a file. Copying the file would deliver the movie.
+
+**A picture file is full range.** A movie's Y'CbCr is limited range, and the
+converter is told so. A picture file is RGB, or for a JPEG full-range Y'CbCr,
+so the converter is told that instead. RGB ignores the flag, so a PNG cannot
+show whether it was set: breaking it on purpose left the PNG test passing, and
+a JPEG case was added that can tell. FFmpeg's old full-range "J" pixel formats
+are swapped for the current ones told they are full range, which is what
+FFmpeg asks for, and it no longer warns.
+
+**A stopped sequence leaves nothing behind.** A partial movie is removed when
+a render fails or is stopped, because it looks finished until somebody plays
+it. A sequence is every frame it could have written, and the folder it was
+given if the render made one, so the panel removes those.
+
+**Scripts cannot render a picture sequence.** A script's render writes beside
+its target and moves the finished file over it. A thousand frames cannot all
+be moved into place at once, so `render.start` refuses a name with a frame
+number in it, as `unsupported`. The contract is unchanged: the refusal is an
+error the contract already names.
+
+**Not done: stems.** A file per audio role, so that a dub stage gets dialogue,
+music and effects apart. The roles exist (Phase 6g); what is missing is a mix
+that leaves the other roles out, and a delivery that is several files.
+
+**Not done: more than 8 bits.** The encoder is handed 8-bit RGB, so a 16-bit
+PNG or a 10-bit DPX would be 8 bits padded out, which is why neither is
+offered. A wider path from the compositor to the encoder serves those and
+ProRes at once.

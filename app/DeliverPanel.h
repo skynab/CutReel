@@ -62,6 +62,9 @@ public:
     /// Where the next queued job writes. For the self-test, which cannot use a
     /// file dialog, and for anything else that wants to aim the panel.
     void setDestination(const QString& folder, const QString& name);
+    /// Pick the preset of this name, as clicking it would. False when there is
+    /// none: for the self-test, like `setDestination`.
+    bool choosePreset(const QString& name);
     [[nodiscard]] int queueLength() const { return static_cast<int>(jobs_.size()); }
     /// How many jobs finished cleanly.
     [[nodiscard]] int finishedCount() const;
@@ -104,6 +107,10 @@ private:
     [[nodiscard]] std::pair<std::int64_t, std::int64_t> chosenRange() const;
     [[nodiscard]] std::int64_t bitRate() const;
     [[nodiscard]] std::string outputPath() const;
+    /// What the current settings make: a movie, a picture per frame, or the
+    /// sound alone. The renderer's own answer for the path, so the panel and
+    /// the file cannot disagree.
+    [[nodiscard]] platform::ffmpeg::OutputKind outputKind() const;
     /// The size the file will be written at, in pixels.
     ///
     /// The sequence's own size unless the Resolution menu says otherwise; the
