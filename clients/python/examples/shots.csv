@@ -1,0 +1,5 @@
+path,in,out
+testdata/media/shaky_texture.mov,0.5,2.5
+testdata/media/sync_click_flash.mov,1,4
+testdata/media/wide_texture.mp4,0,0.96
+testdata/media/tone_48k.wav,0,2

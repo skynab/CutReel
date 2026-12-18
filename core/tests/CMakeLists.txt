@@ -44,6 +44,7 @@ add_executable(zaro_core_tests
     ui/test_keymap.cpp
     ui/test_timeline_drags.cpp
     ui/test_timeline_layout.cpp
+    script/test_session.cpp
     playback/test_transport.cpp
     playback/test_ring_buffer.cpp
     playback/test_scheduler.cpp
@@ -83,10 +84,18 @@ add_executable(zaro_core_tests
     render/test_loudness.cpp
 )
 
+# The script tests read replies the way a script would, so they parse JSON
+# themselves; see script/CMakeLists.txt for why the target is looked up again.
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    find_package(nlohmann_json 3.11 REQUIRED)
+endif()
+
 target_link_libraries(zaro_core_tests
     PRIVATE
         zaro::core
         zaro::ui_core
+        zaro::script
+        nlohmann_json::nlohmann_json
         zaro::warnings
         Catch2::Catch2WithMain
 )
@@ -105,7 +114,10 @@ target_include_directories(zaro_core_tests PRIVATE
 
 # Somewhere for the serialization tests to write a file.
 target_compile_definitions(zaro_core_tests PRIVATE
-    ZARO_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    ZARO_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    # The checked-in copy of the scripting contract, which the contract test
+    # compares the catalogue against.
+    ZARO_SCRIPT_CONTRACT="${CMAKE_CURRENT_SOURCE_DIR}/script/contract.json")
 
 # "~[.]" excludes Catch2's hidden tests -- the benchmarks. They are meant to be
 # run deliberately: the 1080p ones take minutes under a sanitizer, which is long

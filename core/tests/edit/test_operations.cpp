@@ -1840,3 +1840,37 @@ TEST_CASE("A still survives a round trip through a project file", "[edit][still]
     CHECK(reloaded.findSequence(f.sequenceId)->findTrack(f.v1)->clips().front().duration() ==
           f.at(625));
 }
+
+TEST_CASE("Adding a sequence is one undo step, and a project with none open opens on it",
+          "[edit][project]") {
+    model::Project project;
+    edit::CommandStack stack;
+    model::Sequence sequence{project.ids().next<model::SequenceTag>(), "Trailer",
+                             time::rates::fps25};
+    sequence.setSize(1280, 720);
+    const model::SequenceId id = sequence.id();
+
+    auto built = edit::makeAddSequence(project, std::move(sequence));
+    REQUIRE(built);
+    stack.execute(project, std::move(*built));
+    REQUIRE(project.findSequence(id) != nullptr);
+    CHECK(project.activeSequence() == id);
+
+    REQUIRE(stack.undo(project));
+    CHECK(project.sequences().empty());
+    CHECK_FALSE(project.activeSequence().isValid());
+}
+
+TEST_CASE("A sequence with no size, no rate or a borrowed id is refused", "[edit][project]") {
+    Fixture f;
+    const auto made = [&](model::SequenceId id, time::Rational rate, std::int32_t width) {
+        model::Sequence sequence{id, "Bad", rate};
+        sequence.setSize(width, 720);
+        return edit::makeAddSequence(f.project, std::move(sequence));
+    };
+
+    CHECK_FALSE(made(f.project.ids().next<model::SequenceTag>(), time::rates::fps25, 0));
+    CHECK_FALSE(made(f.project.ids().next<model::SequenceTag>(), time::Rational{0, 1}, 1280));
+    CHECK_FALSE(made(f.sequenceId, time::rates::fps25, 1280));
+    CHECK_FALSE(made(model::SequenceId{}, time::rates::fps25, 1280));
+}

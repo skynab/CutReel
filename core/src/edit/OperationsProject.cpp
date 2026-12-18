@@ -135,6 +135,23 @@ private:
     model::MediaRef media_;
 };
 
+class AddSequenceCommand final : public ProjectCommand {
+public:
+    AddSequenceCommand(Sequence sequence, std::string description)
+        : ProjectCommand{std::move(description)}, sequence_{std::move(sequence)} {}
+
+protected:
+    void mutate(Project& project) override {
+        const model::SequenceId id = project.addSequence(sequence_);
+        if (!project.activeSequence().isValid()) {
+            project.setActiveSequence(id);
+        }
+    }
+
+private:
+    Sequence sequence_;
+};
+
 class RemoveMediaCommand final : public ProjectCommand {
 public:
     RemoveMediaCommand(model::MediaRefId media, std::string description)
@@ -197,6 +214,24 @@ Result<CommandPtr> makeImportMedia(Project& project, model::MediaRef media) {
     }
     const std::string name = media.name.empty() ? media.path : media.name;
     return CommandPtr{std::make_unique<ImportMediaCommand>(std::move(media), "Import " + name)};
+}
+
+Result<CommandPtr> makeAddSequence(Project& project, Sequence sequence) {
+    if (!sequence.id().isValid()) {
+        return Error{ErrorCode::InvalidData, "a sequence needs an id from the project"};
+    }
+    if (project.findSequence(sequence.id()) != nullptr) {
+        return Error{ErrorCode::InvalidData, "that sequence id is already in the project"};
+    }
+    if (!sequence.frameRate().isPositive()) {
+        return Error{ErrorCode::InvalidData, "a sequence needs a frame rate above zero"};
+    }
+    if (sequence.width() <= 0 || sequence.height() <= 0) {
+        return Error{ErrorCode::InvalidData, "a sequence needs a width and a height"};
+    }
+    std::string description = "Add sequence " + sequence.name();
+    return CommandPtr{
+        std::make_unique<AddSequenceCommand>(std::move(sequence), std::move(description))};
 }
 
 int clipsUsingMedia(const Project& project, model::MediaRefId media) {

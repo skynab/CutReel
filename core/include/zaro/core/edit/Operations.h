@@ -782,6 +782,13 @@ struct TransitionSettings {
 /// inside a command.
 [[nodiscard]] Result<CommandPtr> makeImportMedia(model::Project& project, model::MediaRef media);
 
+/// Add a sequence to the project.
+///
+/// The caller builds it -- name, rate, size, any tracks -- with an id from the
+/// project. A project with no sequence open yet opens on this one; otherwise
+/// the one somebody is looking at stays in front.
+[[nodiscard]] Result<CommandPtr> makeAddSequence(model::Project& project, model::Sequence sequence);
+
 /// How many clips, across every sequence, read this file.
 ///
 /// Asked before removing it, so the question "will this change the cut?" is

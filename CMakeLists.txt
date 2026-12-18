@@ -84,6 +84,7 @@ target_include_directories(zaro_notices
 
 add_subdirectory(core)
 add_subdirectory(ui-core)
+add_subdirectory(script)
 add_subdirectory(platform)
 add_subdirectory(tools)
 add_subdirectory(app)
