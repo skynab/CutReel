@@ -490,6 +490,19 @@ void TimelineWidget::undo() {
     update();
 }
 
+void TimelineWidget::afterExternalEdit() {
+    const model::Sequence* seq = sequence();
+    std::erase_if(selection_, [seq](const edit::ClipRef& ref) {
+        const model::Track* track = seq != nullptr ? seq->findTrack(ref.track) : nullptr;
+        return track == nullptr || track->find(ref.clip) == nullptr;
+    });
+    announceSelection();
+    emit edited();
+    // Tracks may have come or gone, which moves every row.
+    emit viewChanged();
+    update();
+}
+
 void TimelineWidget::redo() {
     if (project_ == nullptr || commands_ == nullptr) {
         return;

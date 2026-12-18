@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -27,6 +28,8 @@ struct Context {
     /// Where the undo history stood when the open transaction began, or
     /// nothing when none is open.
     std::optional<std::size_t> transactionStart;
+    /// Bumped whenever the project changes; see `Session::edits`.
+    std::uint64_t edits{0};
 };
 
 using Handler = Json (*)(Context& context, const Params& params);

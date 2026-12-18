@@ -135,6 +135,7 @@ void run(Context& context, Result<edit::CommandPtr> built) {
         context.commands.breakMerge();
     }
     context.commands.execute(context.project, std::move(*built));
+    ++context.edits;
 }
 
 // --- Describing things ------------------------------------------------------
@@ -237,6 +238,7 @@ Json projectOpen(Context& context, const Params& params) {
     // restore snapshots of a project that is not open.
     context.commands.clear();
     context.file = ProjectFile{path, loaded->unknown};
+    ++context.edits;
     return Json::object();
 }
 
@@ -735,10 +737,10 @@ void endTransaction(Context& context, bool keep) {
     if (keep) {
         return;
     }
-    // Back to where it began, however many steps that is. A transaction that
-    // imported media and then cut it is two steps today -- a project edit and
-    // a sequence edit do not fold into one -- and abort has to take both.
+    // Back to where it began. The group made one step of it, but undoing to a
+    // position rather than once means abort cannot be wrong about that.
     while (context.commands.position() > start && context.commands.undo(context.project)) {
+        ++context.edits;
     }
 }
 

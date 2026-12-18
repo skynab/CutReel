@@ -68,6 +68,7 @@
 #include "ProgramMonitor.h"
 #include "ProjectBin.h"
 #include "ScopesPanel.h"
+#include "ScriptServer.h"
 #include "StemsPanel.h"
 #include "SystemMemory.h"
 #include "ThumbnailCache.h"
@@ -109,6 +110,8 @@ PreviewWindow::PreviewWindow(model::Project project, io::LoadedProject loaded, s
     renderCache_.setBudgetBytes(app::renderCacheBudgetBytes());
 
     createPanels();
+    // Before the commands, which name it; it listens only when allowed to.
+    scripts_ = new app::ScriptServer{document_.project(), document_.commands(), this};
 
     // Everything the window can do lives in a menu. It used to live in a
     // row of eighteen buttons under the picture, which was fine while there
@@ -129,6 +132,7 @@ PreviewWindow::PreviewWindow(model::Project project, io::LoadedProject loaded, s
     wireWorkspacePanels();
     buildWindowLayout();
     wireEditingSignals();
+    wireScripts();
     startTimers();
 
     // Last, so that nothing can be let go of over a window that is still being
@@ -1549,6 +1553,71 @@ void PreviewWindow::afterMediaChange() {
     updateTitle();
 }
 
+void PreviewWindow::wireScripts() {
+    connect(scripts_, &app::ScriptServer::edited, this,
+            [this](bool mediaChanged, bool sequencesChanged) {
+                afterScriptEdit(mediaChanged, sequencesChanged);
+            });
+    connect(scripts_, &app::ScriptServer::transactionChanged, this,
+            [this](bool open) { showScriptBusy(open); });
+}
+
+void PreviewWindow::allowScripts(bool on) {
+    QAction* item = actions_.find("allow-scripts");
+    if (Status listening = scripts_->setListening(on); !listening) {
+        // The tick taken back: an item saying scripts can connect while
+        // nothing listens is the one thing this menu must not say.
+        if (item != nullptr) {
+            const QSignalBlocker quiet{item};
+            item->setChecked(false);
+        }
+        app::warn(this, "Scripts", QString::fromStdString(listening.error().message()));
+        return;
+    }
+    if (item != nullptr) {
+        item->setToolTip(on ? "Scripts connect at " + scripts_->fullServerName() : QString{});
+    }
+}
+
+void PreviewWindow::afterScriptEdit(bool mediaChanged, bool sequencesChanged) {
+    if (mediaChanged) {
+        // A file the sources do not know about cannot be drawn, and one they
+        // still hold after an abort took it away should be let go of.
+        afterMediaChange();
+        checkMissingMedia();
+    } else if (sequencesChanged) {
+        bin_->refresh();
+    }
+    // What undo does after it has changed the project under the panels: the
+    // timeline lets go of what is gone and every panel re-reads.
+    timeline_->afterExternalEdit();
+}
+
+void PreviewWindow::showScriptBusy(bool open) {
+    if (!open) {
+        if (scriptBusy_ != nullptr) {
+            scriptBusy_->hide();
+        }
+        return;
+    }
+    if (scriptBusy_ == nullptr) {
+        scriptBusy_ = new QMessageBox{QMessageBox::Information, "Script",
+                                      "A script is making changes. They become one undo step "
+                                      "when it finishes.",
+                                      QMessageBox::NoButton, this};
+        scriptBusy_->addButton("Stop the Script", QMessageBox::RejectRole);
+        scriptBusy_->setWindowModality(Qt::WindowModal);
+        // Stopping is undoing what it has done so far; the script is told
+        // when it next asks for something.
+        connect(scriptBusy_, &QMessageBox::finished, this, [this] {
+            if (scripts_ != nullptr) {
+                scripts_->abortTransaction();
+            }
+        });
+    }
+    scriptBusy_->show();
+}
+
 void PreviewWindow::updateMeters() {
     if (mixer_ == nullptr || liveSequence() == nullptr || !mixer_->isVisible()) {
         return;
@@ -2119,6 +2188,11 @@ void PreviewWindow::newProject() {
 
 void PreviewWindow::adopt(model::Project project, io::LoadedProject loaded, std::string path,
                           bool readOnly) {
+    // A script editing the project that is about to go would go on editing
+    // its replacement, with ids that name nothing in it.
+    if (scripts_ != nullptr) {
+        scripts_->disconnectScript();
+    }
     document_.autosave();
     stop();
     document_.adopt(std::move(project), std::move(loaded), std::move(path));
@@ -2654,6 +2728,7 @@ void PreviewWindow::bindPlaybackActions() {
 }
 
 void PreviewWindow::bindCommands() {
+    actions_.bindToggle("allow-scripts", [this](bool on) { allowScripts(on); });
     actions_.bind("new-project", [this] { newProject(); });
     actions_.bind("open-project", [this] { openDialog(); });
     actions_.bind("save-project", [this] { static_cast<void>(save()); });
@@ -3294,6 +3369,11 @@ void PreviewWindow::restoreWorkspace() {
 
 void PreviewWindow::shutDown() {
     shuttingDown_.store(true, std::memory_order_relaxed);
+    // Before the document, which the server edits: as a child object it would
+    // otherwise outlive it, and abort a script's transaction on a project
+    // that is already gone.
+    delete scripts_;
+    scripts_ = nullptr;
     stop();
     if (waveformThread_.joinable()) {
         waveformThread_.join();

@@ -88,8 +88,8 @@ std::optional<Json> answer(Session::State& state, const Json& request) {
 
 Session::Session(model::Project& project, edit::CommandStack& commands, Prober prober,
                  std::optional<ProjectFile> file)
-    : state_{std::make_unique<State>(State{
-          detail::Context{project, commands, std::move(prober), std::move(file), std::nullopt}})} {}
+    : state_{std::make_unique<State>(State{detail::Context{project, commands, std::move(prober),
+                                                           std::move(file), std::nullopt, 0}})} {}
 
 Session::~Session() = default;
 
@@ -119,6 +119,10 @@ std::string Session::handle(std::string_view request) {
 
 bool Session::anyFailed() const noexcept {
     return state_->anyFailed;
+}
+
+std::uint64_t Session::edits() const noexcept {
+    return state_->context.edits;
 }
 
 bool Session::inTransaction() const noexcept {

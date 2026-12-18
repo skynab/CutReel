@@ -122,6 +122,8 @@ QMenuBar* buildMenuBar(QWidget* parent, ActionRouter& router, const QStringList&
     addItem(router, tools, "tool-hand");
     tools->addSeparator();
     addItem(router, tools, "toggle-snap");
+    tools->addSeparator();
+    addItem(router, tools, "allow-scripts");
 
     QMenu* sequence = bar->addMenu("Sequence");
     addItem(router, sequence, "razor");

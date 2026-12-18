@@ -474,14 +474,32 @@ TEST_CASE("A committed transaction is one undo step", "[script][undo]") {
     CHECK(s.f.sequence().markers().empty());
 }
 
+TEST_CASE("A transaction that imports and places is still one undo step", "[script][undo]") {
+    Scripted s;
+    const model::Project before = s.f.project;
+    const std::size_t position = s.f.stack.position();
+
+    s.ok("transaction.begin");
+    const Json media = s.ok("media.import", {{"path", "/footage/C003.mov"}});
+    s.ok("clips.place", {{"sequence", s.sequence()},
+                         {"track", s.track(s.f.v1)},
+                         {"media", media.at("id")},
+                         {"at", at(0)}});
+    s.ok("transaction.commit");
+
+    CHECK(s.f.stack.position() == position + 1);
+    REQUIRE(s.f.stack.undo(s.f.project));
+    CHECK(s.f.project == before);
+}
+
 TEST_CASE("An aborted transaction leaves the project as it found it", "[script][undo]") {
     Scripted s;
     s.place(0, 50);
     const model::Project before = s.f.project;
 
     s.ok("transaction.begin");
-    // Media and a sequence edit: two kinds of step that do not fold into one,
-    // which abort has to take back all the same.
+    // Media and a sequence edit: a project edit and a sequence edit, which no
+    // merge can combine.
     const Json media = s.ok("media.import", {{"path", "/footage/B002.mov"}});
     s.ok("clips.place", {{"sequence", s.sequence()},
                          {"track", s.track(s.f.v2)},

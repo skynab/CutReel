@@ -142,6 +142,10 @@ public:
     /// so a menu item and a key press are the same action rather than two
     /// implementations of it.
     void undo();
+    /// The project changed under the timeline without it -- a script edited
+    /// it. What undo does afterwards: let go of a selection that names clips
+    /// that are gone, and say the cut changed so every panel re-reads.
+    void afterExternalEdit();
     void redo();
     void razorAtPlayhead();
     void addDissolveAtPlayhead();

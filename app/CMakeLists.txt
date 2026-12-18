@@ -1,4 +1,6 @@
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+# Network is for QLocalServer alone: the socket scripts reach the open project
+# through. Nothing here talks to another machine.
+find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 
 qt_standard_project_setup()
 
@@ -73,6 +75,8 @@ add_library(zaro_app_ui STATIC
     Say.cpp
     ScopesPanel.cpp
     ScopesPanel.h
+    ScriptServer.cpp
+    ScriptServer.h
     SourceMonitor.cpp
     SourceMonitor.h
     StemsPanel.cpp
@@ -169,8 +173,10 @@ target_link_libraries(zaro_app_ui
         zaro::platform_qtext
         zaro::platform_ffmpeg
         zaro::platform_sdl
+        zaro::script
         zaro::warnings
         Qt6::Widgets
+        Qt6::Network
 )
 
 target_include_directories(zaro_app_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

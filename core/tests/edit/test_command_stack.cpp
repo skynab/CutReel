@@ -259,3 +259,36 @@ TEST_CASE("Snapshot cost is proportional to the sequence, not the history", "[ed
     // by exactly these two counts -- so it is gone rather than restated.
     CHECK(perClip < 2 * sizeof(model::Clip));
 }
+
+TEST_CASE("A group is one undo step even when its edits cannot merge", "[edit][undo][merge]") {
+    // An import is a project edit and a cut is a sequence edit, and no merge
+    // can combine the two. A group that split at the first of them would make
+    // "import these and lay them out" two undo steps, or five.
+    Fixture f;
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(0, 50))));
+    const model::Project before = f.project;
+    const std::size_t position = f.stack.position();
+
+    model::MediaRef imported;
+    imported.path = "/media/imported.mov";
+    imported.name = "imported.mov";
+    model::Sequence other{f.project.ids().next<model::SequenceTag>(), "Other", time::rates::fps25};
+    other.setSize(1920, 1080);
+    {
+        edit::CommandStack::Group group{f.stack};
+        REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v2), f.clip(0, 20))));
+        REQUIRE(f.run(edit::makeImportMedia(f.project, imported)));
+        REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(60, 20))));
+        REQUIRE(f.run(edit::makeAddSequence(f.project, std::move(other))));
+    }
+    const model::Project after = f.project;
+
+    CHECK(f.stack.position() == position + 1);
+    CHECK(f.stack.undoDescription() == "Add sequence Other");
+    CHECK(f.stack.snapshotBytes() > 0);
+
+    REQUIRE(f.stack.undo(f.project));
+    CHECK(f.project == before);
+    REQUIRE(f.stack.redo(f.project));
+    CHECK(f.project == after);
+}

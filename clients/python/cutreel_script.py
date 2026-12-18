@@ -1,5 +1,7 @@
 """Drive a CutReel project from Python.
 
+Headless, against a project file:
+
     from cutreel_script import Session, frames
 
     with Session("cut.cutreel", new=True, save=True) as cut:
@@ -7,12 +9,17 @@
                             width=1920, height=1080)["sequence"]
         ...
 
-A Session runs `cutreel-script` and talks JSON-RPC 2.0 to it, one request a
-line over its stdin and stdout. The methods, their parameters and their errors
-are the catalogue's, not this module's: `cut.call("api.methods")` lists them,
-and core/tests/script/contract.json in the repository is the copy a version
-promises. This module only carries requests, so it does not change when the
-catalogue grows.
+Or live, against the project open in the editor, once Tools > Allow Scripts to
+Connect is on:
+
+    with Session.connect() as cut:
+        print(cut.call("project.describe"))
+
+Either way it is JSON-RPC 2.0, one request a line. The methods, their
+parameters and their errors are the catalogue's, not this module's:
+`cut.call("api.methods")` lists them, and core/tests/script/contract.json in
+the repository is the copy a version promises. This module only carries
+requests, so it does not change when the catalogue grows.
 
 Standard library only, so it can be copied next to a script and used as is.
 """
@@ -23,11 +30,16 @@ import contextlib
 import json
 import os
 import shutil
+import socket
 import subprocess
+import sys
+import tempfile
 from fractions import Fraction
 from typing import Any, Iterator, Optional
 
-__all__ = ["Session", "ScriptError", "frames", "seconds", "find_executable"]
+__all__ = ["Session", "ScriptError", "frames", "seconds", "find_executable", "socket_path"]
+
+DEFAULT_SOCKET = "cutreel-scripts"
 
 
 class ScriptError(Exception):
@@ -72,13 +84,104 @@ def find_executable() -> str:
     return found
 
 
+def socket_path(name: Optional[str] = None) -> str:
+    """Where the editor listens for scripts, as this platform names it.
+
+    `name` defaults to $CUTREEL_SOCKET, then to "cutreel-scripts" -- the same
+    order the editor reads them in. On Windows it is a named pipe; elsewhere a
+    socket, unless `name` is already a full path: in this account's runtime
+    folder on Linux, where the temporary folder is shared by every account,
+    and in the temporary folder otherwise.
+    """
+    name = name or os.environ.get("CUTREEL_SOCKET") or DEFAULT_SOCKET
+    if os.name == "nt":
+        return name if name.startswith("\\\\") else "\\\\.\\pipe\\" + name
+    if os.path.isabs(name):
+        return name
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if sys.platform.startswith("linux") and runtime:
+        return os.path.join(runtime, name)
+    return os.path.join(tempfile.gettempdir(), name)
+
+
+class _Process:
+    """Requests carried to a cutreel-script process over its stdin and stdout."""
+
+    def __init__(self, args: list) -> None:
+        # stderr is left alone: it is where the tool talks to a person.
+        self._process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def send(self, data: bytes) -> None:
+        assert self._process.stdin is not None
+        self._process.stdin.write(data)
+        self._process.stdin.flush()
+
+    def receive(self) -> bytes:
+        assert self._process.stdout is not None
+        return self._process.stdout.readline()
+
+    def close(self) -> int:
+        assert self._process.stdin is not None
+        self._process.stdin.close()
+        return self._process.wait()
+
+    def abandon(self) -> int:
+        self._process.kill()
+        return self._process.wait()
+
+
+class _Stream:
+    """Requests carried to the editor over its local socket."""
+
+    def __init__(self, path: str) -> None:
+        self._buffer = b""
+        if os.name == "nt":
+            # A named pipe opens like a file. Unbuffered, so a read returns
+            # what has arrived rather than waiting to fill a block.
+            self._pipe = open(path, "r+b", buffering=0)
+            self._socket = None
+        else:
+            self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._socket.connect(path)
+            self._pipe = None
+
+    def send(self, data: bytes) -> None:
+        if self._socket is not None:
+            self._socket.sendall(data)
+        else:
+            self._pipe.write(data)
+
+    def receive(self) -> bytes:
+        while b"\n" not in self._buffer:
+            chunk = self._socket.recv(65536) if self._socket is not None else self._pipe.read(65536)
+            if not chunk:
+                break
+            self._buffer += chunk
+        line, newline, rest = self._buffer.partition(b"\n")
+        self._buffer = rest
+        return line + newline
+
+    def close(self) -> int:
+        # The editor undoes a transaction left open, so closing is never
+        # keeping half of one.
+        (self._socket or self._pipe).close()
+        return 0
+
+    def abandon(self) -> int:
+        return self.close()
+
+
 class Session:
     """One script's conversation with one project.
 
-    `project` is the .cutreel file to open. With `new`, it is a file to be made:
-    the project starts empty and is written there when saved. With `save`, the
-    project is saved when the session closes -- but only if every request
-    succeeded, so a script that fails halfway leaves the file as it was.
+    `Session(project)` runs cutreel-script on a .cutreel file. With `new`, it is
+    a file to be made: the project starts empty and is written there when
+    saved. With `save`, the project is saved when the session closes -- but only
+    if every request succeeded, so a script that fails halfway leaves the file
+    as it was.
+
+    `Session.connect()` talks to the editor instead, and edits whatever project
+    it has open.
     """
 
     def __init__(self, project: Optional[str] = None, *, new: bool = False,
@@ -90,8 +193,21 @@ class Session:
             args.append("--new")
         if save:
             args.append("--save")
-        # stderr is left alone: it is where the tool talks to a person.
-        self._process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self._start(_Process(args))
+
+    @classmethod
+    def connect(cls, name: Optional[str] = None) -> "Session":
+        """A session with the project open in the editor.
+
+        The editor has to be allowing scripts, and takes one at a time: a
+        second gets a ScriptError with the code "invalid-state".
+        """
+        session = cls.__new__(cls)
+        session._start(_Stream(socket_path(name)))
+        return session
+
+    def _start(self, transport) -> None:
+        self._transport = transport
         self._next_id = 0
         self.returncode: Optional[int] = None
 
@@ -101,13 +217,10 @@ class Session:
         request = {"jsonrpc": "2.0", "id": self._next_id, "method": method}
         if params:
             request["params"] = params
-        line = json.dumps(request, ensure_ascii=False) + "\n"
-        assert self._process.stdin is not None and self._process.stdout is not None
-        self._process.stdin.write(line.encode("utf-8"))
-        self._process.stdin.flush()
-        answer = self._process.stdout.readline()
+        self._transport.send((json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8"))
+        answer = self._transport.receive()
         if not answer:
-            raise ScriptError(method, "closed", "cutreel-script ended without answering")
+            raise ScriptError(method, "closed", "the editor ended the session without answering")
         reply = json.loads(answer.decode("utf-8"))
         if "error" in reply:
             error = reply["error"]
@@ -127,22 +240,19 @@ class Session:
         self.call("transaction.commit")
 
     def close(self) -> int:
-        """End the session and say how cutreel-script finished: 0 if every
-        request succeeded (and, with `save`, the project was saved)."""
+        """End the session. Headless, says how cutreel-script finished: 0 if
+        every request succeeded (and, with `save`, the project was saved)."""
         if self.returncode is None:
-            assert self._process.stdin is not None
-            self._process.stdin.close()
-            self.returncode = self._process.wait()
+            self.returncode = self._transport.close()
         return self.returncode
-
-    def __enter__(self) -> "Session":
-        return self
 
     def abandon(self) -> None:
         """End the session without saving, whatever `save` said."""
         if self.returncode is None:
-            self._process.kill()
-            self.returncode = self._process.wait()
+            self.returncode = self._transport.abandon()
+
+    def __enter__(self) -> "Session":
+        return self
 
     def __exit__(self, kind, value, traceback) -> None:
         if kind is not None:

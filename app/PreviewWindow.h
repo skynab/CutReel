@@ -144,6 +144,7 @@ class MixerPanel;
 class ProgramMonitor;
 class ProjectBin;
 class ScopesPanel;
+class ScriptServer;
 class StemsPanel;
 class ThumbnailCache;
 class TimelineWidget;
@@ -213,6 +214,9 @@ public:
     [[nodiscard]] app::MixerPanel* mixer() const { return mixer_; }
     [[nodiscard]] app::ChannelPanel* channel() const { return channel_; }
     [[nodiscard]] app::DeliverPanel* deliver() const { return deliver_; }
+    /// Where scripts reach the open project. Listening only once somebody
+    /// allows it, from the Tools menu.
+    [[nodiscard]] app::ScriptServer* scripts() const { return scripts_; }
     [[nodiscard]] render::AudioSource& media() { return *media_; }
     [[nodiscard]] render::SourceFrameProvider* frames() { return media_.get(); }
     [[nodiscard]] render::FrameSource& frameSource() { return *media_; }
@@ -738,6 +742,10 @@ private:
     void bindCommands();
 
     void buildMenus();
+    void wireScripts();
+    void allowScripts(bool on);
+    void afterScriptEdit(bool mediaChanged, bool sequencesChanged);
+    void showScriptBusy(bool open);
 
     /// The Window menu, filled in twice: `buildMenus` makes it (and the Help
     /// menu beside it) before the docks exist, and `buildDockMenuActions`
@@ -1115,6 +1123,11 @@ private:
     app::MixerPanel* mixer_{nullptr};
     QTimer* meterTimer_{nullptr};
     app::ProjectBin* bin_{nullptr};
+    app::ScriptServer* scripts_{nullptr};
+    /// Up while a script's transaction is open. Window-modal, so nothing can be
+    /// edited by hand into the middle of it -- an edit made then would land in
+    /// the script's undo step, and stopping the script would take it away.
+    QMessageBox* scriptBusy_{nullptr};
     app::GalleryPanel* gallery_{nullptr};
     app::LoudnessPanel* loudness_{nullptr};
     app::FrameThumb* thumb_{nullptr};

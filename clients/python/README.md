@@ -28,6 +28,29 @@ leaves the file as it was.
 
 `cutreel-script` is found on the `PATH`, or wherever `CUTREEL_SCRIPT` says.
 
+## The open project
+
+`Session.connect()` talks to the editor instead, and edits whatever project it
+has open. Turn on Tools > Allow Scripts to Connect first.
+
+```python
+with Session.connect() as cut:
+    sequence = cut.call("project.describe")["activeSequence"]
+    with cut.transaction():
+        cut.call("markers.add", sequence=sequence, at=frames(50, 25), name="Look here")
+```
+
+Each call, or each transaction, is one step in the editor's undo history.
+While a transaction is open the editor takes no edits by hand, and its notice
+can stop the script, which undoes what the transaction had done. One script
+connects at a time. `project.open` and `project.save` are the editor's to do,
+so they are refused here.
+
+The editor listens at `cutreel-scripts`: a named pipe on Windows, a socket in
+the account's runtime folder on Linux, and in the temporary folder on macOS.
+Set `CUTREEL_SOCKET` to choose another name, for both the editor and the
+script.
+
 ## Examples
 
 Run from the repository root:

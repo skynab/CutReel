@@ -71,6 +71,9 @@ constexpr std::array kActions{
     ActionInfo{"tool-slip", "Slip Tool", "Tools", "Y"},
     ActionInfo{"tool-hand", "Hand Tool", "Tools", "H"},
     ActionInfo{"toggle-snap", "Snapping", "Tools", "S"},
+    // Off until somebody turns it on, and no key: a script reaching the open
+    // project is a thing to decide, not to do by accident.
+    ActionInfo{"allow-scripts", "Allow Scripts to Connect", "Tools", ""},
 
     // --- Sequence -----------------------------------------------------------
     ActionInfo{"razor", "Razor at Playhead", "Sequence", "Ctrl+K"},

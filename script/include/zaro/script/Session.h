@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -81,6 +82,11 @@ public:
 
     /// Whether any request so far was answered with an error.
     [[nodiscard]] bool anyFailed() const noexcept;
+
+    /// How many times this session has changed the project: an edit, an
+    /// abort that undid some, an open. A host compares it before and after a
+    /// request to know whether there is anything to redraw.
+    [[nodiscard]] std::uint64_t edits() const noexcept;
 
     [[nodiscard]] bool inTransaction() const noexcept;
     /// Close an open transaction and undo everything done inside it. For a

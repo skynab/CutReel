@@ -49,6 +49,10 @@ public:
     /// selected clips is five different keys and one gesture, and undoing it a
     /// clip at a time is not what anybody meant by it.
     ///
+    /// One step even when what it gathers cannot merge -- an import and a cut,
+    /// or edits to two sequences. Those are kept side by side inside the step
+    /// and undone together, last first.
+    ///
     /// Safe to nest -- only the outermost one opens and closes the step -- and
     /// safe around an operation that fails and executes nothing, which simply
     /// contributes no command to the group.

@@ -25,6 +25,7 @@ add_executable(zaro_app_tests
     test_playback.cpp
     test_titles_and_captions.cpp
     test_media_management.cpp
+    test_scripting.cpp
     test_project_lifecycle.cpp
     test_gpu_orientation.cpp
 )

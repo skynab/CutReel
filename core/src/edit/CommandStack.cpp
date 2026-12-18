@@ -1,8 +1,67 @@
 #include "zaro/core/edit/CommandStack.h"
 
+#include <memory>
+#include <utility>
+#include <vector>
+
 #include "zaro/core/Check.h"
 
 namespace zaro::edit {
+namespace {
+
+/// Several commands that are undone and redone as one step.
+///
+/// What a group becomes when what it gathered cannot merge: a project edit --
+/// an import, a new sequence -- beside a sequence edit, or edits to two
+/// sequences. Each keeps its own snapshots, so each still restores exactly
+/// what it changed; they are simply walked together, forwards to redo and
+/// backwards to undo.
+class StepGroup final : public Command {
+public:
+    StepGroup(CommandPtr first, CommandPtr second) {
+        parts_.push_back(std::move(first));
+        parts_.push_back(std::move(second));
+    }
+
+    void add(CommandPtr next) { parts_.push_back(std::move(next)); }
+
+    void apply(model::Project& project) override {
+        for (const CommandPtr& part : parts_) {
+            part->apply(project);
+        }
+    }
+    void revert(model::Project& project) override {
+        for (auto it = parts_.rbegin(); it != parts_.rend(); ++it) {
+            (*it)->revert(project);
+        }
+    }
+
+    /// The latest part's, as a merged command takes its newest description.
+    [[nodiscard]] std::string description() const override { return parts_.back()->description(); }
+    [[nodiscard]] bool mergeWith(const Command& newer) override {
+        return parts_.back()->mergeWith(newer);
+    }
+
+    [[nodiscard]] const std::vector<CommandPtr>& parts() const noexcept { return parts_; }
+
+private:
+    std::vector<CommandPtr> parts_;
+};
+
+std::size_t bytesOf(const Command& command) {
+    if (const auto* sequenceCommand = dynamic_cast<const SequenceCommand*>(&command)) {
+        return sequenceCommand->snapshotBytes();
+    }
+    std::size_t bytes = 0;
+    if (const auto* group = dynamic_cast<const StepGroup*>(&command)) {
+        for (const CommandPtr& part : group->parts()) {
+            bytes += bytesOf(*part);
+        }
+    }
+    return bytes;
+}
+
+}  // namespace
 
 void CommandStack::execute(model::Project& project, CommandPtr command) {
     ZARO_CHECK(command != nullptr, "executing a null command");
@@ -30,6 +89,22 @@ void CommandStack::execute(model::Project& project, CommandPtr command) {
         // project did. If the saved state was this position, it no longer is:
         // without this, dragging a value that merges would leave the project
         // reading as unmodified while it had changed.
+        if (savedKnown_ && savedPosition_ == position_) {
+            savedKnown_ = false;
+        }
+        return;
+    }
+    if (joinsGroup && !commands_.empty()) {
+        // The group's step could not take it in -- an import beside a cut,
+        // say, which no merge can combine. It goes into the same step all the
+        // same, beside what is there: a group that split in two at the first
+        // edit of another kind would be a group in name only.
+        if (auto* group = dynamic_cast<StepGroup*>(commands_.back().get())) {
+            group->add(std::move(command));
+        } else {
+            commands_.back() =
+                std::make_unique<StepGroup>(std::move(commands_.back()), std::move(command));
+        }
         if (savedKnown_ && savedPosition_ == position_) {
             savedKnown_ = false;
         }
@@ -138,9 +213,7 @@ bool CommandStack::isModified() const noexcept {
 std::size_t CommandStack::snapshotBytes() const {
     std::size_t bytes = 0;
     for (const CommandPtr& command : commands_) {
-        if (const auto* sequenceCommand = dynamic_cast<const SequenceCommand*>(command.get())) {
-            bytes += sequenceCommand->snapshotBytes();
-        }
+        bytes += bytesOf(*command);
     }
     return bytes;
 }

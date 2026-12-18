@@ -1,6 +1,6 @@
 # ADR-015: Scripting is a JSON protocol, and only its catalogue is promised
 
-**Status:** accepted; phase 1 implemented
+**Status:** accepted; phases 1 and 2 implemented
 **Date:** 2026-12-17
 
 ## Context
@@ -42,14 +42,33 @@ minor number when the change only adds, the major number otherwise.
 - Errors carry a name from a fixed list (`not-found`, `invalid-params`,
   `invalid-state`, ...) in `data.code`, beside the JSON-RPC number.
 
-**Scripts run in their own process.** The first transport is `cutreel-script`, a
-headless tool that reads requests from stdin and answers on stdout. The app
-will listen on a local socket, off by default, once the headless contract has
-proved itself. No interpreter ships with the program. Python is served by a
-small client in `clients/python/` using only the standard library, and any
-other language can write the same JSON lines. An embedded language stays
-possible later, as another way into the same catalogue rather than a second
-contract.
+**Scripts run in their own process.** There are two ways to reach the
+catalogue, and they share every line of it:
+
+- `cutreel-script`, a headless tool that reads requests from stdin and answers
+  on stdout, against a project file.
+- The open project in the editor, over a local socket (`app::ScriptServer`): a
+  named pipe on Windows, a socket elsewhere, called `cutreel-scripts` unless
+  `CUTREEL_SOCKET` says otherwise. On Linux the socket goes in the account's
+  runtime folder rather than `/tmp`, which every account shares.
+
+The socket is off until Tools > Allow Scripts to Connect turns it on, and that
+item stays ticked while scripts can connect. Only this user's account can
+connect, and only one script at a time: two would share one undo history.
+`project.open` and `project.save` are not offered there, because the window
+owns the file.
+
+No interpreter ships with the program. Python is served by a small client in
+`clients/python/` using only the standard library, and any other language can
+write the same JSON lines. An embedded language stays possible later, as
+another way into the same catalogue rather than a second contract.
+
+**While a script's transaction is open, the editor takes no hand edits.** A
+window-modal notice says a script is busy. An edit made by hand then would land
+in the script's undo step, and an abort would take it away. The notice's Stop
+the Script button aborts the transaction, and the script hears about it when it
+next commits. A script that disconnects mid-transaction is aborted the same
+way.
 
 **Every scripted edit is undoable.** Outside a transaction each call is its own
 undo step, even an edit that would merge during a drag. `transaction.begin` and
@@ -66,11 +85,11 @@ transaction, undoes everything since `begin`.
   are not part of this design.
 - The program ships no interpreter runtime, so there is nothing extra to package,
   sign or notarise on three platforms. A script that crashes cannot take the app
-  down with it.
-- A transaction that both imports media and edits a sequence is two undo steps
-  today: a project edit and a sequence edit do not fold into one. `abort` takes
-  back both. Making it one step is phase 2's work, before the app's socket
-  ships.
+  down with it. The app links Qt Network for `QLocalServer`, and for nothing
+  that talks to another machine.
+- A transaction that both imports media and edits a sequence is one undo step,
+  like any other: `CommandStack::Group` keeps edits it cannot merge side by side
+  inside its one step, so a project edit and a sequence edit no longer split it.
 - Sequences had no operation that created them; `edit::makeAddSequence` was
   added for `sequences.create`.
 
