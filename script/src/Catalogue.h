@@ -34,8 +34,8 @@ struct Context {
     std::uint64_t edits{0};
     /// The session's renders, or null where it cannot render.
     Jobs* jobs{nullptr};
-    /// The editor's actions, or empty where there is no editor.
-    ActionRunner actions;
+    /// The editor, or empty functions where there is none.
+    Editor editor;
 };
 
 using Handler = Json (*)(Context& context, const Params& params);

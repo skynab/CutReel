@@ -129,8 +129,8 @@ void Session::setRenderer(Renderer renderer, Wake wake) {
     state_->context.jobs = state_->jobs.get();
 }
 
-void Session::setActions(ActionRunner run) {
-    state_->context.actions = std::move(run);
+void Session::setEditor(Editor editor) {
+    state_->context.editor = std::move(editor);
 }
 
 std::vector<std::string> Session::takeNotifications() {

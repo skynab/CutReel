@@ -1235,9 +1235,11 @@ TEST_CASE("actions.list is the catalogue's actions a script may run", "[script][
     // Headless, there is nothing to run them in.
     CHECK(listed.at("runnable") == false);
 
-    s.session.setActions([](std::string_view) -> Result<std::vector<script::ActionMessage>> {
+    script::Editor editor;
+    editor.run = [](std::string_view) -> Result<std::vector<script::ActionMessage>> {
         return std::vector<script::ActionMessage>{};
-    });
+    };
+    s.session.setEditor(std::move(editor));
     CHECK(s.ok("actions.list").at("runnable") == true);
 }
 
@@ -1246,7 +1248,8 @@ TEST_CASE("actions.run runs what a script may, and hands back what it said", "[s
     CHECK(s.fails("actions.run", {{"action", "razor"}}) == "unsupported");
 
     std::vector<std::string> ran;
-    s.session.setActions([&](std::string_view id) -> Result<std::vector<script::ActionMessage>> {
+    script::Editor editor;
+    editor.run = [&](std::string_view id) -> Result<std::vector<script::ActionMessage>> {
         ran.emplace_back(id);
         if (id == "add-marker") {
             // An action edits the way the window does: on the same history.
@@ -1264,7 +1267,8 @@ TEST_CASE("actions.run runs what a script may, and hands back what it said", "[s
         }
         return std::vector<script::ActionMessage>{
             {"Copy", "Select a clip on the timeline first.", false}};
-    });
+    };
+    s.session.setEditor(std::move(editor));
 
     const Json copied = s.ok("actions.run", {{"action", "copy-clips"}});
     REQUIRE(copied.at("messages").size() == 1);
@@ -1286,4 +1290,96 @@ TEST_CASE("actions.run runs what a script may, and hands back what it said", "[s
     CHECK(s.f.sequence().markers().size() == 1);
     s.ok("transaction.abort");
     CHECK(s.f.sequence().markers().empty());
+}
+
+// --- The editor's playhead and selection --------------------------------------
+
+namespace {
+
+/// An editor that keeps a playhead and a selection and does nothing else.
+struct FakeEditor {
+    struct State {
+        model::SequenceId sequence;
+        time::RationalTime playhead;
+        std::vector<edit::ClipRef> selection;
+        int moves{0};
+        int selects{0};
+    };
+    std::shared_ptr<State> state = std::make_shared<State>();
+
+    void install(script::Session& session, model::SequenceId sequence) const {
+        state->sequence = sequence;
+        state->playhead = time::RationalTime{0, time::rates::fps25};
+        script::Editor editor;
+        editor.view = [state = state] {
+            return script::EditorView{state->sequence, state->playhead, state->selection};
+        };
+        editor.setPlayhead = [state = state](const time::RationalTime& at) {
+            state->playhead = at;
+            ++state->moves;
+        };
+        editor.select = [state = state](const std::vector<edit::ClipRef>& clips) {
+            state->selection = clips;
+            ++state->selects;
+        };
+        session.setEditor(std::move(editor));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Only the editor has a playhead and a selection", "[script][editor]") {
+    Scripted s;
+    CHECK(s.fails("editor.describe") == "unsupported");
+    CHECK(s.fails("editor.setPlayhead", {{"at", at(0)}}) == "unsupported");
+    CHECK(s.fails("editor.select") == "unsupported");
+}
+
+TEST_CASE("A script puts the editor's playhead on a frame, exactly", "[script][editor]") {
+    Scripted s;
+    FakeEditor fake;
+    fake.install(s.session, s.f.sequenceId);
+    s.place(0, 100);
+
+    const Json described = s.ok("editor.describe");
+    CHECK(described.at("sequence") == s.sequence());
+    CHECK(described.at("playhead") == at(0));
+    CHECK(described.at("selection") == Json::array());
+
+    // Two seconds at 24 is frame fifty at 25, and the reply says where it is.
+    const Json moved = s.ok("editor.setPlayhead", {{"at", at(48, "24")}});
+    CHECK(moved.at("playhead") == at(50));
+    CHECK(fake.state->playhead == time::RationalTime{50, time::rates::fps25});
+
+    // The last frame is the last with a picture; anywhere else is refused
+    // rather than moved, as is a time between frames.
+    CHECK(s.ok("editor.setPlayhead", {{"at", at(99)}}).at("playhead") == at(99));
+    CHECK(s.fails("editor.setPlayhead", {{"at", at(100)}}) == "invalid-params");
+    CHECK(s.fails("editor.setPlayhead", {{"at", at(-1)}}) == "invalid-params");
+    CHECK(s.fails("editor.setPlayhead", {{"at", at(1, "24")}}) == "invalid-params");
+    CHECK(fake.state->moves == 2);
+    CHECK(fake.state->playhead == time::RationalTime{99, time::rates::fps25});
+}
+
+TEST_CASE("A script selects exactly the clips it names", "[script][editor]") {
+    Scripted s;
+    FakeEditor fake;
+    fake.install(s.session, s.f.sequenceId);
+    const std::string first = s.place(0, 25);
+    const std::string second = s.place(50, 25, s.f.v2);
+
+    const Json picked = s.ok("editor.select", {{"clips", Json::array({second, first, second})}});
+    CHECK(picked.at("selection") == Json::array({second, first}));
+    REQUIRE(fake.state->selection.size() == 2);
+    // Handed over with the tracks they are on, the one named first first.
+    CHECK(fake.state->selection.at(0).track == s.f.v2);
+    CHECK(fake.state->selection.at(1).track == s.f.v1);
+
+    // A clip that is not in the editor's sequence selects nothing at all.
+    CHECK(s.fails("editor.select", {{"clips", Json::array({first, "clip-999"})}}) == "not-found");
+    CHECK(fake.state->selects == 1);
+    CHECK(s.fails("editor.select", {{"clips", Json::array()}}) == "invalid-params");
+
+    CHECK(s.ok("editor.select").at("selection") == Json::array());
+    CHECK(fake.state->selection.empty());
 }

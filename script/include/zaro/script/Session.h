@@ -22,10 +22,12 @@
 
 #include "zaro/core/Error.h"
 #include "zaro/core/edit/CommandStack.h"
+#include "zaro/core/edit/Operations.h"
 #include "zaro/core/io/ProjectIo.h"
 #include "zaro/core/media/MediaInfo.h"
 #include "zaro/core/model/Ids.h"
 #include "zaro/core/model/Project.h"
+#include "zaro/core/time/RationalTime.h"
 
 namespace zaro::script {
 
@@ -35,7 +37,7 @@ struct ApiVersion {
     int major{0};
     int minor{0};
 };
-inline constexpr ApiVersion kApiVersion{1, 2};
+inline constexpr ApiVersion kApiVersion{1, 3};
 
 /// What `media.import` reads a file with.
 ///
@@ -137,6 +139,30 @@ struct ActionMessage {
 /// has already checked the id is one a script may run.
 using ActionRunner = std::function<Result<std::vector<ActionMessage>>(std::string_view id)>;
 
+/// What an action acts on: where the editor is and what is picked in it.
+struct EditorView {
+    /// The sequence the editor shows, which its playhead is on.
+    model::SequenceId sequence;
+    time::RationalTime playhead;
+    /// The clips selected, the one the inspector names first.
+    std::vector<edit::ClipRef> selection;
+};
+
+/// The editor, for the methods only it can answer: its actions, its playhead
+/// and its selection. An action works as its keystroke would, at the playhead
+/// and on the selection, so a script that is to use one has to be able to put
+/// both where it wants them first.
+///
+/// The catalogue checks everything before it calls these: a playhead on one of
+/// the sequence's frames, clips that are in it. The host only does it.
+struct Editor {
+    ActionRunner run;
+    std::function<EditorView()> view;
+    std::function<void(const time::RationalTime& at)> setPlayhead;
+    /// Select exactly these, the first as the one named first; none clears it.
+    std::function<void(const std::vector<edit::ClipRef>& clips)> select;
+};
+
 /// One script's conversation with one project.
 ///
 /// The project and its undo history belong to the caller, and every edit goes
@@ -158,8 +184,9 @@ public:
     /// render's thread says a notification is waiting; see `Wake`.
     void setRenderer(Renderer renderer, Wake wake);
 
-    /// Let the session run the editor's actions, through `actions.run`.
-    void setActions(ActionRunner run);
+    /// Let the session reach the editor: `actions.run` and the `editor.`
+    /// methods. Only a session in the editor has one.
+    void setEditor(Editor editor);
 
     /// One request in -- a JSON-RPC 2.0 request, notification or batch -- and
     /// its reply out, as one line of JSON with no newline.

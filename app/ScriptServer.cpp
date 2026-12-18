@@ -75,8 +75,8 @@ ScriptServer::~ScriptServer() {
     }
 }
 
-void ScriptServer::setActionRunner(script::ActionRunner run) {
-    actions_ = std::move(run);
+void ScriptServer::setEditor(script::Editor editor) {
+    editor_ = std::move(editor);
 }
 
 Status ScriptServer::setListening(bool on, const QString& name) {
@@ -160,9 +160,7 @@ void ScriptServer::accept() {
         session_->setRenderer(script::ffmpegRenderer(), [this] {
             QMetaObject::invokeMethod(this, &ScriptServer::sendNotifications, Qt::QueuedConnection);
         });
-        if (actions_) {
-            session_->setActions(actions_);
-        }
+        session_->setEditor(editor_);
         connect(socket_, &QLocalSocket::readyRead, this, &ScriptServer::readRequests);
         connect(socket_, &QLocalSocket::disconnected, this, &ScriptServer::dropScript);
         emit scriptChanged(true);

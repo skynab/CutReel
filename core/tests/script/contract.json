@@ -1,7 +1,7 @@
 {
   "version": {
     "major": 1,
-    "minor": 2
+    "minor": 3
   },
   "methods": [
     {
@@ -1134,6 +1134,45 @@
         }
       ],
       "returns": "{messages: [{title, text, warning}]}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "editor.describe",
+      "since": "1.3",
+      "stable": true,
+      "summary": "Which sequence the editor shows, where its playhead is, and which clips are selected. Only in the editor.",
+      "params": [],
+      "returns": "{sequence, playhead, selection: [clip]}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "editor.setPlayhead",
+      "since": "1.3",
+      "stable": true,
+      "summary": "Put the editor's playhead on a frame of the sequence it shows, where actions.run acts.",
+      "params": [
+        {
+          "name": "at",
+          "type": "time",
+          "required": true
+        }
+      ],
+      "returns": "{sequence, playhead, selection}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "editor.select",
+      "since": "1.3",
+      "stable": true,
+      "summary": "Select exactly these clips of the sequence the editor shows, the first as the one named first; none clears the selection.",
+      "params": [
+        {
+          "name": "clips",
+          "type": "ids:clip",
+          "required": false
+        }
+      ],
+      "returns": "{sequence, playhead, selection}",
       "needsProjectFile": false
     }
   ],

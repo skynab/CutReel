@@ -1108,7 +1108,8 @@ Json actionsList(Context& context, const Params& /*params*/) {
                                    {"category", std::string{action.category}}});
         }
     }
-    return Json{{"actions", std::move(actions)}, {"runnable", static_cast<bool>(context.actions)}};
+    return Json{{"actions", std::move(actions)},
+                {"runnable", static_cast<bool>(context.editor.run)}};
 }
 
 Json actionsRun(Context& context, const Params& params) {
@@ -1121,14 +1122,14 @@ Json actionsRun(Context& context, const Params& params) {
         refusedAs("unsupported", id + " is not one a script may run: it asks something first, "
                                       "or does what a script must not; actions.list has the rest");
     }
-    if (!context.actions) {
+    if (!context.editor.run) {
         refusedAs("unsupported", "only the editor has actions to run");
     }
     // Its own undo step, as every call outside a transaction is.
     if (!context.transactionStart) {
         context.commands.breakMerge();
     }
-    auto ran = context.actions(id);
+    auto ran = context.editor.run(id);
     if (!ran) {
         refused(ran.error());
     }
@@ -1138,6 +1139,62 @@ Json actionsRun(Context& context, const Params& params) {
             Json{{"title", message.title}, {"text", message.text}, {"warning", message.warning}});
     }
     return Json{{"messages", std::move(messages)}};
+}
+
+// --- editor -----------------------------------------------------------------
+
+const Editor& editorOf(Context& context) {
+    if (!context.editor.view || !context.editor.setPlayhead || !context.editor.select) {
+        refusedAs("unsupported", "only the editor has a playhead and a selection");
+    }
+    return context.editor;
+}
+
+Json describeView(const EditorView& view) {
+    Json selection = Json::array();
+    for (const edit::ClipRef& each : view.selection) {
+        selection.push_back(encode(Kind::Clip, each.clip));
+    }
+    return Json{{"sequence", encode(Kind::Sequence, view.sequence)},
+                {"playhead", encodeTime(view.playhead)},
+                {"selection", std::move(selection)}};
+}
+
+Json editorDescribe(Context& context, const Params& /*params*/) {
+    return describeView(editorOf(context).view());
+}
+
+Json editorSetPlayhead(Context& context, const Params& params) {
+    const Editor& editor = editorOf(context);
+    const Sequence& sequence = sequenceIn(context, editor.view().sequence);
+    const RationalTime at = timelineTime(sequence, params, "at");
+    // On a frame there is a picture of: the last is one before the end. The
+    // window would move a playhead put anywhere else, and a script told one
+    // place and left at another has been rounded without being asked.
+    const std::int64_t last = std::max<std::int64_t>(0, sequence.duration().frames() - 1);
+    if (at.frames() < 0 || at.frames() > last) {
+        invalidParams("\"at\" is off the sequence: its frames run from 0 to " +
+                      std::to_string(last));
+    }
+    editor.setPlayhead(at);
+    return describeView(editor.view());
+}
+
+Json editorSelect(Context& context, const Params& params) {
+    const Editor& editor = editorOf(context);
+    const Sequence& sequence = sequenceIn(context, editor.view().sequence);
+    std::vector<edit::ClipRef> wanted;
+    if (params.has("clips")) {
+        for (const model::ClipId id : params.clips("clips")) {
+            const edit::ClipRef found = clipIn(sequence, id);
+            if (std::none_of(wanted.begin(), wanted.end(),
+                             [&](const edit::ClipRef& each) { return each.clip == id; })) {
+                wanted.push_back(found);
+            }
+        }
+    }
+    editor.select(wanted);
+    return describeView(editor.view());
 }
 
 // --- The table --------------------------------------------------------------
@@ -1263,10 +1320,13 @@ constexpr ParamSpec kRenderParams[]{kSequence,
                                     {"replace", "boolean", false}};
 constexpr ParamSpec kJobParams[]{{"job", "id:job", true}};
 constexpr ParamSpec kRunActionParams[]{{"action", "string", true}};
+constexpr ParamSpec kPlayheadParams[]{{"at", "time", true}};
+constexpr ParamSpec kSelectParams[]{{"clips", "ids:clip", false}};
 
 constexpr ApiVersion v1_0{1, 0};
 constexpr ApiVersion v1_1{1, 1};
 constexpr ApiVersion v1_2{1, 2};
+constexpr ApiVersion v1_3{1, 3};
 constexpr std::span<const ParamSpec> kNoParams{};
 
 const std::array kMethods{
@@ -1404,6 +1464,19 @@ const std::array kMethods{
            "Run one of the editor's actions as its keystroke would: at the playhead, on the "
            "selection. What it would have shown in a message box comes back instead.",
            kRunActionParams, "{messages: [{title, text, warning}]}", false, actionsRun},
+
+    Method{"editor.describe", v1_3,
+           "Which sequence the editor shows, where its playhead is, and which clips are selected. "
+           "Only in the editor.",
+           kNoParams, "{sequence, playhead, selection: [clip]}", false, editorDescribe},
+    Method{"editor.setPlayhead", v1_3,
+           "Put the editor's playhead on a frame of the sequence it shows, where actions.run "
+           "acts.",
+           kPlayheadParams, "{sequence, playhead, selection}", false, editorSetPlayhead},
+    Method{"editor.select", v1_3,
+           "Select exactly these clips of the sequence the editor shows, the first as the one "
+           "named first; none clears the selection.",
+           kSelectParams, "{sequence, playhead, selection}", false, editorSelect},
 };
 
 /// A notification: sent to the script, never answered.

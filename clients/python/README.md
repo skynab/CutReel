@@ -60,7 +60,20 @@ with Session.connect() as cut:
 ```
 
 An action works as its keystroke would, at the playhead and on the selection.
-What it would have shown in a message box comes back as a list instead.
+What it would have shown in a message box comes back as a list instead. A
+script puts both where it wants them first:
+
+```python
+with Session.connect() as cut:
+    cut.call("editor.setPlayhead", at=frames(120, 25))
+    cut.run_action("add-title")              # a title at frame 120
+    cut.call("editor.select", clips=["clip-42"])
+    cut.run_action("title-fade-in")
+    print(cut.call("editor.describe"))       # sequence, playhead, selection
+```
+
+The playhead goes on a frame of the sequence the editor shows, or is refused;
+`editor.select` with no clips clears the selection.
 
 ## Rendering
 

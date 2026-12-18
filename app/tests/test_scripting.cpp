@@ -20,6 +20,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <QWidget>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -508,4 +509,78 @@ TEST_CASE("A script renders from the editor, and a render it leaves is stopped",
     }
     zaro::app::testing::discard(folder);
     std::printf("  scripts: a render over the socket; one left behind stopped\n");
+}
+
+TEST_CASE("A script puts the playhead and the selection where an action is to act",
+          "[gui][scripts]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const ScriptsOn listening{window};
+    Script script{listening.scripts->fullServerName()};
+    auto* timeline = window.timeline();
+    const zaro::time::RationalTime position = window.position();
+
+    const auto& sequence = *window.sequence();
+    const QString rate = QString::fromStdString(sequence.frameRate().toString());
+    if (sequence.duration().frames() < 10) {
+        failf("the test sequence is too short to put a playhead in\n");
+    }
+
+    // The playhead, then an action that acts at it.
+    const QJsonObject moved = script.ok("editor.setPlayhead", {{"at", frameAt(7, rate)}});
+    if (window.position().frames() != 7 ||
+        moved.value("playhead").toObject().value("frames").toInt() != 7) {
+        failf("editor.setPlayhead left the editor's playhead at frame %lld\n",
+              static_cast<long long>(window.position().frames()));
+    }
+    const std::size_t markers = window.sequence()->markers().size();
+    script.ok("actions.run", {{"action", "add-marker"}});
+    const auto& after = window.sequence()->markers();
+    const bool atSeven = std::any_of(after.begin(), after.end(), [](const auto& marker) {
+        return marker.range.start().frames() == 7;
+    });
+    if (after.size() != markers + 1 || !atSeven) {
+        failf("add-marker, after the script put the playhead at 7, did not mark frame 7\n");
+    }
+
+    // The selection, then an action that acts on it.
+    const zaro::model::Track* track = nullptr;
+    for (const auto& each : sequence.videoTracks()) {
+        if (!each.clips().empty()) {
+            track = &each;
+            break;
+        }
+    }
+    if (track == nullptr) {
+        failf("the test sequence has no clip to select\n");
+    }
+    const zaro::model::ClipId clip = track->clips().front().id;
+    const zaro::model::TrackId trackId = track->id();
+    const QString clipId = QStringLiteral("clip-%1").arg(clip.value());
+    const QJsonObject picked = script.ok("editor.select", {{"clips", QJsonArray{clipId}}});
+    if (timeline->selection().size() != 1 || timeline->selection().front().clip != clip ||
+        picked.value("selection").toArray() != QJsonArray{clipId}) {
+        failf("editor.select did not leave exactly the clip it named selected\n");
+    }
+    // None named clears it, here while a clip is selected.
+    script.ok("editor.select");
+    if (!timeline->selection().empty() ||
+        !script.ok("editor.describe").value("selection").toArray().isEmpty()) {
+        failf("editor.select with no clips left something selected\n");
+    }
+    script.ok("editor.select", {{"clips", QJsonArray{clipId}}});
+    script.ok("actions.run", {{"action", "delete-selected"}});
+    if (window.sequence()->findTrack(trackId)->find(clip) != nullptr) {
+        failf("delete-selected did not take away the clip the script selected\n");
+    }
+
+    while (window.commands().canUndo()) {
+        window.commands().undo(window.project());
+    }
+    timeline->afterExternalEdit();
+    window.setPosition(position);
+    QApplication::processEvents();
+    script.close();
+    pumpUntil([&] { return !listening.scripts->hasScript(); });
+    std::printf("  scripts: a marker at the script's playhead, its selection deleted\n");
 }

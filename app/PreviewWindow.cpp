@@ -1554,23 +1554,44 @@ void PreviewWindow::afterMediaChange() {
 }
 
 void PreviewWindow::wireScripts() {
+    script::Editor editor;
     // As its keystroke would, and with what it would have said in a box
     // handed back instead: nobody at the editor asked to be shown it, and
     // the script cannot dismiss it.
-    scripts_->setActionRunner(
-        [this](std::string_view id) -> Result<std::vector<script::ActionMessage>> {
-            app::Listening listening;
-            if (!trigger(std::string{id})) {
-                return Error{ErrorCode::Unsupported,
-                             std::string{id} + " does nothing in this window"};
+    editor.run = [this](std::string_view id) -> Result<std::vector<script::ActionMessage>> {
+        app::Listening listening;
+        if (!trigger(std::string{id})) {
+            return Error{ErrorCode::Unsupported, std::string{id} + " does nothing in this window"};
+        }
+        std::vector<script::ActionMessage> said;
+        for (const app::Said& each : listening.take()) {
+            said.push_back(script::ActionMessage{each.title.toStdString(), each.text.toStdString(),
+                                                 each.warning});
+        }
+        return said;
+    };
+    editor.view = [this] {
+        return script::EditorView{sequenceId_, position_, timeline_->selection()};
+    };
+    // Stopped first, as stepping a frame stops it: a playhead put somewhere
+    // while playing would be somewhere else by the time anything acted there.
+    editor.setPlayhead = [this](const time::RationalTime& at) {
+        stop();
+        setPosition(at);
+    };
+    editor.select = [this](const std::vector<edit::ClipRef>& clips) {
+        // Everything let go of first -- clips, a track, a transition -- so what
+        // is left selected is what the script named and nothing else.
+        timeline_->selectTransition({}, {});
+        for (std::size_t i = 0; i < clips.size(); ++i) {
+            if (i == 0) {
+                timeline_->selectOnly(clips[i].track, clips[i].clip);
+            } else {
+                timeline_->selectAlso(clips[i].track, clips[i].clip);
             }
-            std::vector<script::ActionMessage> said;
-            for (const app::Said& each : listening.take()) {
-                said.push_back(script::ActionMessage{each.title.toStdString(),
-                                                     each.text.toStdString(), each.warning});
-            }
-            return said;
-        });
+        }
+    };
+    scripts_->setEditor(std::move(editor));
     connect(scripts_, &app::ScriptServer::edited, this,
             [this](bool mediaChanged, bool sequencesChanged) {
                 afterScriptEdit(mediaChanged, sequencesChanged);

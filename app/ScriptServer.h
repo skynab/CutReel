@@ -36,10 +36,10 @@ public:
     ScriptServer(model::Project& project, edit::CommandStack& commands, QObject* parent = nullptr);
     ~ScriptServer() override;
 
-    /// How `actions.run` reaches the window's actions. Given to every script
-    /// that connects from now on; without one, scripts are told the editor
-    /// has none.
-    void setActionRunner(script::ActionRunner run);
+    /// How scripts reach the window: its actions, its playhead and its
+    /// selection. Given to every script that connects from now on; without
+    /// it, scripts are told the editor has none of them.
+    void setEditor(script::Editor editor);
 
     /// Start listening for a script, or stop and drop the one connected.
     ///
@@ -94,7 +94,7 @@ private:
     edit::CommandStack& commands_;
     QLocalServer* server_{nullptr};
     QLocalSocket* socket_{nullptr};
-    script::ActionRunner actions_;
+    script::Editor editor_;
     std::unique_ptr<script::Session> session_;
     QByteArray pending_;
     bool reading_{false};

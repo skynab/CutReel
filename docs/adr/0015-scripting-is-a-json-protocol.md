@@ -102,6 +102,13 @@ box is returned to the script instead. The ids of the scriptable ones are part
 of the contract, so taking one off the list is a breaking change. Only the
 editor has actions; headless, `actions.run` is refused.
 
+An action acts where the playhead is and on what is selected, so a script
+puts both there first: `editor.setPlayhead` and `editor.select`, with
+`editor.describe` to read them. The playhead goes on one of the shown
+sequence's frames, from the first to the last with a picture, or is refused;
+selected clips must be in that sequence. These change no project, so they make
+no undo step. Like actions, they are the editor's alone.
+
 ## Consequences
 
 - `Operations.h`, the model and the file format stay free to change. A change
