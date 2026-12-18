@@ -1,8 +1,18 @@
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -11,6 +21,7 @@
 
 #include "zaro/core/edit/Operations.h"
 #include "zaro/script/Session.h"
+#include "zaro/ui/Actions.h"
 
 #include "ModelFixtures.h"
 
@@ -809,4 +820,470 @@ TEST_CASE("A transition's kind and range", "[script][transitions]") {
         described.at("sequences").at(0).at("tracks").at(0).at("transitions").at(0);
     CHECK(transition.at("kind") == "push");
     CHECK(transition.at("direction") == "left");
+}
+
+// --- Rendering --------------------------------------------------------------
+
+namespace {
+
+/// A renderer that writes the file it is given a line at a time, says so a
+/// frame at a time, and remembers what it was asked. `hold` keeps a render
+/// waiting after its first frame, for a test that has to do something while
+/// one is running.
+struct FakeRenderer {
+    struct Shared {
+        std::mutex mutex;
+        std::vector<script::RenderSpec> asked;
+        /// How many clips the project it was handed had, read after the hold.
+        std::vector<std::size_t> clipsSeen;
+        std::atomic<bool> hold{false};
+        std::atomic<bool> started{false};
+        std::optional<Error> failWith;
+        std::optional<Error> notReady;
+        std::atomic<int> prepared{0};
+        std::atomic<int> wakes{0};
+    };
+    std::shared_ptr<Shared> shared = std::make_shared<Shared>();
+
+    [[nodiscard]] script::Renderer renderer() const {
+        script::Renderer out;
+        out.prepare = [shared = shared]() -> Status {
+            ++shared->prepared;
+            if (shared->notReady) {
+                return *shared->notReady;
+            }
+            return {};
+        };
+        out.render = [shared = shared](
+                         const model::Project& project, const script::RenderSpec& spec,
+                         const std::function<void(const script::RenderUpdate&)>& onUpdate,
+                         const std::function<bool()>& keepGoing,
+                         script::RenderReport& report) -> Status {
+            {
+                const std::lock_guard lock{shared->mutex};
+                shared->asked.push_back(spec);
+            }
+            shared->started = true;
+            std::ofstream file{spec.path, std::ios::binary};
+            file << "partial";
+            for (std::int64_t frame = 1; frame <= spec.frameCount; ++frame) {
+                if (!keepGoing()) {
+                    return Error{ErrorCode::Cancelled, "stopped"};
+                }
+                onUpdate(script::RenderUpdate{frame, spec.frameCount, 0.0});
+                while (frame == 1 && shared->hold && keepGoing()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+                }
+            }
+            {
+                const model::Sequence* sequence = project.findSequence(spec.sequence);
+                std::size_t clips = 0;
+                for (const model::Track& track : sequence->videoTracks()) {
+                    clips += track.clips().size();
+                }
+                const std::lock_guard lock{shared->mutex};
+                shared->clipsSeen.push_back(clips);
+            }
+            if (shared->failWith) {
+                return *shared->failWith;
+            }
+            file << "done";
+            report.framesEncoded = spec.frameCount;
+            report.copyReason = "made up";
+            return {};
+        };
+        return out;
+    }
+
+    void install(script::Session& session) const {
+        session.setRenderer(renderer(), [shared = shared] { ++shared->wakes; });
+    }
+};
+
+/// A folder of its own for one test's renders, gone afterwards.
+struct Scratch {
+    std::filesystem::path root;
+    Scratch() {
+        static int counter = 0;
+        root = std::filesystem::temp_directory_path() /
+               ("zaro-script-render-" + std::to_string(++counter));
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+    }
+    ~Scratch() {
+        std::error_code code;
+        std::filesystem::remove_all(root, code);
+    }
+    [[nodiscard]] std::string path(const std::string& name) const {
+        return (root / name).generic_string();
+    }
+    [[nodiscard]] std::vector<std::string> files() const {
+        std::vector<std::string> out;
+        for (const auto& each : std::filesystem::directory_iterator{root}) {
+            out.push_back(each.path().filename().string());
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+};
+
+std::string contents(const std::string& path) {
+    std::ifstream in{path, std::ios::binary};
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+/// Wait for every render to end, then what they said.
+std::vector<Json> settle(script::Session& session) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{20};
+    while (session.rendering()) {
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    std::vector<Json> out;
+    for (const std::string& line : session.takeNotifications()) {
+        out.push_back(Json::parse(line));
+    }
+    return out;
+}
+
+void waitUntil(const std::atomic<bool>& flag) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{20};
+    while (!flag) {
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+}
+
+/// The notification the contract declares under `name`.
+Json declaredNotification(const std::string& name) {
+    const Json contract = Json::parse(script::contract());
+    for (const Json& each : contract.at("notifications")) {
+        if (each.at("name") == name) {
+            return each;
+        }
+    }
+    FAIL("the contract declares no notification called " << name);
+    return {};
+}
+
+/// Whether a notification says what the contract says it does: a JSON-RPC
+/// notification, every parameter declared, every required one there.
+void checkAgainstContract(const Json& said) {
+    INFO(said.dump());
+    CHECK(said.at("jsonrpc") == "2.0");
+    CHECK_FALSE(said.contains("id"));
+    const Json declared = declaredNotification(said.at("method").get<std::string>());
+    std::set<std::string> names;
+    for (const Json& param : declared.at("params")) {
+        const std::string name = param.at("name").get<std::string>();
+        names.insert(name);
+        if (param.at("required").get<bool>()) {
+            CHECK(said.at("params").contains(name));
+            CHECK_FALSE(said.at("params").value(name, Json()).is_null());
+        }
+    }
+    for (const auto& [key, value] : said.at("params").items()) {
+        INFO(key);
+        CHECK(names.count(key) == 1);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("A render is a job that renders a copy, and says how it went", "[script][render]") {
+    Scripted s;
+    FakeRenderer fake;
+    fake.install(s.session);
+    Scratch scratch;
+    s.place(0, 30);
+    fake.shared->hold = true;
+
+    const std::string target = scratch.path("cut.mov");
+    const Json started = s.ok("render.start", {{"sequence", s.sequence()}, {"path", target}});
+    CHECK(started.at("job") == "job-1");
+    CHECK(started.at("frames") == 30);
+    CHECK(fake.shared->prepared == 1);
+
+    // Editing goes on while it renders, and does not reach the render: it is
+    // of the project as it was asked for.
+    waitUntil(fake.shared->started);
+    CHECK(s.session.rendering());
+    CHECK(s.ok("render.status", {{"job", "job-1"}}).at("state") == "rendering");
+    const std::string clip = s.ok("project.describe")
+                                 .at("sequences")
+                                 .at(0)
+                                 .at("tracks")
+                                 .at(0)
+                                 .at("clips")
+                                 .at(0)
+                                 .at("id")
+                                 .get<std::string>();
+    s.ok("clips.remove", {{"sequence", s.sequence()}, {"clips", Json::array({clip})}});
+    fake.shared->hold = false;
+
+    const std::vector<Json> said = settle(s.session);
+    REQUIRE(said.size() >= 2);
+    CHECK(said.front().at("method") == "render.progress");
+    CHECK(said.front().at("params").at("job") == "job-1");
+    const Json& finished = said.back();
+    CHECK(finished.at("method") == "render.finished");
+    CHECK(finished.at("params").at("state") == "done");
+    CHECK(finished.at("params").at("path") == target);
+    CHECK(finished.at("params").at("error").is_null());
+    CHECK(finished.at("params").at("framesEncoded") == 30);
+    for (const Json& each : said) {
+        checkAgainstContract(each);
+    }
+    CHECK(fake.shared->wakes >= 2);
+    CHECK(s.session.takeNotifications().empty());
+
+    // Written beside the target under another name, with the same extension,
+    // and moved over it at the end: only the finished file is left.
+    REQUIRE(fake.shared->asked.size() == 1);
+    const script::RenderSpec& spec = fake.shared->asked.front();
+    CHECK(spec.path != target);
+    CHECK(std::filesystem::path{spec.path}.extension() == ".mov");
+    CHECK(spec.startFrame == 0);
+    CHECK(spec.frameCount == 30);
+    CHECK(spec.sequence == s.f.sequenceId);
+    CHECK(fake.shared->clipsSeen == std::vector<std::size_t>{1});
+    CHECK(contents(target) == "partialdone");
+    CHECK(scratch.files() == std::vector<std::string>{"cut.mov"});
+
+    const Json status = s.ok("render.status", {{"job", "job-1"}});
+    CHECK(status.at("state") == "done");
+    CHECK(status.at("framesDone") == 30);
+    CHECK_FALSE(s.session.anyFailed());
+}
+
+TEST_CASE("A render's range is the sequence's own frames, exactly", "[script][render]") {
+    Scripted s;
+    FakeRenderer fake;
+    fake.install(s.session);
+    Scratch scratch;
+
+    // Nothing on the timeline is nothing to render.
+    CHECK(s.fails("render.start", {{"sequence", s.sequence()}, {"path", scratch.path("a.mov")}}) ==
+          "invalid-state");
+
+    s.place(0, 100);
+    const auto start = [&](const Json& range) {
+        Json params{{"sequence", s.sequence()}, {"path", scratch.path("a.mov")}, {"replace", true}};
+        params.update(range);
+        return s.call("render.start", params);
+    };
+    // Two seconds at 24 is fifty frames at 25.
+    const Json converted = start({{"start", at(24, "24")}, {"end", at(48, "24")}});
+    REQUIRE(converted.contains("result"));
+    CHECK(converted.at("result").at("frames") == 25);
+    // Twenty-five frames in no time at all are not twenty-five lines: a
+    // render says how it is going at most ten times a second.
+    const std::vector<Json> said = settle(s.session);
+    const auto progress = std::count_if(said.begin(), said.end(), [](const Json& each) {
+        return each.at("method") == "render.progress";
+    });
+    CHECK(progress >= 1);
+    CHECK(progress <= 2);
+    REQUIRE(fake.shared->asked.size() == 1);
+    CHECK(fake.shared->asked.front().startFrame == 25);
+    CHECK(fake.shared->asked.front().frameCount == 25);
+
+    // One frame at 24 falls between two at 25.
+    CHECK(start({{"end", at(1, "24")}}).at("error").at("data").at("code") == "invalid-params");
+    CHECK(start({{"start", at(-1)}}).at("error").at("data").at("code") == "invalid-params");
+    CHECK(start({{"end", at(101)}}).at("error").at("data").at("code") == "invalid-params");
+    CHECK(start({{"start", at(50)}, {"end", at(50)}}).at("error").at("data").at("code") ==
+          "invalid-params");
+    CHECK(start({{"width", -2}}).at("error").at("data").at("code") == "invalid-params");
+    CHECK(start({{"path", ""}}).at("error").at("data").at("code") == "invalid-params");
+    CHECK(fake.shared->asked.size() == 1);
+}
+
+TEST_CASE("A render writes over a file only when told to, and a failed one leaves it be",
+          "[script][render]") {
+    Scripted s;
+    FakeRenderer fake;
+    fake.install(s.session);
+    Scratch scratch;
+    s.place(0, 10);
+    const std::string target = scratch.path("cut.mp4");
+    std::ofstream{target, std::ios::binary} << "old";
+
+    fake.shared->failWith = Error{ErrorCode::Unsupported, "no such encoder"};
+    s.ok("render.start", {{"sequence", s.sequence()}, {"path", target}, {"replace", true}});
+    const std::vector<Json> failed = settle(s.session);
+    REQUIRE_FALSE(failed.empty());
+    const Json& end = failed.back().at("params");
+    CHECK(end.at("state") == "failed");
+    CHECK(end.at("error").at("code") == "unsupported");
+    CHECK(end.at("error").at("message") == "no such encoder");
+    checkAgainstContract(failed.back());
+    CHECK(contents(target) == "old");
+    CHECK(scratch.files() == std::vector<std::string>{"cut.mp4"});
+    CHECK(s.ok("render.status", {{"job", "job-1"}}).at("error").at("code") == "unsupported");
+    // A failed render is a failed script, as a failed request is: nothing
+    // else here has failed yet.
+    CHECK(s.session.anyFailed());
+
+    CHECK(s.fails("render.start", {{"sequence", s.sequence()}, {"path", target}}) ==
+          "already-exists");
+    CHECK_FALSE(s.session.rendering());
+
+    fake.shared->failWith.reset();
+    s.ok("render.start", {{"sequence", s.sequence()}, {"path", target}, {"replace", true}});
+    CHECK(settle(s.session).back().at("params").at("state") == "done");
+    CHECK(contents(target) == "partialdone");
+    CHECK(scratch.files() == std::vector<std::string>{"cut.mp4"});
+}
+
+TEST_CASE("A render can be called off, queued or running, and leaves nothing", "[script][render]") {
+    Scripted s;
+    FakeRenderer fake;
+    fake.install(s.session);
+    Scratch scratch;
+    s.place(0, 10);
+    fake.shared->hold = true;
+
+    s.ok("render.start", {{"sequence", s.sequence()}, {"path", scratch.path("a.mov")}});
+    s.ok("render.start", {{"sequence", s.sequence()}, {"path", scratch.path("b.mov")}});
+    waitUntil(fake.shared->started);
+    // One at a time, in the order asked.
+    CHECK(s.ok("render.status", {{"job", "job-2"}}).at("state") == "queued");
+
+    s.ok("render.cancel", {{"job", "job-2"}});
+    s.ok("render.cancel", {{"job", "job-1"}});
+    const std::vector<Json> said = settle(s.session);
+
+    std::vector<std::pair<std::string, std::string>> ends;
+    for (const Json& each : said) {
+        if (each.at("method") == "render.finished") {
+            ends.emplace_back(each.at("params").at("job").get<std::string>(),
+                              each.at("params").at("state").get<std::string>());
+        }
+    }
+    CHECK(ends == std::vector<std::pair<std::string, std::string>>{{"job-2", "cancelled"},
+                                                                   {"job-1", "cancelled"}});
+    CHECK(fake.shared->asked.size() == 1);
+    CHECK(scratch.files().empty());
+    // Called off is not failed.
+    CHECK_FALSE(s.session.anyFailed());
+
+    CHECK(s.fails("render.cancel", {{"job", "job-1"}}) == "invalid-state");
+    CHECK(s.fails("render.status", {{"job", "job-9"}}) == "not-found");
+    CHECK(s.fails("render.status", {{"job", "clip-1"}}) == "invalid-params");
+}
+
+TEST_CASE("A session that goes away stops its render and leaves nothing", "[script][render]") {
+    Scratch scratch;
+    FakeRenderer fake;
+    fake.shared->hold = true;
+    {
+        Scripted s;
+        fake.install(s.session);
+        s.place(0, 10);
+        s.ok("render.start", {{"sequence", s.sequence()}, {"path", scratch.path("a.mov")}});
+        waitUntil(fake.shared->started);
+    }
+    CHECK(scratch.files().empty());
+}
+
+TEST_CASE("A session renders only with a renderer, and only once it is ready", "[script][render]") {
+    Scratch scratch;
+    {
+        Scripted s;
+        s.place(0, 10);
+        CHECK(s.fails("render.start", {{"sequence", s.sequence()},
+                                       {"path", scratch.path("a.mov")}}) == "unsupported");
+        CHECK(s.fails("render.status", {{"job", "job-1"}}) == "not-found");
+        CHECK(s.session.takeNotifications().empty());
+    }
+    {
+        Scripted s;
+        FakeRenderer fake;
+        fake.shared->notReady = Error{ErrorCode::Io, "no font engine"};
+        fake.install(s.session);
+        s.place(0, 10);
+        CHECK(s.fails("render.start",
+                      {{"sequence", s.sequence()}, {"path", scratch.path("a.mov")}}) == "io");
+        CHECK_FALSE(s.session.rendering());
+        CHECK(fake.shared->asked.empty());
+    }
+}
+
+// --- Actions ----------------------------------------------------------------
+
+TEST_CASE("actions.list is the catalogue's actions a script may run", "[script][actions]") {
+    std::vector<std::string> scriptable;
+    for (const ui::ActionInfo& action : ui::allActions()) {
+        if (action.scriptable) {
+            scriptable.emplace_back(action.id);
+        }
+    }
+    REQUIRE_FALSE(scriptable.empty());
+
+    Scripted s;
+    const Json listed = s.ok("actions.list");
+    std::vector<std::string> ids;
+    for (const Json& each : listed.at("actions")) {
+        ids.push_back(each.at("id").get<std::string>());
+        CHECK_FALSE(each.at("label").get<std::string>().empty());
+    }
+    CHECK(ids == scriptable);
+    CHECK(Json::parse(script::contract()).at("actions") == Json(scriptable));
+    // Headless, there is nothing to run them in.
+    CHECK(listed.at("runnable") == false);
+
+    s.session.setActions([](std::string_view) -> Result<std::vector<script::ActionMessage>> {
+        return std::vector<script::ActionMessage>{};
+    });
+    CHECK(s.ok("actions.list").at("runnable") == true);
+}
+
+TEST_CASE("actions.run runs what a script may, and hands back what it said", "[script][actions]") {
+    Scripted s;
+    CHECK(s.fails("actions.run", {{"action", "razor"}}) == "unsupported");
+
+    std::vector<std::string> ran;
+    s.session.setActions([&](std::string_view id) -> Result<std::vector<script::ActionMessage>> {
+        ran.emplace_back(id);
+        if (id == "add-marker") {
+            // An action edits the way the window does: on the same history.
+            auto added = edit::makeAddMarker(s.f.project, s.f.sequenceId,
+                                             time::RationalTime{10, time::rates::fps25},
+                                             time::RationalTime{0, time::rates::fps25}, "Here");
+            if (!added) {
+                return added.error();
+            }
+            s.f.stack.execute(s.f.project, std::move(*added));
+            return std::vector<script::ActionMessage>{};
+        }
+        if (id == "zoom-in") {
+            return Error{ErrorCode::Unsupported, "zoom-in does nothing in this window"};
+        }
+        return std::vector<script::ActionMessage>{
+            {"Copy", "Select a clip on the timeline first.", false}};
+    });
+
+    const Json copied = s.ok("actions.run", {{"action", "copy-clips"}});
+    REQUIRE(copied.at("messages").size() == 1);
+    CHECK(copied.at("messages").at(0) == Json{{"title", "Copy"},
+                                              {"text", "Select a clip on the timeline first."},
+                                              {"warning", false}});
+
+    // Never handed to the host: not ones a script may run, or not actions at all.
+    CHECK(s.fails("actions.run", {{"action", "undo"}}) == "unsupported");
+    CHECK(s.fails("actions.run", {{"action", "export-sequence"}}) == "unsupported");
+    CHECK(s.fails("actions.run", {{"action", "no-such-thing"}}) == "not-found");
+    CHECK(s.fails("actions.run", {{"action", "zoom-in"}}) == "unsupported");
+    CHECK(ran == std::vector<std::string>{"copy-clips", "zoom-in"});
+
+    // Inside a transaction an action's edit is part of the script's step, and
+    // goes when it is aborted.
+    s.ok("transaction.begin");
+    s.ok("actions.run", {{"action", "add-marker"}});
+    CHECK(s.f.sequence().markers().size() == 1);
+    s.ok("transaction.abort");
+    CHECK(s.f.sequence().markers().empty());
 }

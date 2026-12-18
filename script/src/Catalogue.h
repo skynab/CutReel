@@ -19,6 +19,8 @@
 
 namespace zaro::script::detail {
 
+class Jobs;
+
 /// What a method runs against.
 struct Context {
     model::Project& project;
@@ -30,6 +32,10 @@ struct Context {
     std::optional<std::size_t> transactionStart;
     /// Bumped whenever the project changes; see `Session::edits`.
     std::uint64_t edits{0};
+    /// The session's renders, or null where it cannot render.
+    Jobs* jobs{nullptr};
+    /// The editor's actions, or empty where there is no editor.
+    ActionRunner actions;
 };
 
 using Handler = Json (*)(Context& context, const Params& params);
@@ -53,6 +59,12 @@ struct Method {
 
 /// `api.methods`' answer: every method, with its parameters.
 [[nodiscard]] Json describeMethods();
+
+/// Every notification a session sends, with its parameters.
+[[nodiscard]] Json describeNotifications();
+
+/// The ids of every action a script may run, in the catalogue's order.
+[[nodiscard]] Json describeActions();
 
 /// Close the open transaction: keep what it did, or undo all of it.
 void endTransaction(Context& context, bool keep);

@@ -18,11 +18,13 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "zaro/core/Error.h"
 #include "zaro/core/edit/CommandStack.h"
 #include "zaro/core/io/ProjectIo.h"
 #include "zaro/core/media/MediaInfo.h"
+#include "zaro/core/model/Ids.h"
 #include "zaro/core/model/Project.h"
 
 namespace zaro::script {
@@ -33,7 +35,7 @@ struct ApiVersion {
     int major{0};
     int minor{0};
 };
-inline constexpr ApiVersion kApiVersion{1, 1};
+inline constexpr ApiVersion kApiVersion{1, 2};
 
 /// What `media.import` reads a file with.
 ///
@@ -56,6 +58,85 @@ struct ProjectFile {
     std::shared_ptr<const io::UnknownFields> unknown;
 };
 
+// --- Rendering ----------------------------------------------------------------
+
+/// One render, as the catalogue hands it to the host: frames on the sequence's
+/// own rate, and the file to write. The catalogue has checked all of it.
+struct RenderSpec {
+    model::SequenceId sequence;
+    /// Where to write. Not the path the script named: a render is written
+    /// beside it under another name and moved over it only once it has
+    /// finished, so a failed one never leaves a file that looks complete, nor
+    /// takes away the one that was there.
+    std::string path;
+    std::int64_t startFrame{0};
+    std::int64_t frameCount{0};
+    bool audio{true};
+    /// Copy the source's packets where the render is a piece of one file with
+    /// nothing done to it.
+    bool allowCopy{true};
+    /// Encoder names; empty picks from the container.
+    std::string videoCodec;
+    std::string audioCodec;
+    /// Picture bits per second; zero leaves it to the encoder.
+    std::int64_t videoBitRate{0};
+    /// The size to write; zero for both keeps the sequence's.
+    std::int32_t width{0};
+    std::int32_t height{0};
+};
+
+struct RenderUpdate {
+    std::int64_t framesDone{0};
+    std::int64_t framesTotal{0};
+    double elapsedSeconds{0.0};
+};
+
+/// What the encoder says it did, for the script to be told.
+struct RenderReport {
+    std::int64_t framesEncoded{0};
+    /// Text layers drawn as nothing, for want of a font engine.
+    std::int64_t textLayersSkipped{0};
+    bool copied{false};
+    /// Why it was or was not a copy, in words.
+    std::string copyReason;
+};
+
+/// How a host renders. This library links no encoder: the host hands one in.
+struct Renderer {
+    /// Run on the session's own thread when a render is asked for, before it
+    /// is queued: for what has to be made there and nowhere else, such as a
+    /// font engine. An error refuses the render. Empty is always ready.
+    std::function<Status()> prepare;
+    /// Render a copy of the project. Run on a thread of the session's, never
+    /// two at once; `onUpdate` may be called as often as every frame, and
+    /// `keepGoing` polled as often, which returning false from should stop it
+    /// with a `Cancelled` error.
+    std::function<Status(const model::Project& project, const RenderSpec& spec,
+                         const std::function<void(const RenderUpdate&)>& onUpdate,
+                         const std::function<bool()>& keepGoing, RenderReport& report)>
+        render;
+};
+
+/// Called from a render's thread when a notification is waiting. Safe to call
+/// from any thread, and quick: all it should do is arrange for the host to call
+/// `Session::takeNotifications` on the session's own thread.
+using Wake = std::function<void()>;
+
+// --- Actions ------------------------------------------------------------------
+
+/// What an action would have shown in a message box, given to the script
+/// instead.
+struct ActionMessage {
+    std::string title;
+    std::string text;
+    /// A warning rather than information.
+    bool warning{false};
+};
+
+/// How a host runs an action by id. Only the editor has actions; the catalogue
+/// has already checked the id is one a script may run.
+using ActionRunner = std::function<Result<std::vector<ActionMessage>>(std::string_view id)>;
+
 /// One script's conversation with one project.
 ///
 /// The project and its undo history belong to the caller, and every edit goes
@@ -73,6 +154,13 @@ public:
     Session(Session&&) = delete;
     Session& operator=(Session&&) = delete;
 
+    /// Let the session render, through `render.start`. `wake` is how a
+    /// render's thread says a notification is waiting; see `Wake`.
+    void setRenderer(Renderer renderer, Wake wake);
+
+    /// Let the session run the editor's actions, through `actions.run`.
+    void setActions(ActionRunner run);
+
     /// One request in -- a JSON-RPC 2.0 request, notification or batch -- and
     /// its reply out, as one line of JSON with no newline.
     ///
@@ -80,12 +168,27 @@ public:
     /// what the protocol says makes it one.
     [[nodiscard]] std::string handle(std::string_view request);
 
-    /// Whether any request so far was answered with an error.
-    [[nodiscard]] bool anyFailed() const noexcept;
+    /// What the session has to say that nobody asked for -- a render's
+    /// progress and its end -- as lines of JSON-RPC notifications, oldest
+    /// first. Taken once: a second call has only what arrived since.
+    ///
+    /// Call it on the session's thread, after writing the reply to the request
+    /// just handled: a render's notifications then always follow the reply
+    /// that started it.
+    [[nodiscard]] std::vector<std::string> takeNotifications();
+
+    /// Whether a render is queued or under way. Destroying the session stops
+    /// any that are, and waits for them.
+    [[nodiscard]] bool rendering() const;
+
+    /// Whether any request so far was answered with an error, or any render
+    /// failed. A render stopped by `render.cancel` has not failed.
+    [[nodiscard]] bool anyFailed() const;
 
     /// How many times this session has changed the project: an edit, an
     /// abort that undid some, an open. A host compares it before and after a
-    /// request to know whether there is anything to redraw.
+    /// request to know whether there is anything to redraw. An action's edits
+    /// are the host's own, and it redraws for them itself; they are not counted.
     [[nodiscard]] std::uint64_t edits() const noexcept;
 
     [[nodiscard]] bool inTransaction() const noexcept;
@@ -105,7 +208,8 @@ private:
 };
 
 /// The whole contract as indented JSON: the version, every method with its
-/// parameters, and every error code. Indented so a change to it reads as a
+/// parameters, every notification, the actions a script may run, and every
+/// error code. Indented so a change to it reads as a
 /// diff.
 ///
 /// What the contract test compares against its checked-in copy, and what

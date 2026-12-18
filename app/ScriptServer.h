@@ -36,6 +36,11 @@ public:
     ScriptServer(model::Project& project, edit::CommandStack& commands, QObject* parent = nullptr);
     ~ScriptServer() override;
 
+    /// How `actions.run` reaches the window's actions. Given to every script
+    /// that connects from now on; without one, scripts are told the editor
+    /// has none.
+    void setActionRunner(script::ActionRunner run);
+
     /// Start listening for a script, or stop and drop the one connected.
     ///
     /// Starting fails when another program -- another CutReel, usually --
@@ -80,11 +85,16 @@ private:
     void accept();
     void readRequests();
     void dropScript();
+    /// Write what the session has to say unasked: a render's progress and
+    /// its end. On this thread, after any reply, so a render is never heard
+    /// of before the reply that started it.
+    void sendNotifications();
 
     model::Project& project_;
     edit::CommandStack& commands_;
     QLocalServer* server_{nullptr};
     QLocalSocket* socket_{nullptr};
+    script::ActionRunner actions_;
     std::unique_ptr<script::Session> session_;
     QByteArray pending_;
     bool reading_{false};

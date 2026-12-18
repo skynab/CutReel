@@ -1,7 +1,7 @@
 # ADR-015: Scripting is a JSON protocol, and only its catalogue is promised
 
-**Status:** accepted; phases 1 and 2 implemented
-**Date:** 2026-12-17
+**Status:** accepted; phases 1 to 3 implemented
+**Date:** 2026-12-17, phase 3 on 2026-12-18
 
 ## Context
 
@@ -75,6 +75,33 @@ undo step, even an edit that would merge during a drag. `transaction.begin` and
 `commit` fold several calls into one step; `abort`, or input that ends inside a
 transaction, undoes everything since `begin`.
 
+**A render is a job, and says how it goes in notifications.** `render.start`
+copies the project, queues a render of it and answers at once with a job id.
+The session renders on a thread of its own, one job at a time, while the
+script goes on calling. `render.progress` (at most ten a second) and
+`render.finished` arrive as JSON-RPC notifications, and `render.status` and
+`render.cancel` look after a job. Both transports write every line on one
+thread, after the reply in hand, so a job is never heard of before the reply
+that started it. The library links no encoder: the host hands it a renderer,
+the export dialog's own (`zaro::script_render`). A render is written beside
+the file it was asked for and moved over it only once complete, so a failed
+or cancelled one leaves nothing that looks finished and takes nothing away. It
+will not write over a file unless the call says `replace`. A failed render
+fails the script, as a failed request does. Ending input waits for every
+render headless; a script that disconnects from the editor takes its renders
+with it.
+
+**The editor's actions are reachable, but only some.** `actions.run` runs an
+action by its keymap id, as its keystroke would: at the playhead, on the
+selection. Only an action marked `scriptable` in the action catalogue can be
+run. It must open no dialog, menu or progress window, write no file a call
+did not name, leave the window and the project in place, and not walk the
+undo history, which inside a transaction would take apart the script's own
+step. 47 of the 86 qualify. Anything one of them would have said in a message
+box is returned to the script instead. The ids of the scriptable ones are part
+of the contract, so taking one off the list is a breaking change. Only the
+editor has actions; headless, `actions.run` is refused.
+
 ## Consequences
 
 - `Operations.h`, the model and the file format stay free to change. A change
@@ -92,6 +119,11 @@ transaction, undoes everything since `begin`.
   inside its one step, so a project edit and a sequence edit no longer split it.
 - Sequences had no operation that created them; `edit::makeAddSequence` was
   added for `sequences.create`.
+- The contract now lists notifications and the scriptable action ids beside
+  the methods and errors. Marking an action scriptable is a minor version;
+  unmarking one is a major.
+- `cutreel-script` links Qt Gui, for the font engine a render draws titles
+  with. It makes a `QGuiApplication` only when a script first renders.
 
 The design and the phases after this one are in the scripting proposal agreed
 on 2026-12-17.

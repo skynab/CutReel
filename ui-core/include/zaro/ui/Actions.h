@@ -32,6 +32,19 @@ struct ActionInfo {
     /// Written in the same normalised form `Keymap` uses, so the catalogue and
     /// a keymap file can be compared without parsing anything twice.
     std::string_view defaultShortcut;
+    /// Whether a script may run it, through `actions.run`.
+    ///
+    /// Only an action that finishes before it returns and asks nothing on the
+    /// way: no dialog, no menu, no file chooser, no progress window. A script
+    /// cannot answer any of those, and the person at the editor did not ask
+    /// for them. Nor one that writes a file no call named, closes the window,
+    /// replaces the project, or walks the undo history -- inside a script's
+    /// transaction, undo would take apart the step the script is building.
+    /// What one would say in a message box goes back to the script instead.
+    ///
+    /// Part of the scripting contract once set: the ids a script may run are
+    /// listed in it, so turning one off again is a breaking change.
+    bool scriptable{false};
 };
 
 /// Every action, once.

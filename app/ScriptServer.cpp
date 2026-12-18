@@ -2,12 +2,14 @@
 
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMetaObject>
 #include <QtGlobal>
 #include <cstdint>
 #include <string>
 #include <string_view>
 
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
+#include "zaro/script/FFmpegRenderer.h"
 
 namespace zaro::app {
 namespace {
@@ -65,10 +67,16 @@ ScriptServer::ScriptServer(model::Project& project, edit::CommandStack& commands
 ScriptServer::~ScriptServer() {
     // Quietly: the window is going away, and nobody is left to tell. What a
     // script had open is still undone, so an autosave on the way out does not
-    // keep half of it.
+    // keep half of it. A render it had running is stopped, and what it had
+    // written is removed.
     if (session_ != nullptr) {
         session_->abortTransaction();
+        session_.reset();
     }
+}
+
+void ScriptServer::setActionRunner(script::ActionRunner run) {
+    actions_ = std::move(run);
 }
 
 Status ScriptServer::setListening(bool on, const QString& name) {
@@ -146,6 +154,15 @@ void ScriptServer::accept() {
         session_ = std::make_unique<script::Session>(
             project_, commands_,
             [](const std::string& path) { return platform::ffmpeg::probe(path); });
+        // A render's thread says it has something to tell; the telling is
+        // done here, on this one. Posted rather than called: a call that
+        // arrives after this script has gone finds nothing of its to send.
+        session_->setRenderer(script::ffmpegRenderer(), [this] {
+            QMetaObject::invokeMethod(this, &ScriptServer::sendNotifications, Qt::QueuedConnection);
+        });
+        if (actions_) {
+            session_->setActions(actions_);
+        }
         connect(socket_, &QLocalSocket::readyRead, this, &ScriptServer::readRequests);
         connect(socket_, &QLocalSocket::disconnected, this, &ScriptServer::dropScript);
         emit scriptChanged(true);
@@ -180,6 +197,7 @@ void ScriptServer::readRequests() {
                 reply.push_back('\n');
                 socket_->write(reply.data(), static_cast<qint64>(reply.size()));
             }
+            sendNotifications();
             announce(before, seen());
         }
         if (pending_.size() > kLongestRequest) {
@@ -191,6 +209,19 @@ void ScriptServer::readRequests() {
         }
     }
     reading_ = false;
+}
+
+void ScriptServer::sendNotifications() {
+    if (session_ == nullptr) {
+        return;
+    }
+    for (std::string& line : session_->takeNotifications()) {
+        if (socket_ == nullptr) {
+            return;
+        }
+        line.push_back('\n');
+        socket_->write(line.data(), static_cast<qint64>(line.size()));
+    }
 }
 
 void ScriptServer::abortTransaction() {

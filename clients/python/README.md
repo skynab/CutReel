@@ -51,6 +51,39 @@ the account's runtime folder on Linux, and in the temporary folder on macOS.
 Set `CUTREEL_SOCKET` to choose another name, for both the editor and the
 script.
 
+The editor's own actions can be run too, the ones that ask nothing first:
+
+```python
+with Session.connect() as cut:
+    print([a["id"] for a in cut.call("actions.list")["actions"]])
+    print(cut.run_action("match-shot"))  # what it would have said in a box
+```
+
+An action works as its keystroke would, at the playhead and on the selection.
+What it would have shown in a message box comes back as a list instead.
+
+## Rendering
+
+A render runs as a job. The script can carry on while it does, and the editor
+stays usable. `render` starts one and waits for it to finish:
+
+```python
+done = cut.render(sequence, "cut.mov", end=frames(250, 25),
+                  on_progress=lambda p: print(p["framesDone"], "/", p["framesTotal"]))
+print(done["framesEncoded"], "frames,", "copied" if done["copied"] else "re-encoded")
+```
+
+The options are `render.start`'s: `start`, `end`, `audio`, `copy`,
+`videoCodec`, `audioCodec`, `bitRate`, `width`, `height`, and `replace`,
+without which an existing file is refused. A render that fails or is called
+off raises `ScriptError` and leaves no file behind, and a file it would have
+replaced stays as it was. Headless, the tool waits for every render before it
+exits; a script that disconnects from the editor stops its renders.
+
+For more than one at a time, call `render.start` yourself and read
+`cut.notification()` for the `render.progress` and `render.finished` that
+follow.
+
 ## Examples
 
 Run from the repository root:
@@ -60,7 +93,13 @@ python clients/python/examples/assemble_from_csv.py clients/python/examples/shot
 python clients/python/examples/add_markers.py cut.cutreel clients/python/examples/markers.csv
 ```
 
+```
+python clients/python/examples/render_sequences.py cut.cutreel renders/
+```
+
 The first lays a list of shots end to end, with picture and sound linked. The
-second adds markers from a list of times. Each runs as one transaction.
+second adds markers from a list of times. Each runs as one transaction. The
+third renders every sequence to a file of its own; with `--live` instead of a
+project, it renders what the editor has open.
 
 Why scripting works this way is in `docs/adr/0015-scripting-is-a-json-protocol.md`.

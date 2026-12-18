@@ -6,6 +6,10 @@
 namespace zaro::ui {
 namespace {
 
+/// Marks an action a script may run. See `ActionInfo::scriptable` for what
+/// earns it; everything else is left off, and a script cannot reach it.
+constexpr bool kScriptable = true;
+
 /// The catalogue.
 ///
 /// Defaults are Premiere's where Premiere has one, because those are what hands
@@ -42,22 +46,22 @@ constexpr std::array kActions{
     // --- Edit ---------------------------------------------------------------
     ActionInfo{"undo", "Undo", "Edit", "Ctrl+Z"},
     ActionInfo{"redo", "Redo", "Edit", "Ctrl+Shift+Z"},
-    ActionInfo{"select-all", "Select All", "Edit", "Ctrl+A"},
-    ActionInfo{"cut-clips", "Cut", "Edit", "Ctrl+X"},
-    ActionInfo{"copy-clips", "Copy", "Edit", "Ctrl+C"},
-    ActionInfo{"paste-clips", "Paste", "Edit", "Ctrl+V"},
+    ActionInfo{"select-all", "Select All", "Edit", "Ctrl+A", kScriptable},
+    ActionInfo{"cut-clips", "Cut", "Edit", "Ctrl+X", kScriptable},
+    ActionInfo{"copy-clips", "Copy", "Edit", "Ctrl+C", kScriptable},
+    ActionInfo{"paste-clips", "Paste", "Edit", "Ctrl+V", kScriptable},
     ActionInfo{"detect-scenes", "Detect Cuts in Selected Clip", "Edit", "Ctrl+D"},
 
     // --- Clip ---------------------------------------------------------------
-    ActionInfo{"match-frame", "Match Frame", "Clip", "F"},
-    ActionInfo{"make-subclip", "Make Subclip", "Clip", ""},
+    ActionInfo{"match-frame", "Match Frame", "Clip", "F", kScriptable},
+    ActionInfo{"make-subclip", "Make Subclip", "Clip", "", kScriptable},
     ActionInfo{"proxies", "Proxies…", "Clip", ""},
     ActionInfo{"multicam", "Multicam…", "Clip", ""},
     ActionInfo{"captions", "Captions…", "Clip", ""},
     // Lift and extract, in the words the timeline already used for them: one
     // leaves the gap, the other closes it.
-    ActionInfo{"delete-selected", "Delete", "Clip", "Delete"},
-    ActionInfo{"ripple-delete", "Ripple Delete", "Clip", "Shift+Delete"},
+    ActionInfo{"delete-selected", "Delete", "Clip", "Delete", kScriptable},
+    ActionInfo{"ripple-delete", "Ripple Delete", "Clip", "Shift+Delete", kScriptable},
 
     // --- Tools --------------------------------------------------------------
     //
@@ -65,19 +69,19 @@ constexpr std::array kActions{
     // meant they could not be found in the hotkeys list, could not be rebound,
     // and only worked while the timeline had focus. A key that does something
     // useful and cannot be discovered is a key nobody presses.
-    ActionInfo{"tool-select", "Select Tool", "Tools", "V"},
-    ActionInfo{"tool-blade", "Blade Tool", "Tools", "B"},
-    ActionInfo{"tool-trim", "Trim Tool", "Tools", "T"},
-    ActionInfo{"tool-slip", "Slip Tool", "Tools", "Y"},
-    ActionInfo{"tool-hand", "Hand Tool", "Tools", "H"},
-    ActionInfo{"toggle-snap", "Snapping", "Tools", "S"},
+    ActionInfo{"tool-select", "Select Tool", "Tools", "V", kScriptable},
+    ActionInfo{"tool-blade", "Blade Tool", "Tools", "B", kScriptable},
+    ActionInfo{"tool-trim", "Trim Tool", "Tools", "T", kScriptable},
+    ActionInfo{"tool-slip", "Slip Tool", "Tools", "Y", kScriptable},
+    ActionInfo{"tool-hand", "Hand Tool", "Tools", "H", kScriptable},
+    ActionInfo{"toggle-snap", "Snapping", "Tools", "S", kScriptable},
     // Off until somebody turns it on, and no key: a script reaching the open
     // project is a thing to decide, not to do by accident.
     ActionInfo{"allow-scripts", "Allow Scripts to Connect", "Tools", ""},
 
     // --- Sequence -----------------------------------------------------------
-    ActionInfo{"razor", "Razor at Playhead", "Sequence", "Ctrl+K"},
-    ActionInfo{"add-dissolve", "Add Dissolve or Fade at Playhead", "Sequence", ""},
+    ActionInfo{"razor", "Razor at Playhead", "Sequence", "Ctrl+K", kScriptable},
+    ActionInfo{"add-dissolve", "Add Dissolve or Fade at Playhead", "Sequence", "", kScriptable},
     ActionInfo{"render-range", "Render Range…", "Sequence", ""},
     ActionInfo{"render-visible", "Render the Visible Range", "Sequence", ""},
     ActionInfo{"render-sequence", "Render the Whole Sequence", "Sequence", ""},
@@ -85,53 +89,53 @@ constexpr std::array kActions{
     ActionInfo{"frame-rate", "Frame Rate…", "Sequence", ""},
     ActionInfo{"delivery", "Delivery…", "Sequence", ""},
     ActionInfo{"loudness", "Loudness…", "Sequence", ""},
-    ActionInfo{"insert-from-source", "Insert from Source", "Sequence", "Comma"},
-    ActionInfo{"overwrite-from-source", "Overwrite from Source", "Sequence", "Period"},
+    ActionInfo{"insert-from-source", "Insert from Source", "Sequence", "Comma", kScriptable},
+    ActionInfo{"overwrite-from-source", "Overwrite from Source", "Sequence", "Period", kScriptable},
 
     // --- Text and audio -----------------------------------------------------
-    ActionInfo{"add-title", "Add Title", "Text", "Ctrl+Shift+T"},
-    ActionInfo{"title-fade-in", "Fade the Title In", "Text", ""},
-    ActionInfo{"title-fade-out", "Fade the Title Out", "Text", ""},
-    ActionInfo{"title-slide-on", "Slide the Title On", "Text", ""},
-    ActionInfo{"title-typewriter", "Type the Title On", "Text", ""},
+    ActionInfo{"add-title", "Add Title", "Text", "Ctrl+Shift+T", kScriptable},
+    ActionInfo{"title-fade-in", "Fade the Title In", "Text", "", kScriptable},
+    ActionInfo{"title-fade-out", "Fade the Title Out", "Text", "", kScriptable},
+    ActionInfo{"title-slide-on", "Slide the Title On", "Text", "", kScriptable},
+    ActionInfo{"title-typewriter", "Type the Title On", "Text", "", kScriptable},
     ActionInfo{"show-transcript", "Transcript…", "Text", "Ctrl+T"},
-    ActionInfo{"fit-music", "Fit Music to the Picture", "Audio", ""},
+    ActionInfo{"fit-music", "Fit Music to the Picture", "Audio", "", kScriptable},
 
     // --- Markers ------------------------------------------------------------
-    ActionInfo{"add-marker", "Add Marker", "Marker", "M"},
-    ActionInfo{"next-marker", "Go to Next Marker", "Marker", "Shift+Right"},
-    ActionInfo{"previous-marker", "Go to Previous Marker", "Marker", "Shift+Left"},
-    ActionInfo{"resolve-comment", "Resolve Comment Here", "Marker", "Shift+R"},
+    ActionInfo{"add-marker", "Add Marker", "Marker", "M", kScriptable},
+    ActionInfo{"next-marker", "Go to Next Marker", "Marker", "Shift+Right", kScriptable},
+    ActionInfo{"previous-marker", "Go to Previous Marker", "Marker", "Shift+Left", kScriptable},
+    ActionInfo{"resolve-comment", "Resolve Comment Here", "Marker", "Shift+R", kScriptable},
     ActionInfo{"export-review", "Export Review Notes…", "Marker", ""},
 
     // --- Effects ------------------------------------------------------------
-    ActionInfo{"compare", "Hold This Frame to Compare", "Effects", ""},
-    ActionInfo{"match-shot", "Match Selected Clip to Held Frame", "Effects", ""},
+    ActionInfo{"compare", "Hold This Frame to Compare", "Effects", "", kScriptable},
+    ActionInfo{"match-shot", "Match Selected Clip to Held Frame", "Effects", "", kScriptable},
 
     // --- View ---------------------------------------------------------------
-    ActionInfo{"zoom-in", "Zoom In", "View", "Ctrl+="},
-    ActionInfo{"zoom-out", "Zoom Out", "View", "Ctrl+-"},
-    ActionInfo{"zoom-fit", "Zoom to Fit", "View", "Ctrl+Shift+F"},
-    ActionInfo{"safe-guides", "Safe Area Guides", "View", "Ctrl+'"},
-    ActionInfo{"reset-panels", "Reset Panels", "Window", ""},
+    ActionInfo{"zoom-in", "Zoom In", "View", "Ctrl+=", kScriptable},
+    ActionInfo{"zoom-out", "Zoom Out", "View", "Ctrl+-", kScriptable},
+    ActionInfo{"zoom-fit", "Zoom to Fit", "View", "Ctrl+Shift+F", kScriptable},
+    ActionInfo{"safe-guides", "Safe Area Guides", "View", "Ctrl+'", kScriptable},
+    ActionInfo{"reset-panels", "Reset Panels", "Window", "", kScriptable},
     ActionInfo{"hotkeys", "Keyboard Shortcuts…", "Window", ""},
     ActionInfo{"about", "About CutReel", "Window", ""},
 
     // --- Playback and marking ----------------------------------------------
     // The single letters, which are the ones every editor binds and every pair
     // of hands expects.
-    ActionInfo{"play-pause", "Play / Pause", "Playback", "Space"},
-    ActionInfo{"shuttle-back", "Shuttle Backwards", "Playback", "J"},
-    ActionInfo{"shuttle-stop", "Stop Shuttling", "Playback", "K"},
-    ActionInfo{"shuttle-forward", "Shuttle Forwards", "Playback", "L"},
-    ActionInfo{"step-back", "Step Back One Frame", "Playback", "Left"},
-    ActionInfo{"step-forward", "Step Forward One Frame", "Playback", "Right"},
-    ActionInfo{"go-to-start", "Go to Start", "Playback", "Home"},
-    ActionInfo{"go-to-end", "Go to End", "Playback", "End"},
-    ActionInfo{"mark-in", "Mark In", "Playback", "I"},
-    ActionInfo{"mark-out", "Mark Out", "Playback", "O"},
-    ActionInfo{"source-back", "Source Back One Frame", "Playback", "Up"},
-    ActionInfo{"source-forward", "Source Forward One Frame", "Playback", "Down"},
+    ActionInfo{"play-pause", "Play / Pause", "Playback", "Space", kScriptable},
+    ActionInfo{"shuttle-back", "Shuttle Backwards", "Playback", "J", kScriptable},
+    ActionInfo{"shuttle-stop", "Stop Shuttling", "Playback", "K", kScriptable},
+    ActionInfo{"shuttle-forward", "Shuttle Forwards", "Playback", "L", kScriptable},
+    ActionInfo{"step-back", "Step Back One Frame", "Playback", "Left", kScriptable},
+    ActionInfo{"step-forward", "Step Forward One Frame", "Playback", "Right", kScriptable},
+    ActionInfo{"go-to-start", "Go to Start", "Playback", "Home", kScriptable},
+    ActionInfo{"go-to-end", "Go to End", "Playback", "End", kScriptable},
+    ActionInfo{"mark-in", "Mark In", "Playback", "I", kScriptable},
+    ActionInfo{"mark-out", "Mark Out", "Playback", "O", kScriptable},
+    ActionInfo{"source-back", "Source Back One Frame", "Playback", "Up", kScriptable},
+    ActionInfo{"source-forward", "Source Forward One Frame", "Playback", "Down", kScriptable},
 };
 
 }  // namespace

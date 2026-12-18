@@ -86,6 +86,8 @@ add_subdirectory(core)
 add_subdirectory(ui-core)
 add_subdirectory(script)
 add_subdirectory(platform)
+# After platform: the one part of scripting that renders, and so links it.
+add_subdirectory(script/render)
 add_subdirectory(tools)
 add_subdirectory(app)
 

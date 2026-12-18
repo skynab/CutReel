@@ -1554,6 +1554,23 @@ void PreviewWindow::afterMediaChange() {
 }
 
 void PreviewWindow::wireScripts() {
+    // As its keystroke would, and with what it would have said in a box
+    // handed back instead: nobody at the editor asked to be shown it, and
+    // the script cannot dismiss it.
+    scripts_->setActionRunner(
+        [this](std::string_view id) -> Result<std::vector<script::ActionMessage>> {
+            app::Listening listening;
+            if (!trigger(std::string{id})) {
+                return Error{ErrorCode::Unsupported,
+                             std::string{id} + " does nothing in this window"};
+            }
+            std::vector<script::ActionMessage> said;
+            for (const app::Said& each : listening.take()) {
+                said.push_back(script::ActionMessage{each.title.toStdString(),
+                                                     each.text.toStdString(), each.warning});
+            }
+            return said;
+        });
     connect(scripts_, &app::ScriptServer::edited, this,
             [this](bool mediaChanged, bool sequencesChanged) {
                 afterScriptEdit(mediaChanged, sequencesChanged);

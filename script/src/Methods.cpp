@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <set>
@@ -25,8 +26,10 @@
 #include "zaro/core/model/Sequence.h"
 #include "zaro/core/model/Transition.h"
 #include "zaro/core/time/TimeRange.h"
+#include "zaro/ui/Actions.h"
 
 #include "Catalogue.h"
+#include "Jobs.h"
 
 namespace zaro::script::detail {
 namespace {
@@ -120,10 +123,6 @@ std::int32_t int32Param(const Params& params, std::string_view name, std::int64_
         invalidParams("\"" + std::string{name} + "\" is out of range");
     }
     return static_cast<std::int32_t>(value);
-}
-
-[[noreturn]] void refusedAs(std::string code, std::string message) {
-    throw Failure{kRefused, std::move(code), std::move(message)};
 }
 
 // --- Doing things -----------------------------------------------------------
@@ -1003,6 +1002,144 @@ Json transactionAbort(Context& context, const Params& /*params*/) {
     return Json::object();
 }
 
+// --- render -----------------------------------------------------------------
+
+Json renderStart(Context& context, const Params& params) {
+    if (context.jobs == nullptr) {
+        refusedAs("unsupported", "this session cannot render");
+    }
+    const Sequence& sequence = sequenceOf(context, params);
+    const std::int64_t length = sequence.duration().frames();
+    const std::int64_t start =
+        params.has("start") ? timelineTime(sequence, params, "start").frames() : 0;
+    const std::int64_t end =
+        params.has("end") ? timelineTime(sequence, params, "end").frames() : length;
+    if (length == 0) {
+        invalidState("there is nothing in " + encodeId(Kind::Sequence, sequence.id().value()) +
+                     " to render");
+    }
+    if (start < 0) {
+        invalidParams("\"start\" is before the sequence begins");
+    }
+    if (end > length) {
+        invalidParams("\"end\" is past the end of the sequence, at frame " +
+                      std::to_string(length));
+    }
+    if (end <= start) {
+        invalidParams("\"end\" has to come after \"start\"");
+    }
+
+    RenderSpec spec;
+    spec.sequence = sequence.id();
+    spec.path = params.string("path");
+    if (spec.path.empty()) {
+        invalidParams("\"path\" is empty");
+    }
+    std::error_code code;
+    if (!params.boolean("replace", false) && std::filesystem::exists(spec.path, code)) {
+        refusedAs("already-exists",
+                  spec.path + " is already there; say \"replace\": true to write over it");
+    }
+    spec.startFrame = start;
+    spec.frameCount = end - start;
+    spec.audio = params.boolean("audio", true);
+    spec.allowCopy = params.boolean("copy", true);
+    spec.videoCodec = params.string("videoCodec", {});
+    spec.audioCodec = params.string("audioCodec", {});
+    spec.videoBitRate = params.integer("bitRate", 0);
+    if (spec.videoBitRate < 0) {
+        invalidParams("\"bitRate\" is out of range");
+    }
+    spec.width = int32Param(params, "width", 0, 0);
+    spec.height = int32Param(params, "height", 0, 0);
+
+    if (const auto& prepare = context.jobs->renderer().prepare; prepare) {
+        if (const Status ready = prepare(); !ready) {
+            refused(ready.error());
+        }
+    }
+    // A copy: the script goes on editing while it renders, and what is
+    // rendered is the project as it stood when it asked.
+    const std::uint64_t job = context.jobs->add(context.project, std::move(spec));
+    return Json{{"job", encodeId(Kind::Job, job)}, {"frames", end - start}};
+}
+
+JobView jobOf(Context& context, const Params& params) {
+    const std::uint64_t id = params.job("job");
+    auto found = context.jobs != nullptr ? context.jobs->find(id) : std::nullopt;
+    if (!found) {
+        notFound("there is no " + encodeId(Kind::Job, id) + " in this session");
+    }
+    return *found;
+}
+
+Json renderStatus(Context& context, const Params& params) {
+    const JobView job = jobOf(context, params);
+    Json error = nullptr;
+    if (job.error) {
+        error = Json{{"code", std::string{errorCodeName(job.error->code())}},
+                     {"message", job.error->message()}};
+    }
+    return Json{{"job", encodeId(Kind::Job, job.id)},
+                {"state", std::string{jobStateName(job.state)}},
+                {"path", job.path},
+                {"framesDone", job.progress.framesDone},
+                {"framesTotal", job.progress.framesTotal},
+                {"elapsedSeconds", job.progress.elapsedSeconds},
+                {"error", std::move(error)}};
+}
+
+Json renderCancel(Context& context, const Params& params) {
+    const JobView job = jobOf(context, params);
+    if (!context.jobs->cancel(job.id)) {
+        invalidState(encodeId(Kind::Job, job.id) + " has already finished");
+    }
+    return Json::object();
+}
+
+// --- actions ----------------------------------------------------------------
+
+Json actionsList(Context& context, const Params& /*params*/) {
+    Json actions = Json::array();
+    for (const ui::ActionInfo& action : ui::allActions()) {
+        if (action.scriptable) {
+            actions.push_back(Json{{"id", std::string{action.id}},
+                                   {"label", std::string{action.label}},
+                                   {"category", std::string{action.category}}});
+        }
+    }
+    return Json{{"actions", std::move(actions)}, {"runnable", static_cast<bool>(context.actions)}};
+}
+
+Json actionsRun(Context& context, const Params& params) {
+    const std::string id = params.string("action");
+    const ui::ActionInfo* action = ui::findAction(id);
+    if (action == nullptr) {
+        notFound("there is no action called \"" + id + "\"");
+    }
+    if (!action->scriptable) {
+        refusedAs("unsupported", id + " is not one a script may run: it asks something first, "
+                                      "or does what a script must not; actions.list has the rest");
+    }
+    if (!context.actions) {
+        refusedAs("unsupported", "only the editor has actions to run");
+    }
+    // Its own undo step, as every call outside a transaction is.
+    if (!context.transactionStart) {
+        context.commands.breakMerge();
+    }
+    auto ran = context.actions(id);
+    if (!ran) {
+        refused(ran.error());
+    }
+    Json messages = Json::array();
+    for (const ActionMessage& message : *ran) {
+        messages.push_back(
+            Json{{"title", message.title}, {"text", message.text}, {"warning", message.warning}});
+    }
+    return Json{{"messages", std::move(messages)}};
+}
+
 // --- The table --------------------------------------------------------------
 
 constexpr ParamSpec kSequence{"sequence", "id:sequence", true};
@@ -1112,8 +1249,24 @@ constexpr ParamSpec kTransitionKindParams[]{
     {"kind", "enum:crossDissolve|wipe|slide|iris|zoom|push|dipToBlack", true},
     {"direction", "enum:right|left|down|up", false}};
 
+constexpr ParamSpec kRenderParams[]{kSequence,
+                                    {"path", "string", true},
+                                    {"start", "time", false},
+                                    {"end", "time", false},
+                                    {"audio", "boolean", false},
+                                    {"copy", "boolean", false},
+                                    {"videoCodec", "string", false},
+                                    {"audioCodec", "string", false},
+                                    {"bitRate", "integer", false},
+                                    {"width", "integer", false},
+                                    {"height", "integer", false},
+                                    {"replace", "boolean", false}};
+constexpr ParamSpec kJobParams[]{{"job", "id:job", true}};
+constexpr ParamSpec kRunActionParams[]{{"action", "string", true}};
+
 constexpr ApiVersion v1_0{1, 0};
 constexpr ApiVersion v1_1{1, 1};
+constexpr ApiVersion v1_2{1, 2};
 constexpr std::span<const ParamSpec> kNoParams{};
 
 const std::array kMethods{
@@ -1231,7 +1384,74 @@ const std::array kMethods{
            transactionCommit},
     Method{"transaction.abort", v1_0, "Undo every edit made since the transaction began.",
            kNoParams, "{}", false, transactionAbort},
+
+    Method{"render.start", v1_2,
+           "Render a sequence, or the range from start to end of it, to a file. It runs as a job "
+           "the script goes on while: render.progress and render.finished say how it goes.",
+           kRenderParams, "{job, frames}", false, renderStart},
+    Method{"render.status", v1_2, "How a render job stands.", kJobParams,
+           "{job, state, path, framesDone, framesTotal, elapsedSeconds, error}", false,
+           renderStatus},
+    Method{"render.cancel", v1_2,
+           "Stop a render job. Nothing it wrote is left, and a file it would have replaced stays "
+           "as it was.",
+           kJobParams, "{}", false, renderCancel},
+
+    Method{"actions.list", v1_2,
+           "The editor's actions a script may run, and whether this session can run them.",
+           kNoParams, "{actions: [{id, label, category}], runnable}", false, actionsList},
+    Method{"actions.run", v1_2,
+           "Run one of the editor's actions as its keystroke would: at the playhead, on the "
+           "selection. What it would have shown in a message box comes back instead.",
+           kRunActionParams, "{messages: [{title, text, warning}]}", false, actionsRun},
 };
+
+/// A notification: sent to the script, never answered.
+struct Notification {
+    std::string_view name;
+    ApiVersion since;
+    std::string_view summary;
+    /// Its parameters. Required means always there and never null.
+    std::span<const ParamSpec> params;
+};
+
+constexpr ParamSpec kProgressParams[]{{"job", "id:job", true},
+                                      {"framesDone", "integer", true},
+                                      {"framesTotal", "integer", true},
+                                      {"elapsedSeconds", "number", true}};
+constexpr ParamSpec kFinishedParams[]{{"job", "id:job", true},
+                                      {"state", "enum:done|failed|cancelled", true},
+                                      {"path", "string", true},
+                                      {"error", "error", false},
+                                      {"framesEncoded", "integer", true},
+                                      {"copied", "boolean", true},
+                                      {"copyReason", "string", true},
+                                      {"textLayersSkipped", "integer", true}};
+
+const std::array kNotifications{
+    Notification{"render.progress", v1_2,
+                 "How far a render job has got. At most ten a second, and the first as soon as "
+                 "it starts.",
+                 kProgressParams},
+    Notification{"render.finished", v1_2,
+                 "A render job has ended. The last thing said about it; error is null unless it "
+                 "failed, and then has a code and a message.",
+                 kFinishedParams},
+};
+
+Json describeParams(std::span<const ParamSpec> specs) {
+    Json params = Json::array();
+    for (const ParamSpec& param : specs) {
+        params.push_back(Json{{"name", std::string{param.name}},
+                              {"type", std::string{param.type}},
+                              {"required", param.required}});
+    }
+    return params;
+}
+
+std::string versionText(ApiVersion version) {
+    return std::to_string(version.major) + "." + std::to_string(version.minor);
+}
 
 }  // namespace
 
@@ -1263,20 +1483,34 @@ const Method* findMethod(std::string_view name) {
 Json describeMethods() {
     Json out = Json::array();
     for (const Method& method : kMethods) {
-        Json params = Json::array();
-        for (const ParamSpec& param : method.params) {
-            params.push_back(Json{{"name", std::string{param.name}},
-                                  {"type", std::string{param.type}},
-                                  {"required", param.required}});
-        }
         out.push_back(Json{{"name", std::string{method.name}},
-                           {"since", std::to_string(method.since.major) + "." +
-                                         std::to_string(method.since.minor)},
+                           {"since", versionText(method.since)},
                            {"stable", !method.name.starts_with("experimental.")},
                            {"summary", std::string{method.summary}},
-                           {"params", std::move(params)},
+                           {"params", describeParams(method.params)},
                            {"returns", std::string{method.returns}},
                            {"needsProjectFile", method.needsFile}});
+    }
+    return out;
+}
+
+Json describeNotifications() {
+    Json out = Json::array();
+    for (const Notification& each : kNotifications) {
+        out.push_back(Json{{"name", std::string{each.name}},
+                           {"since", versionText(each.since)},
+                           {"summary", std::string{each.summary}},
+                           {"params", describeParams(each.params)}});
+    }
+    return out;
+}
+
+Json describeActions() {
+    Json out = Json::array();
+    for (const ui::ActionInfo& action : ui::allActions()) {
+        if (action.scriptable) {
+            out.push_back(std::string{action.id});
+        }
     }
     return out;
 }

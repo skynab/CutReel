@@ -2,11 +2,13 @@
 
 #include <QMessageBox>
 #include <cstdio>
+#include <utility>
 
 namespace zaro::app {
 namespace {
 
 bool quiet = false;
+Listening* listening = nullptr;
 
 void writeOut(const QString& title, const QString& text) {
     // One line per message, prefixed, so a long run's output can be read and
@@ -27,7 +29,23 @@ bool isQuiet() {
     return quiet;
 }
 
+Listening::Listening() : previous_{listening} {
+    listening = this;
+}
+
+Listening::~Listening() {
+    listening = previous_;
+}
+
+std::vector<Said> Listening::take() {
+    return std::exchange(heard_, {});
+}
+
 void say(QWidget* parent, const QString& title, const QString& text) {
+    if (listening != nullptr) {
+        listening->heard_.push_back(Said{title, text, false});
+        return;
+    }
     if (quiet) {
         writeOut(title, text);
         return;
@@ -36,6 +54,10 @@ void say(QWidget* parent, const QString& title, const QString& text) {
 }
 
 void warn(QWidget* parent, const QString& title, const QString& text) {
+    if (listening != nullptr) {
+        listening->heard_.push_back(Said{title, text, true});
+        return;
+    }
     if (quiet) {
         writeOut(title, text);
         return;

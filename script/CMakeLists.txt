@@ -12,6 +12,7 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
 endif()
 
 add_library(zaro_script
+    src/Jobs.cpp
     src/Methods.cpp
     src/Session.cpp
     src/Wire.cpp
@@ -21,7 +22,12 @@ add_library(zaro::script ALIAS zaro_script)
 target_include_directories(zaro_script
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
+# Renders run on a thread of the session's own.
+find_package(Threads REQUIRED)
+
+# ui-core for the action catalogue: which actions a script may run is part of
+# the contract, so the catalogue reads it rather than keeping a list of its own.
 target_link_libraries(zaro_script
     PUBLIC  zaro::core
-    PRIVATE zaro::warnings nlohmann_json::nlohmann_json
+    PRIVATE zaro::ui_core zaro::warnings nlohmann_json::nlohmann_json Threads::Threads
 )

@@ -1,7 +1,7 @@
 {
   "version": {
     "major": 1,
-    "minor": 1
+    "minor": 2
   },
   "methods": [
     {
@@ -1011,7 +1011,256 @@
       "params": [],
       "returns": "{}",
       "needsProjectFile": false
+    },
+    {
+      "name": "render.start",
+      "since": "1.2",
+      "stable": true,
+      "summary": "Render a sequence, or the range from start to end of it, to a file. It runs as a job the script goes on while: render.progress and render.finished say how it goes.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "path",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "start",
+          "type": "time",
+          "required": false
+        },
+        {
+          "name": "end",
+          "type": "time",
+          "required": false
+        },
+        {
+          "name": "audio",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "copy",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "videoCodec",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "audioCodec",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "bitRate",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "width",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "height",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "replace",
+          "type": "boolean",
+          "required": false
+        }
+      ],
+      "returns": "{job, frames}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "render.status",
+      "since": "1.2",
+      "stable": true,
+      "summary": "How a render job stands.",
+      "params": [
+        {
+          "name": "job",
+          "type": "id:job",
+          "required": true
+        }
+      ],
+      "returns": "{job, state, path, framesDone, framesTotal, elapsedSeconds, error}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "render.cancel",
+      "since": "1.2",
+      "stable": true,
+      "summary": "Stop a render job. Nothing it wrote is left, and a file it would have replaced stays as it was.",
+      "params": [
+        {
+          "name": "job",
+          "type": "id:job",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "actions.list",
+      "since": "1.2",
+      "stable": true,
+      "summary": "The editor's actions a script may run, and whether this session can run them.",
+      "params": [],
+      "returns": "{actions: [{id, label, category}], runnable}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "actions.run",
+      "since": "1.2",
+      "stable": true,
+      "summary": "Run one of the editor's actions as its keystroke would: at the playhead, on the selection. What it would have shown in a message box comes back instead.",
+      "params": [
+        {
+          "name": "action",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "returns": "{messages: [{title, text, warning}]}",
+      "needsProjectFile": false
     }
+  ],
+  "notifications": [
+    {
+      "name": "render.progress",
+      "since": "1.2",
+      "summary": "How far a render job has got. At most ten a second, and the first as soon as it starts.",
+      "params": [
+        {
+          "name": "job",
+          "type": "id:job",
+          "required": true
+        },
+        {
+          "name": "framesDone",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "framesTotal",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "elapsedSeconds",
+          "type": "number",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "render.finished",
+      "since": "1.2",
+      "summary": "A render job has ended. The last thing said about it; error is null unless it failed, and then has a code and a message.",
+      "params": [
+        {
+          "name": "job",
+          "type": "id:job",
+          "required": true
+        },
+        {
+          "name": "state",
+          "type": "enum:done|failed|cancelled",
+          "required": true
+        },
+        {
+          "name": "path",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "error",
+          "type": "error",
+          "required": false
+        },
+        {
+          "name": "framesEncoded",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "copied",
+          "type": "boolean",
+          "required": true
+        },
+        {
+          "name": "copyReason",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "textLayersSkipped",
+          "type": "integer",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "actions": [
+    "select-all",
+    "cut-clips",
+    "copy-clips",
+    "paste-clips",
+    "match-frame",
+    "make-subclip",
+    "delete-selected",
+    "ripple-delete",
+    "tool-select",
+    "tool-blade",
+    "tool-trim",
+    "tool-slip",
+    "tool-hand",
+    "toggle-snap",
+    "razor",
+    "add-dissolve",
+    "insert-from-source",
+    "overwrite-from-source",
+    "add-title",
+    "title-fade-in",
+    "title-fade-out",
+    "title-slide-on",
+    "title-typewriter",
+    "fit-music",
+    "add-marker",
+    "next-marker",
+    "previous-marker",
+    "resolve-comment",
+    "compare",
+    "match-shot",
+    "zoom-in",
+    "zoom-out",
+    "zoom-fit",
+    "safe-guides",
+    "reset-panels",
+    "play-pause",
+    "shuttle-back",
+    "shuttle-stop",
+    "shuttle-forward",
+    "step-back",
+    "step-forward",
+    "go-to-start",
+    "go-to-end",
+    "mark-in",
+    "mark-out",
+    "source-back",
+    "source-forward"
   ],
   "errors": [
     {
@@ -1064,6 +1313,10 @@
     },
     {
       "code": "unknown",
+      "rpc": -32000
+    },
+    {
+      "code": "already-exists",
       "rpc": -32000
     }
   ]

@@ -72,12 +72,19 @@ private:
 [[noreturn]] void notFound(std::string message);
 /// An operation refused the edit; its error says why, in the core's terms.
 [[noreturn]] void refused(const Error& error);
+/// A request answered with an error of the contract's `code`.
+[[noreturn]] void refusedAs(std::string code, std::string message);
+
+/// The contract's name for one of the core's error codes.
+[[nodiscard]] std::string_view errorCodeName(ErrorCode code);
 
 // --- Ids --------------------------------------------------------------------
 
 /// What an id names. On the wire an id is a string such as `"clip-42"`: the
 /// prefix says which kind, and the rest is not the script's business.
-enum class Kind { Sequence, Track, Clip, Media, Marker, Transition, Link };
+/// A job is a render the session is running: not part of the project, and
+/// gone with the session.
+enum class Kind { Sequence, Track, Clip, Media, Marker, Transition, Link, Job };
 
 [[nodiscard]] std::string encodeId(Kind kind, std::uint64_t value);
 
@@ -106,7 +113,10 @@ template <typename Tag>
 /// `type` is one of: `string`, `integer`, `number`, `boolean`, `time`,
 /// `rate`, `id:<kind>`, `ids:<kind>` (a non-empty array of them), `numbers`
 /// (an object whose values are all numbers, keyed by name) and
-/// `enum:<a>|<b>|...`. The contract publishes these strings as they are.
+/// `enum:<a>|<b>|...`. A kind is one an id names, `job` included. The
+/// contract publishes these strings as they are. Notifications, which nobody
+/// checks a request against, also use `error`: an object of `code` and
+/// `message`, from the same list as a reply's.
 struct ParamSpec {
     std::string_view name;
     std::string_view type;
@@ -141,6 +151,7 @@ public:
     [[nodiscard]] model::MarkerId marker(std::string_view name) const;
     [[nodiscard]] model::TransitionId transition(std::string_view name) const;
     [[nodiscard]] std::vector<model::ClipId> clips(std::string_view name) const;
+    [[nodiscard]] std::uint64_t job(std::string_view name) const;
 
 private:
     [[nodiscard]] const Json& at(std::string_view name) const;

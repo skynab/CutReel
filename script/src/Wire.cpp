@@ -24,9 +24,12 @@ constexpr std::array kErrorNames{
     ErrorName{"io", kRefused},
     ErrorName{"cancelled", kRefused},
     ErrorName{"unknown", kRefused},
+    // A render asked to write over a file that is there, without saying it
+    // may. Since 1.2.
+    ErrorName{"already-exists", kRefused},
 };
 
-std::string_view nameOf(ErrorCode code) {
+std::string_view nameOfCode(ErrorCode code) {
     switch (code) {
         case ErrorCode::NotFound:
             return "not-found";
@@ -67,13 +70,15 @@ std::string_view prefixOf(Kind kind) {
             return "transition";
         case Kind::Link:
             return "link";
+        case Kind::Job:
+            return "job";
     }
     return "unknown";
 }
 
 std::optional<Kind> kindNamed(std::string_view name) {
-    for (const Kind kind :
-         {Kind::Sequence, Kind::Track, Kind::Clip, Kind::Media, Kind::Marker, Kind::Transition}) {
+    for (const Kind kind : {Kind::Sequence, Kind::Track, Kind::Clip, Kind::Media, Kind::Marker,
+                            Kind::Transition, Kind::Job}) {
         if (prefixOf(kind) == name) {
             return kind;
         }
@@ -230,7 +235,15 @@ void notFound(std::string message) {
 void refused(const Error& error) {
     // The core's own bug is the protocol's internal error, and is listed once.
     const int rpc = error.code() == ErrorCode::Internal ? kInternalError : kRefused;
-    throw Failure{rpc, std::string{nameOf(error.code())}, error.message()};
+    throw Failure{rpc, std::string{nameOfCode(error.code())}, error.message()};
+}
+
+void refusedAs(std::string code, std::string message) {
+    throw Failure{kRefused, std::move(code), std::move(message)};
+}
+
+std::string_view errorCodeName(ErrorCode code) {
+    return nameOfCode(code);
 }
 
 std::string encodeId(Kind kind, std::uint64_t value) {
@@ -371,6 +384,10 @@ std::vector<model::ClipId> Params::clips(std::string_view name) const {
         out.emplace_back(*parseId(Kind::Clip, each));
     }
     return out;
+}
+
+std::uint64_t Params::job(std::string_view name) const {
+    return idValue(name, Kind::Job);
 }
 
 }  // namespace zaro::script::detail

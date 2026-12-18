@@ -174,6 +174,7 @@ target_link_libraries(zaro_app_ui
         zaro::platform_ffmpeg
         zaro::platform_sdl
         zaro::script
+        zaro::script_render
         zaro::warnings
         Qt6::Widgets
         Qt6::Network

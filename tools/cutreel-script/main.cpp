@@ -3,18 +3,33 @@
 // Reads JSON-RPC 2.0 requests from stdin, one a line, and writes each reply to
 // stdout as one line. What the requests can ask for is the method catalogue in
 // zaro/script -- the contract a script is written against -- and nothing here
-// adds to it: this is a way of carrying requests, as the app's socket will be.
+// adds to it: this is a way of carrying requests, as the app's socket is.
 // Anything for a person to read goes to stderr, so stdout stays the protocol.
+//
+// A render is a job: it runs on a thread of its own and says how it is going
+// in notifications, written to stdout between the replies. So stdin is read on
+// a thread of its own too. A script waiting to hear that its render finished
+// sends nothing meanwhile, and a loop blocked reading stdin would never get
+// round to telling it.
 
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QtGlobal>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "zaro/core/edit/CommandStack.h"
 #include "zaro/core/io/ProjectIo.h"
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
+#include "zaro/script/FFmpegRenderer.h"
 #include "zaro/script/Session.h"
 
 #include "Cli.h"
@@ -35,12 +50,40 @@ void printUsage() {
         "\n"
         "  --new        start an empty project; it is written to the path given\n"
         "               only if the script saves it, or with --save\n"
-        "  --save       when input ends, save the project to its file -- only if\n"
-        "               every request succeeded\n"
+        "  --save       when input ends and every render has finished, save the\n"
+        "               project to its file -- only if every request and every\n"
+        "               render succeeded\n"
         "  --contract   print the method catalogue's contract and exit\n"
         "  --version    print the version and exit\n",
         stderr);
 }
+
+/// What the main thread waits on: lines from stdin, and renders with
+/// something to say.
+struct Inbox {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<std::string> lines;
+    bool ended{false};
+    bool woken{false};
+};
+
+void writeLine(const std::string& line) {
+    std::fwrite(line.data(), 1, line.size(), stdout);
+    std::fputc('\n', stdout);
+    std::fflush(stdout);
+}
+
+void writeNotifications(zaro::script::Session& session) {
+    for (const std::string& line : session.takeNotifications()) {
+        writeLine(line);
+    }
+}
+
+// Qt keeps the arguments it was made with for as long as it lives.
+int qtArgc = 1;
+char qtName[] = "cutreel-script";
+char* qtArgv[] = {qtName, nullptr};
 
 }  // namespace
 
@@ -109,30 +152,90 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    // Before the session, so it outlives every render the session runs.
+    //
+    // Made only when a script first renders: Qt's font engine needs an
+    // application object even with no window, and a script that only edits
+    // should not pay for one. On Linux with no display it is told there is no
+    // screen, as cutreel-render does, or Qt would stop the program looking for
+    // one.
+    std::optional<QGuiApplication> fonts;
+    const auto prepareFonts = [&fonts]() -> zaro::Status {
+        if (!fonts && QCoreApplication::instance() == nullptr) {
+#if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
+            if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") &&
+                !qEnvironmentVariableIsSet("DISPLAY") &&
+                !qEnvironmentVariableIsSet("WAYLAND_DISPLAY")) {
+                qputenv("QT_QPA_PLATFORM", "offscreen");
+            }
+#endif
+            fonts.emplace(qtArgc, qtArgv);
+        }
+        return {};
+    };
+
+    Inbox inbox;
     zaro::edit::CommandStack commands;
     zaro::script::Session session{
         project, commands,
         [](const std::string& media) { return zaro::platform::ffmpeg::probe(media); }, file};
+    session.setRenderer(zaro::script::ffmpegRenderer(prepareFonts), [&inbox] {
+        const std::lock_guard lock{inbox.mutex};
+        inbox.woken = true;
+        inbox.changed.notify_one();
+    });
 
-    std::string line;
-    while (std::getline(std::cin, line)) {
-        // A writer on Windows may send "\r\n"; the "\r" is not part of the
-        // request.
-        if (!line.empty() && line.back() == '\r') {
-            line.pop_back();
+    std::thread reader{[&inbox] {
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            const std::lock_guard lock{inbox.mutex};
+            inbox.lines.push_back(std::move(line));
+            inbox.changed.notify_one();
         }
-        if (line.find_first_not_of(" \t") == std::string::npos) {
-            continue;
-        }
-        const std::string reply = session.handle(line);
-        if (!reply.empty()) {
-            std::fwrite(reply.data(), 1, reply.size(), stdout);
-            std::fputc('\n', stdout);
-            std::fflush(stdout);
+        const std::lock_guard lock{inbox.mutex};
+        inbox.ended = true;
+        inbox.changed.notify_one();
+    }};
+
+    // Every reply and every notification is written here, on this thread, so
+    // a render's notifications always come after the reply that started it.
+    {
+        std::unique_lock lock{inbox.mutex};
+        while (true) {
+            inbox.changed.wait(
+                lock, [&inbox] { return !inbox.lines.empty() || inbox.woken || inbox.ended; });
+            if (!inbox.lines.empty()) {
+                std::string line = std::move(inbox.lines.front());
+                inbox.lines.pop_front();
+                lock.unlock();
+                // A writer on Windows may send "\r\n"; the "\r" is not part
+                // of the request.
+                if (!line.empty() && line.back() == '\r') {
+                    line.pop_back();
+                }
+                if (line.find_first_not_of(" \t") != std::string::npos) {
+                    const std::string reply = session.handle(line);
+                    if (!reply.empty()) {
+                        writeLine(reply);
+                    }
+                    writeNotifications(session);
+                }
+                lock.lock();
+                continue;
+            }
+            if (inbox.woken) {
+                inbox.woken = false;
+                lock.unlock();
+                writeNotifications(session);
+                lock.lock();
+                continue;
+            }
+            break;  // input has ended, and every line of it has been answered
         }
     }
+    reader.join();
 
-    bool failed = session.anyFailed();
+    bool failed = false;
     if (session.inTransaction()) {
         // Input ended with work neither kept nor dropped. Dropping it is the
         // answer that leaves the project as somebody last chose it.
@@ -141,9 +244,25 @@ int main(int argc, char** argv) {
         failed = true;
     }
 
+    // A render the script started is waited for: ending input is how a
+    // script says it has nothing more to ask, not that it wants its renders
+    // thrown away.
+    {
+        std::unique_lock lock{inbox.mutex};
+        while (session.rendering() || inbox.woken) {
+            inbox.changed.wait(lock, [&] { return inbox.woken || !session.rendering(); });
+            inbox.woken = false;
+            lock.unlock();
+            writeNotifications(session);
+            lock.lock();
+        }
+    }
+    writeNotifications(session);
+    failed = failed || session.anyFailed();
+
     if (saveAtEnd) {
         if (failed) {
-            std::fputs("cutreel-script: not saved, because a request failed\n", stderr);
+            std::fputs("cutreel-script: not saved, because a request or a render failed\n", stderr);
         } else {
             const std::string& target = session.file()->path;
             if (const auto saved = zaro::io::saveProject(project, target, session.file()->unknown);

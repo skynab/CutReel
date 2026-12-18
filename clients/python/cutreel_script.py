@@ -15,6 +15,12 @@ Connect is on:
     with Session.connect() as cut:
         print(cut.call("project.describe"))
 
+A render runs as a job and says how it is going as it goes; `render` waits
+for it to finish:
+
+    with Session.connect() as cut:
+        cut.render(sequence, "cut.mov", on_progress=lambda p: print(p["framesDone"]))
+
 Either way it is JSON-RPC 2.0, one request a line. The methods, their
 parameters and their errors are the catalogue's, not this module's:
 `cut.call("api.methods")` lists them, and core/tests/script/contract.json in
@@ -26,6 +32,7 @@ Standard library only, so it can be copied next to a script and used as is.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import json
 import os
@@ -35,7 +42,7 @@ import subprocess
 import sys
 import tempfile
 from fractions import Fraction
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 __all__ = ["Session", "ScriptError", "frames", "seconds", "find_executable", "socket_path"]
 
@@ -209,24 +216,87 @@ class Session:
     def _start(self, transport) -> None:
         self._transport = transport
         self._next_id = 0
+        self._heard: collections.deque = collections.deque()
         self.returncode: Optional[int] = None
 
+    def _line(self, method: str) -> dict:
+        answer = self._transport.receive()
+        if not answer:
+            raise ScriptError(method, "closed", "the editor ended the session without answering")
+        return json.loads(answer.decode("utf-8"))
+
     def call(self, method: str, **params: Any) -> Any:
-        """Ask for one method and return its result, or raise ScriptError."""
+        """Ask for one method and return its result, or raise ScriptError.
+
+        Notifications that arrive while it waits -- a render's progress -- are
+        kept for `notification`, in the order they came."""
         self._next_id += 1
         request = {"jsonrpc": "2.0", "id": self._next_id, "method": method}
         if params:
             request["params"] = params
         self._transport.send((json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8"))
-        answer = self._transport.receive()
-        if not answer:
-            raise ScriptError(method, "closed", "the editor ended the session without answering")
-        reply = json.loads(answer.decode("utf-8"))
+        while True:
+            reply = self._line(method)
+            if "id" in reply:
+                break
+            self._heard.append(reply)
         if "error" in reply:
             error = reply["error"]
             code = error.get("data", {}).get("code", "unknown")
             raise ScriptError(method, code, error.get("message", ""))
         return reply["result"]
+
+    def notification(self) -> dict:
+        """The next notification: one kept while a call waited, or the next
+        to arrive. Blocks until there is one. Each is a dict with "method" and
+        "params"; the catalogue's contract lists them."""
+        if self._heard:
+            return self._heard.popleft()
+        while True:
+            line = self._line("notification")
+            if "id" not in line:
+                return line
+
+    def render(self, sequence: str, path: str, *,
+               on_progress: Optional[Callable[[dict], None]] = None, **options: Any) -> dict:
+        """Render `sequence` to `path` and wait for it to finish.
+
+        `options` are render.start's: start, end, audio, videoCodec, bitRate,
+        width, height, replace and the rest. `on_progress` is given each
+        render.progress's params. Returns render.finished's params when the
+        render is done, and raises ScriptError with the render's own error code
+        when it failed or was called off.
+
+        The path is made absolute here, because the editor does not run where
+        the script does. Notifications about other renders are kept for
+        `notification`.
+        """
+        job = self.call("render.start", sequence=sequence, path=os.path.abspath(path),
+                        **options)["job"]
+        others = []
+        try:
+            while True:
+                said = self.notification()
+                params = said.get("params", {})
+                if params.get("job") != job:
+                    others.append(said)
+                elif said["method"] == "render.progress":
+                    if on_progress is not None:
+                        on_progress(params)
+                elif said["method"] == "render.finished":
+                    if params["state"] == "done":
+                        return params
+                    error = params.get("error") or {"code": "cancelled",
+                                                    "message": "the render was called off"}
+                    raise ScriptError("render.start", error["code"], error["message"])
+        finally:
+            self._heard.extendleft(reversed(others))
+
+    def run_action(self, action: str) -> list:
+        """Run one of the editor's actions, as its keystroke would, and return
+        what it said: a list of {title, text, warning}. Only the editor has
+        actions; `call("actions.list")` says which a script may run."""
+        return self.call("actions.run", action=action)["messages"]
 
     @contextlib.contextmanager
     def transaction(self) -> Iterator[None]:

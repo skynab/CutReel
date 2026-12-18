@@ -36,3 +36,16 @@ target_compile_definitions(zaro_media_tests PRIVATE
 catch_discover_tests(zaro_media_tests
     TEST_SPEC "~[.]"
     PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# cutreel-script as a script drives it: a render, and input ended straight
+# after it. The tool's own loop -- stdin on a thread, every line written on
+# one, renders waited for at the end -- is not in the library the core tests
+# drive, so it is tested here, by running it. Here rather than beside the
+# tool because tests can only be added once testing is on.
+add_test(NAME cutreel_script_render
+    COMMAND ${CMAKE_COMMAND}
+        -DCUT=$<TARGET_FILE:cutreel-cut>
+        -DSCRIPT=$<TARGET_FILE:cutreel-script>
+        -DMEDIA=${CMAKE_SOURCE_DIR}/testdata/media/shaky_texture.mov
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cutreel-script-render
+        -P ${CMAKE_SOURCE_DIR}/tools/cutreel-script/test_render.cmake)

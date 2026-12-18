@@ -20,6 +20,29 @@ TEST_CASE("every action has a unique id and a label", "[keymap]") {
     CHECK(ids.size() > 40);
 }
 
+TEST_CASE("an action that asks something first is never offered to scripts", "[keymap]") {
+    // An ellipsis in a label is the promise that something will be asked
+    // before anything is done -- a dialog, a menu, a file to choose. A script
+    // cannot answer, so none of those can be scriptable, whatever else is.
+    constexpr std::string_view kEllipsis = "\u2026";
+    std::size_t scriptable = 0;
+    for (const ui::ActionInfo& action : ui::allActions()) {
+        INFO(action.id);
+        if (action.label.ends_with(kEllipsis)) {
+            CHECK_FALSE(action.scriptable);
+        }
+        scriptable += action.scriptable ? 1 : 0;
+    }
+    // The scripts' own switch, and the undo history, which a transaction
+    // would be taken apart by.
+    for (const std::string_view never : {"allow-scripts", "undo", "redo", "close-window"}) {
+        INFO(never);
+        REQUIRE(ui::findAction(never) != nullptr);
+        CHECK_FALSE(ui::findAction(never)->scriptable);
+    }
+    CHECK(scriptable > 0);
+}
+
 TEST_CASE("no two actions ship with the same default shortcut", "[keymap]") {
     std::set<std::string> taken;
     for (const ui::ActionInfo& action : ui::allActions()) {

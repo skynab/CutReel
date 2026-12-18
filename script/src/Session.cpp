@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "Catalogue.h"
+#include "Jobs.h"
 #include "Wire.h"
 
 namespace zaro::script {
@@ -14,6 +15,9 @@ using detail::Json;
 struct Session::State {
     detail::Context context;
     bool anyFailed{false};
+    /// Last, so it goes first: a render still running is stopped before
+    /// anything it was started from is taken away.
+    std::unique_ptr<detail::Jobs> jobs;
 };
 
 namespace {
@@ -88,8 +92,10 @@ std::optional<Json> answer(Session::State& state, const Json& request) {
 
 Session::Session(model::Project& project, edit::CommandStack& commands, Prober prober,
                  std::optional<ProjectFile> file)
-    : state_{std::make_unique<State>(State{detail::Context{project, commands, std::move(prober),
-                                                           std::move(file), std::nullopt, 0}})} {}
+    : state_{std::make_unique<State>(State{
+          detail::Context{
+              project, commands, std::move(prober), std::move(file), std::nullopt, 0, nullptr, {}},
+          false, nullptr})} {}
 
 Session::~Session() = default;
 
@@ -117,8 +123,26 @@ std::string Session::handle(std::string_view request) {
     return reply ? dump(*reply) : std::string{};
 }
 
-bool Session::anyFailed() const noexcept {
-    return state_->anyFailed;
+void Session::setRenderer(Renderer renderer, Wake wake) {
+    state_->context.jobs = nullptr;
+    state_->jobs = std::make_unique<detail::Jobs>(std::move(renderer), std::move(wake));
+    state_->context.jobs = state_->jobs.get();
+}
+
+void Session::setActions(ActionRunner run) {
+    state_->context.actions = std::move(run);
+}
+
+std::vector<std::string> Session::takeNotifications() {
+    return state_->jobs != nullptr ? state_->jobs->take() : std::vector<std::string>{};
+}
+
+bool Session::rendering() const {
+    return state_->jobs != nullptr && state_->jobs->busy();
+}
+
+bool Session::anyFailed() const {
+    return state_->anyFailed || (state_->jobs != nullptr && state_->jobs->anyFailed());
 }
 
 std::uint64_t Session::edits() const noexcept {
@@ -146,6 +170,8 @@ std::string contract() {
     }
     const Json out{{"version", {{"major", kApiVersion.major}, {"minor", kApiVersion.minor}}},
                    {"methods", detail::describeMethods()},
+                   {"notifications", detail::describeNotifications()},
+                   {"actions", detail::describeActions()},
                    {"errors", std::move(errors)}};
     return out.dump(2) + "\n";
 }
