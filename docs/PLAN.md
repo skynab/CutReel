@@ -5326,3 +5326,70 @@ transform or a mask, which is why they cost a table entry each.
 **Not done: transitions on the way out.** OTIO, FCPXML and Premiere carry
 transitions and this model still exports none of them, so a softness and a
 pacing are Zaro-only. Not a regression, but a wider gap than before.
+
+### Phase 8l — scripting ✅
+
+Decision 2 said the command stack would become the scripting substrate, and this
+is that: a script reaches a project through the same commands a hand does. It
+talks JSON-RPC 2.0 to a catalogue of 48 methods in `script/` (`zaro::script`,
+Qt-free like core), either headless through `cutreel-script` against a project
+file, or live, over a local socket, to the project open in the editor. The
+decision and its rules are [ADR-015](adr/0015-scripting-is-a-json-protocol.md);
+this is what building it found.
+
+**The catalogue is the contract, and nothing behind it is.** `edit/Operations.h`
+has 87 operations and changes most weeks; publishing it would have frozen the
+part of the program that most needs to move. A method is a name, declared
+parameters, a result shape and the version it arrived in, and its handler builds
+commands from the operations, so a change to one is absorbed there rather than
+passed on to every script. `core/tests/script/contract.json` is the promised
+copy, and a test fails the moment the catalogue and it disagree.
+
+**A transaction was two undo steps when it mixed kinds of edit.** A script that
+imported a file and placed it, inside one transaction, got two steps back:
+`CommandStack::Group` joined what could merge and split at a command that could
+not, and a project edit cannot merge with a sequence edit, nor an edit to one
+sequence with an edit to another. A group now folds
+whatever it cannot merge into one `StepGroup`, so a transaction is one step
+whatever it holds.
+
+**Times are refused, not rounded.** A time between two of the sequence's frames
+is an error, because rounding a cut is a decision and the script is where it can
+be seen being made. The playhead follows the same rule: `editor.setPlayhead`
+refuses a frame off the sequence where the window's own `setPosition` would
+quietly clamp it.
+
+**A render is a job, and leaves nothing half made.** `render.start` copies the
+project and answers at once; progress and the end arrive as notifications while
+the script goes on calling. The render is written beside its target and moved
+over it only once complete, so a failed or cancelled one leaves no file that
+looks finished and takes nothing away, and it will not replace a file unless the
+call says `replace`. The library links no encoder: the host hands it the export
+dialog's renderer.
+
+**An action can be run when it asks nothing.** 47 of the 86 actions are marked
+`scriptable`: they open no dialog, menu or progress window, write no file the
+call did not name, and leave the undo history alone, which inside a transaction
+would take apart the script's own step. What one would have said in a message
+box comes back in the reply. The app test runs every scriptable action over the
+socket with a watch that closes and reports any window that comes up, so an
+action that grows a dialog later fails there rather than hanging a script, and a
+keymap test refuses the mark on any action whose label ends in an ellipsis.
+
+**Running it against the editor found what the tests had not.** The window began
+with its playhead as a time made with no rate, which is 24, and counts the
+playhead in the sequence's frames whatever rate it says. So nothing on screen
+was wrong, but a script on a 25 fps sequence was told the playhead was at 0@24
+until something moved it. The script tests' stand-in editor started at the
+sequence's rate, which is how they missed it; it now starts as the window did.
+
+**Not done: a language inside the editor.** An embedded interpreter waits for
+evidence that people want scripts that run in the app rather than beside it. It
+would be another way into the same catalogue, not a second contract.
+
+**Not done: the Linux socket has never been built.** It goes in the account's
+runtime folder rather than `/tmp`, which every account shares, and that branch
+has been written but only ever compiled out, on Windows.
+
+**Not done, by design: work per frame.** A round trip per call is nothing for
+an edit and far too much for every frame, so there are no per-frame callbacks.
