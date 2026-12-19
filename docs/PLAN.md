@@ -5603,3 +5603,32 @@ they are different files, the second the 4:2:2 it always was.
 
 **Not done: transparency or stems from a script.** `render.start` takes neither.
 The two belong in one new catalogue version rather than two.
+
+### Phase 8q — an opaque picture of a graphic is the graphic over black §7.7 ✅
+
+Found while delivering transparency in Phase 8p. The conversion to an opaque
+8-bit picture divided the colour by its coverage, as the transparent one has
+to. So where a graphic sat over nothing, an opaque export, a still and a
+thumbnail showed its colour at full strength: a half-transparent title came out
+solid, and the soft edge of every letter over nothing came out as hard as its
+middle. Footage covers the whole frame, so nothing with a picture under it was
+affected.
+
+**Opaque is over black.** `render::toDisplayRgb24` now leaves the colour as the
+premultiplied working space holds it, which is the picture over black: the same
+pixels the same graphic gives laid over a black solid. A half-covered white is
+the grey of linear 0.5, 180 in Rec.709, rather than 255. That is the reference,
+rather than the monitor, because it is what the compositor itself means by
+nothing.
+
+**The transparent form is unchanged**, and where a picture is solid the two
+still agree exactly. Where it is not they differ on purpose: one is straight,
+the other is over black.
+
+**Found, not fixed: on Windows the GPU program monitor is darker than the
+export.** Checked on screen while looking for the reference above: a frame of
+`wide_texture.mp4` measured a median of 68 on the monitor against 130 in its
+export, and an opaque linear-0.5 grey 128 against 180. That is what the linear
+working space looks like on a screen without the display curve. The monitor
+asks Qt for a float buffer so as to stay linear to the end, and on this machine
+nothing after it applies the curve.

@@ -26,6 +26,15 @@ namespace zaro::render {
 /// Values outside [0,1] are clipped, which is the correct behaviour for an
 /// 8-bit deliverable and the wrong one for a grading pipeline; tone mapping
 /// belongs in a node, not in the encoder.
+///
+/// Where the frame is not fully covered, this is the picture over black: the
+/// premultiplied colour as it stands, the same pixels the same graphic gives
+/// laid over a black solid. A half-covered white is the grey of linear 0.5,
+/// not white.
+[[nodiscard]] Status toDisplayRgb24(
+    const RgbaImage& source, std::uint8_t* destination, std::int32_t strideBytes,
+    media::TransferFunction transfer = media::TransferFunction::BT709);
+
 /// The same, with the coverage kept: 8-bit RGBA, straight alpha.
 ///
 /// For delivering a graphic over nothing -- a title, a lower third, a logo --
@@ -35,12 +44,9 @@ namespace zaro::render {
 /// The alpha is straight rather than premultiplied, and linear rather than
 /// curved: coverage is not a light level, so the transfer function has no
 /// business on it, and every format that carries an alpha channel expects it
-/// straight.
+/// straight. Fully covered pixels come out exactly as `toDisplayRgb24` gives
+/// them, so a graphic delivered both ways agrees wherever it is solid.
 [[nodiscard]] Status toDisplayRgba32(
-    const RgbaImage& source, std::uint8_t* destination, std::int32_t strideBytes,
-    media::TransferFunction transfer = media::TransferFunction::BT709);
-
-[[nodiscard]] Status toDisplayRgb24(
     const RgbaImage& source, std::uint8_t* destination, std::int32_t strideBytes,
     media::TransferFunction transfer = media::TransferFunction::BT709);
 

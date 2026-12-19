@@ -475,6 +475,30 @@ TEST_CASE("Encoding with alpha keeps the coverage, straight", "[render][color]")
     CHECK(rgba[7] == 0);
 }
 
+TEST_CASE("Encoding without alpha is the picture over black", "[render][color]") {
+    // A half-covered white, and the grey a black solid under it would make of
+    // it: in a premultiplied working space they are the same numbers, and an
+    // opaque file has to show them the same way. Un-premultiplying here made
+    // the first come out white -- a half-transparent title delivered solid,
+    // and every soft edge over nothing at full strength.
+    render::RgbaImage image{3, 1};
+    render::Rgba* row = image.row(0);
+    row[0] = render::Rgba{0.5F, 0.5F, 0.5F, 0.5F};
+    row[1] = render::Rgba{0.5F, 0.5F, 0.5F, 1.0F};
+    row[2] = render::Rgba{0.0F, 0.0F, 0.0F, 0.0F};
+
+    std::vector<std::uint8_t> rgb(3 * 3, 0);
+    REQUIRE(render::toDisplayRgb24(image, rgb.data(), 3 * 3));
+    CHECK(rgb[0] == rgb[3]);
+    CHECK(rgb[1] == rgb[4]);
+    CHECK(rgb[2] == rgb[5]);
+    // Grey, and the grey of linear 0.5 rather than of half the display value.
+    CHECK(rgb[0] > 128);
+    CHECK(rgb[0] < 255);
+    // Nothing there is black.
+    CHECK(rgb[6] == 0);
+}
+
 TEST_CASE("Encoding with and without alpha agree about colour", "[render][color]") {
     // A graphic delivered both ways has to come back the same picture. The two
     // forms share one implementation for exactly this reason; the test is what

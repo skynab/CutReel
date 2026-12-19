@@ -509,8 +509,10 @@ Status toLinear(const media::VideoFrame& source, RgbaImage& out) {
 namespace {
 
 /// The one encode both public forms use, so the pixels they write cannot drift
-/// apart -- an export with alpha and one without have to agree about colour, or
-/// a graphic delivered both ways comes back two different pictures.
+/// apart -- an export with alpha and one without have to agree about colour
+/// wherever the picture is solid, or a graphic delivered both ways comes back
+/// two different pictures. Where it is not solid they differ on purpose: one is
+/// straight, the other is over black.
 Status toDisplay(const RgbaImage& source, std::uint8_t* destination, std::int32_t strideBytes,
                  TransferFunction transfer, bool withAlpha) {
     const std::int32_t components = withAlpha ? 4 : 3;
@@ -529,11 +531,18 @@ Status toDisplay(const RgbaImage& source, std::uint8_t* destination, std::int32_
             destination + static_cast<std::size_t>(y) * static_cast<std::size_t>(strideBytes);
         for (std::int32_t x = 0; x < source.width(); ++x) {
             const Rgba& pixel = pixels[x];
-            // Un-premultiply against the composited alpha. Fully transparent
+            // With alpha, the colour is un-premultiplied against it: straight,
+            // as every format with an alpha channel expects. Fully transparent
             // pixels have no colour to recover, so they become black rather
             // than a division by zero.
+            //
+            // Without, the colour stays as it is, which in a premultiplied
+            // working space is the picture over black -- the same pixels as the
+            // same graphic laid over a black solid. Dividing here too made a
+            // half-transparent title come out solid, and the soft edge of every
+            // letter over nothing come out at full strength.
             const float alpha = pixel.a;
-            const float inverse = alpha > 1e-6F ? 1.0F / alpha : 0.0F;
+            const float inverse = !withAlpha ? 1.0F : alpha > 1e-6F ? 1.0F / alpha : 0.0F;
 
             const auto encode = [&](float value) {
                 return static_cast<std::uint8_t>(

@@ -16,6 +16,7 @@
 
 #include "zaro/core/edit/CommandStack.h"
 #include "zaro/core/edit/Operations.h"
+#include "zaro/core/render/ColorPipeline.h"
 #include "zaro/core/render/RgbaImage.h"
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
 #include "zaro/platform/ffmpeg/FFmpegRender.h"
@@ -266,7 +267,18 @@ TEST_CASE("A graphic over nothing renders clear around it, as a picture sequence
     REQUIRE(opaque);
     auto opaqueFrame = (*opaque)->nextFrame();
     REQUIRE(opaqueFrame);
-    CHECK(opaqueFrame->format() == media::PixelFormat::RGB24);
+    REQUIRE(opaqueFrame->format() == media::PixelFormat::RGB24);
+    // And opaque is over black: the half-covered square is the grey that a
+    // black solid under it would make, not the white it is with its alpha.
+    render::RgbaImage greyImage{1, 1};
+    greyImage.row(0)[0] = render::Rgba{0.5F, 0.5F, 0.5F, 1.0F};
+    std::array<std::uint8_t, 3> grey{};
+    REQUIRE(render::toDisplayRgb24(greyImage, grey.data(), 3));
+    const std::uint8_t* overBlack = opaqueFrame->plane(0) +
+                                    (static_cast<std::ptrdiff_t>(120) * opaqueFrame->stride(0)) +
+                                    (static_cast<std::ptrdiff_t>(240) * 3);
+    CHECK(std::abs(static_cast<int>(overBlack[0]) - static_cast<int>(grey[0])) <= 1);
+    CHECK(std::abs(static_cast<int>(overBlack[1]) - static_cast<int>(grey[1])) <= 1);
 
     std::error_code code;
     std::filesystem::remove_all(folder, code);
