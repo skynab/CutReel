@@ -1102,8 +1102,8 @@ TEST_CASE("Files dropped on the media pane are imported", "[gui]") {
     const auto drag = [bin](const QList<QUrl>& urls) {
         QMimeData mime;
         mime.setUrls(urls);
-        QDragEnterEvent entering{QPoint{bin->width() / 2, bin->height() / 2}, Qt::CopyAction, &mime,
-                                 Qt::LeftButton, Qt::NoModifier};
+        QDragEnterEvent entering =
+            zaro::app::testing::dragEnterAt(QPoint{bin->width() / 2, bin->height() / 2}, &mime);
         QApplication::sendEvent(bin, &entering);
         return entering.isAccepted();
     };

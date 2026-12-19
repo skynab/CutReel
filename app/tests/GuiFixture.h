@@ -13,10 +13,14 @@
 // every test leaves the command stack where it found it: see Rewind.
 #pragma once
 
+#include <QDragEnterEvent>
 #include <QImage>
+#include <QPoint>
+#include <QPointF>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <type_traits>
 
 #include "zaro/ui/TimelineLayout.h"
 
@@ -96,5 +100,25 @@ void moveAside(const std::filesystem::path& from, const std::filesystem::path& t
 /// every test rather than after, so that a test that fails partway through
 /// cannot leave the next one reading a project it knows nothing about.
 void restoreFixtureProject();
+
+/// The enter that comes before a drop: a copy, with the left button down and
+/// no modifiers, which is every drag these tests make.
+///
+/// Built through whichever constructor this Qt has. Qt 6.12, which Homebrew
+/// gives the macOS build, takes a QPointF and marks the QPoint constructor
+/// deprecated, so warnings-as-errors refuses it there. Qt 6.11.0 and earlier
+/// have only the QPoint one, and the Windows and Linux builds pin 6.9.3. Asked
+/// of the type rather than of QT_VERSION, because Qt does not say which release
+/// added the new one. A template, so that the branch not taken is never compiled
+/// and the deprecated call is not even seen on a Qt that has the other.
+template <typename Event = QDragEnterEvent>
+[[nodiscard]] Event dragEnterAt(QPoint at, const QMimeData* data) {
+    if constexpr (std::is_constructible_v<Event, QPointF, Qt::DropActions, const QMimeData*,
+                                          Qt::MouseButtons, Qt::KeyboardModifiers>) {
+        return Event{QPointF{at}, Qt::CopyAction, data, Qt::LeftButton, Qt::NoModifier};
+    } else {
+        return Event{at, Qt::CopyAction, data, Qt::LeftButton, Qt::NoModifier};
+    }
+}
 
 }  // namespace zaro::app::testing

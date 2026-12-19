@@ -1056,8 +1056,7 @@ TEST_CASE("A file dragged from the media pane lands on the timeline", "[gui]") {
         zaro::app::MediaDrag dragged;
         dragged.media = media;
         const std::unique_ptr<QMimeData> mime{zaro::app::encodeMediaDrag(dragged)};
-        QDragEnterEvent entering{QPoint{x, y}, Qt::CopyAction, mime.get(), Qt::LeftButton,
-                                 Qt::NoModifier};
+        QDragEnterEvent entering = zaro::app::testing::dragEnterAt(QPoint{x, y}, mime.get());
         QCoreApplication::sendEvent(timeline, &entering);
         if (!entering.isAccepted()) {
             zaro::app::testing::failf("the timeline refused a file dragged over it at %d,%d\n", x,
@@ -1294,8 +1293,7 @@ TEST_CASE("A take dropped on a sound row brings its picture too", "[gui]") {
     zaro::app::MediaDrag asPicture;
     asPicture.media = picture;
     const std::unique_ptr<QMimeData> mime{zaro::app::encodeMediaDrag(asPicture)};
-    QDragEnterEvent entering{QPoint{dropX, soundY}, Qt::CopyAction, mime.get(), Qt::LeftButton,
-                             Qt::NoModifier};
+    QDragEnterEvent entering = zaro::app::testing::dragEnterAt(QPoint{dropX, soundY}, mime.get());
     QCoreApplication::sendEvent(timeline, &entering);
     if (!entering.isAccepted()) {
         zaro::app::testing::failf("the timeline refused a take dragged over a sound row\n");
@@ -1403,8 +1401,7 @@ TEST_CASE("Footage dropped on the timeline is imported and placed", "[gui]") {
 
     QMimeData mime;
     mime.setUrls(urls);
-    QDragEnterEvent entering{QPoint{dropX, dropY}, Qt::CopyAction, &mime, Qt::LeftButton,
-                             Qt::NoModifier};
+    QDragEnterEvent entering = zaro::app::testing::dragEnterAt(QPoint{dropX, dropY}, &mime);
     QCoreApplication::sendEvent(timeline, &entering);
     if (!entering.isAccepted()) {
         zaro::app::testing::failf("the timeline refused footage from the file manager\n");
@@ -1750,8 +1747,7 @@ TEST_CASE("A title dragged from the pane lands as a graphic", "[gui]") {
 
     const auto drop = [timeline, &decoded](int x, int y) {
         const std::unique_ptr<QMimeData> mime{zaro::app::encodeMediaDrag(*decoded)};
-        QDragEnterEvent entering{QPoint{x, y}, Qt::CopyAction, mime.get(), Qt::LeftButton,
-                                 Qt::NoModifier};
+        QDragEnterEvent entering = zaro::app::testing::dragEnterAt(QPoint{x, y}, mime.get());
         QCoreApplication::sendEvent(timeline, &entering);
         if (!entering.isAccepted()) {
             zaro::app::testing::failf("the timeline refused a title at %d,%d\n", x, y);

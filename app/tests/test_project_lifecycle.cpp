@@ -1900,7 +1900,7 @@ TEST_CASE("A project file dropped on the window opens it", "[gui]") {
         mime.setUrls(urls);
         static_cast<void>(url);
         const QPoint at{target->width() / 2, target->height() / 2};
-        QDragEnterEvent entering{at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
+        QDragEnterEvent entering = zaro::app::testing::dragEnterAt(at, &mime);
         QApplication::sendEvent(target, &entering);
         if (!entering.isAccepted()) {
             return false;
