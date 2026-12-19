@@ -35,6 +35,10 @@ public:
     /// Whether anything has been given to it yet. Public so the window can skip
     /// compositing for a thumbnail nobody is looking at.
     [[nodiscard]] bool hasFrame() const noexcept { return !frame_.isNull(); }
+    /// What it holds, at the size it holds it. Public so a test can read the
+    /// picture back rather than grab the widget, whose border and caption are
+    /// drawn over it.
+    [[nodiscard]] const QImage& frame() const noexcept { return frame_; }
 
     [[nodiscard]] QSize sizeHint() const override;
     [[nodiscard]] int heightForWidth(int width) const override;

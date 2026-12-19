@@ -210,6 +210,7 @@ public:
     [[nodiscard]] app::SourceMonitor* sourceMonitor() const { return source_; }
     [[nodiscard]] app::EffectControls* effects() const { return effects_; }
     [[nodiscard]] app::ScopesPanel* scopes() const { return scopes_; }
+    [[nodiscard]] app::FrameThumb* frameThumb() const { return thumb_; }
     [[nodiscard]] app::ColorPalette* palette() const { return palette_; }
     [[nodiscard]] app::MixerPanel* mixer() const { return mixer_; }
     [[nodiscard]] app::ChannelPanel* channel() const { return channel_; }
@@ -998,8 +999,9 @@ private:
     /// spent on a picture that is already on screen.
     void refreshInstruments();
 
-    /// The composited frame, encoded for display and handed to the thumbnail.
-    void showThumbnail(const render::RgbaImage& frame);
+    /// The composited frame, already rolled off, encoded on the delivery's
+    /// curve and handed to the thumbnail.
+    void showThumbnail(const render::RgbaImage& frame, media::TransferFunction transfer);
 
     /// Measure the whole programme's loudness.
     ///

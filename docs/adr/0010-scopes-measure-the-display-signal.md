@@ -25,6 +25,13 @@ the frame is being *shown* through. That is correct: the instrument measures
 what is going out, not what is being kept in memory. `ScopeOptions::transfer`
 makes it explicit rather than implied.
 
+Which curve is the sequence's: `Sequence::Output::transfer`, the one the file
+is encoded on. The frame is rolled off at the delivery's highlight knee first,
+as the encoder does, so a highlight the file rolls off does not read as clipped
+on the scope. Until Phase 8t the window left the option at its BT.709 default
+and measured before the rolloff, which agreed with the file only on the
+default delivery.
+
 ## Pixels are un-premultiplied before measuring
 
 The working space is premultiplied, so a half-transparent white pixel is stored

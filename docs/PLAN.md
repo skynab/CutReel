@@ -5696,3 +5696,29 @@ for the ten of dialogue. A transparent ProRes is written as ProRes with alpha.
 An MP4 with transparency fails naming `libx264` and leaves nothing behind. The
 Python client's README example, four stems and a transparent title, was run as
 written.
+
+### Phase 8t — the scopes and the thumbnail read through the delivery §7.3 ✅
+
+After 8r the monitor showed the programme as the file has it, rolled off and
+encoded on the delivery's curve. The two other pictures of the programme did
+not. The scopes and the Audio workspace's thumbnail are drawn on the CPU from
+one composite, and both encoded on BT.709 whatever the delivery said and
+clipped where it rolled off. On a BT.709 delivery with no rolloff, the default,
+that is the same thing, which is why it went unnoticed. On any other delivery
+the scope read a number the file did not hold. ADR-010 says the scopes
+measure what is going out, and `Sequence::Output` says it is what they are
+drawn against, so this was a bug rather than a choice.
+
+**The same two steps, in the same order, once for both.** The window rolls
+off the composite at the delivery's knee, then gives the delivery's curve to
+the measurement and to the thumbnail's encode. The source monitor and the
+bin's thumbnails are left on BT.709: they show a file rather than the
+programme, through a one-clip sequence at the default delivery, and they
+agree with each other.
+
+An app test delivers on Gamma 2.8 with a knee of 0.25 over a full-frame
+linear-0.5 grey. That is 0.4375 after the rolloff, which the file holds as
+190. The scope's peak and the thumbnail both read 190. The numbers are picked
+so that each way of getting it wrong lands somewhere of its own: 199 without
+the rolloff, 168 on BT.709, and 180, what both showed before, with neither.
+Each of the three steps taken out on its own was caught.

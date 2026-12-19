@@ -3559,8 +3559,19 @@ void PreviewWindow::refreshInstruments() {
         }
         return;
     }
+    // Through the delivery, as the encoder and the monitor take it: rolled
+    // off, then encoded on its curve. The scopes measure what is going out
+    // (ADR-010), and the thumbnail is a picture of the programme, so both
+    // read the frame as the file will hold it -- not on BT.709 with the
+    // highlights clipped, which was what they showed whatever the delivery
+    // said.
+    const model::Sequence::Output& output = liveSequence()->output();
+    if (output.highlightKnee < 1.0) {
+        render::toneMap(*frame, static_cast<float>(output.highlightKnee));
+    }
     if (wantScopes) {
         render::ScopeOptions options;
+        options.transfer = output.transfer;
         options.waveformColumns = std::max(64, scopes_->width());
         // Every second row. The shape of a waveform does not change for
         // being measured at half the vertical resolution, and this is
@@ -3569,11 +3580,12 @@ void PreviewWindow::refreshInstruments() {
         scopes_->setScopes(render::measure(*frame, options));
     }
     if (wantThumb) {
-        showThumbnail(*frame);
+        showThumbnail(*frame, output.transfer);
     }
 }
 
-void PreviewWindow::showThumbnail(const render::RgbaImage& frame) {
+void PreviewWindow::showThumbnail(const render::RgbaImage& frame,
+                                  media::TransferFunction transfer) {
     const int wide = frame.width();
     const int tall = frame.height();
     if (wide <= 0 || tall <= 0) {
@@ -3583,7 +3595,7 @@ void PreviewWindow::showThumbnail(const render::RgbaImage& frame) {
     const int stride = wide * 3;
     std::vector<std::uint8_t> rgb(static_cast<std::size_t>(stride) *
                                   static_cast<std::size_t>(tall));
-    if (!render::toDisplayRgb24(frame, rgb.data(), stride)) {
+    if (!render::toDisplayRgb24(frame, rgb.data(), stride, transfer)) {
         thumb_->clearFrame();
         return;
     }

@@ -29,17 +29,20 @@
 #include "zaro/core/edit/Operations.h"
 #include "zaro/core/render/AudioGraph.h"
 #include "zaro/core/render/ColorPipeline.h"
+#include "zaro/core/render/ToneMap.h"
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
 
 #include "../AudioStrip.h"
 #include "../FrameGrab.h"
 #include "DeliverPanel.h"
 #include "EffectControls.h"
+#include "FrameThumb.h"
 #include "GuiFixture.h"
 #include "Hotkeys.h"
 #include "MixerPanel.h"
 #include "ProgramMonitor.h"
 #include "ProjectBin.h"
+#include "ScopesPanel.h"
 #include "TimelineWidget.h"
 
 // The suite was written inside main(), which had this at file scope; the
@@ -446,18 +449,12 @@ TEST_CASE("The Deliver panel keeps a picture's transparency only when asked", "[
     zaro::app::testing::discard(deliverRoot);
 }
 
-// The monitor presents into a float buffer that Qt puts in the window as it
-// is, and a screen shows values as they are. Before the present pass encoded
-// through the delivery's curve, the linear working space reached the screen
-// untouched: a frame of footage measured a median of 68 on the monitor against
-// 130 in its export. A full-frame grey at linear 0.5 is the simplest picture
-// that tells the two apart -- 128 raw, 180 through Rec.709.
-TEST_CASE("The monitor shows the numbers the export will hold", "[gui]") {
-    auto& window = zaro::app::testing::gui();
-    const zaro::app::testing::Rewind rewind;
-    window.setWorkspace("Edit");
-    QApplication::processEvents();
+namespace {
 
+// A grey over the whole frame, on a track of its own, so the picture at the
+// playhead is one known linear value whatever the fixture has underneath.
+// The caller's `Rewind` takes both edits back off.
+void coverWithGrey(PreviewWindow& window, double level) {
     const model::SequenceId sequenceId = window.project().activeSequence();
     auto addedTrack =
         edit::makeAddTrack(window.project(), sequenceId, model::TrackKind::Video, "V2");
@@ -472,9 +469,9 @@ TEST_CASE("The monitor shows the numbers the export will hold", "[gui]") {
     grey.kind = model::GraphicKind::Rectangle;
     grey.width = sequence.width();
     grey.height = sequence.height();
-    grey.red = 0.5;
-    grey.green = 0.5;
-    grey.blue = 0.5;
+    grey.red = level;
+    grey.green = level;
+    grey.blue = level;
     const time::Rational rate = sequence.frameRate();
     auto placed = edit::makeAddGraphic(
         window.project(), {sequenceId, top}, grey,
@@ -483,8 +480,24 @@ TEST_CASE("The monitor shows the numbers the export will hold", "[gui]") {
         zaro::app::testing::failf("%s\n", placed.error().toString().c_str());
     }
     window.commands().execute(window.project(), std::move(*placed));
+}
 
-    window.setPosition(time::RationalTime{10, rate});
+}  // namespace
+
+// The monitor presents into a float buffer that Qt puts in the window as it
+// is, and a screen shows values as they are. Before the present pass encoded
+// through the delivery's curve, the linear working space reached the screen
+// untouched: a frame of footage measured a median of 68 on the monitor against
+// 130 in its export. A full-frame grey at linear 0.5 is the simplest picture
+// that tells the two apart -- 128 raw, 180 through Rec.709.
+TEST_CASE("The monitor shows the numbers the export will hold", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    coverWithGrey(window, 0.5);
+
+    window.setPosition(time::RationalTime{10, window.sequence()->frameRate()});
     window.renderCache().clear();
     const QImage shown = settledGrab(window.monitor());
     const QColor centre = shown.pixelColor(shown.width() / 2, shown.height() / 2);
@@ -502,6 +515,66 @@ TEST_CASE("The monitor shows the numbers the export will hold", "[gui]") {
     if (std::abs(onScreen - static_cast<int>(encoded[0])) > 2) {
         zaro::app::testing::failf("the monitor shows %d where the export holds %d\n", onScreen,
                                   encoded[0]);
+    }
+}
+
+// The other two pictures of the programme, the scopes and the Audio
+// workspace's thumbnail, are drawn on the CPU and once took neither step the
+// delivery asks for: they encoded on BT.709 whatever the curve, and clipped
+// where it rolled off. The numbers are picked so that each way of getting it
+// wrong lands somewhere of its own. 0.5 rolled off at a knee of 0.25 is
+// 0.4375, which Gamma 2.8 holds as 190; without the rolloff it would be 199,
+// on BT.709 168, and with neither 180.
+TEST_CASE("The scopes and the thumbnail read the programme as the delivery has it", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    coverWithGrey(window, 0.5);
+
+    model::Sequence::Output output;
+    output.transfer = media::TransferFunction::Gamma28;
+    output.highlightKnee = 0.25;
+    auto delivered =
+        edit::makeSetSequenceOutput(window.project(), window.project().activeSequence(), output);
+    if (!delivered) {
+        zaro::app::testing::failf("%s\n", delivered.error().toString().c_str());
+    }
+    window.commands().execute(window.project(), std::move(*delivered));
+    window.setPosition(time::RationalTime{10, window.sequence()->frameRate()});
+    const int held = static_cast<int>(std::lround(
+        render::fromLinearScalar(render::rolloff(0.5F, 0.25F), output.transfer) * 255.0F));
+
+    // Each is composited for when it comes on screen: the thumbnail in Audio,
+    // the scopes in Color. Emptied first, so what is read is this frame and
+    // not one an earlier test left behind.
+    window.frameThumb()->clearFrame();
+    window.scopes()->clear();
+    window.setWorkspace("Audio");
+    QApplication::processEvents();
+    const QImage thumb = window.frameThumb()->frame();
+    window.setWorkspace("Color");
+    QApplication::processEvents();
+    const app::ScopesPanel::Readings readings = window.scopes()->readings();
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+
+    if (thumb.isNull()) {
+        zaro::app::testing::failf("the Audio workspace's thumbnail was given no frame\n");
+    }
+    const int thumbnail = qRed(thumb.pixel(thumb.width() / 2, thumb.height() / 2));
+    const auto peak = static_cast<int>(std::lround(readings.peakIre * 255.0 / 100.0));
+    const auto black = static_cast<int>(std::lround(readings.blackIre * 255.0 / 100.0));
+    std::printf(
+        "  delivery on Gamma 2.8, knee 0.25: linear 0.5 is %d in the file, %d to %d on "
+        "the scope, %d in the thumbnail\n",
+        held, black, peak, thumbnail);
+    if (std::abs(peak - held) > 1) {
+        zaro::app::testing::failf("the scope reads %d where the file holds %d\n", peak, held);
+    }
+    if (std::abs(thumbnail - held) > 1) {
+        zaro::app::testing::failf("the thumbnail shows %d where the file holds %d\n", thumbnail,
+                                  held);
     }
 }
 
