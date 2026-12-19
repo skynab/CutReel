@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "zaro/core/Error.h"
@@ -108,6 +109,17 @@ public:
     /// deliverable, which is the divergence every parity test in this project
     /// exists to prevent.
     void setPresentKnee(double knee);
+
+    /// Encode the presented frame through this curve, for a screen.
+    ///
+    /// A screen shows the values it is given as they are; it does not know
+    /// they are linear light. So a monitor presents through the curve its
+    /// sequence is delivered with, which puts on screen the numbers the file
+    /// will hold, the picture over black as the encoder makes it. Without it
+    /// every frame was shown darker than its export. None, the default, leaves
+    /// the frame linear, which is what a readback compared against the CPU
+    /// compositor wants.
+    void setPresentTransfer(std::optional<media::TransferFunction> transfer);
 
     /// Finish, and bring the result back to the CPU.
     ///

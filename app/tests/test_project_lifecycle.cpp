@@ -18,6 +18,7 @@
 #include <QThread>
 #include <QUrl>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -26,6 +27,7 @@
 
 #include "zaro/core/edit/Operations.h"
 #include "zaro/core/render/AudioGraph.h"
+#include "zaro/core/render/ColorPipeline.h"
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
 
 #include "../AudioStrip.h"
@@ -441,6 +443,65 @@ TEST_CASE("The Deliver panel keeps a picture's transparency only when asked", "[
     }
     std::printf("  deliver: ProRes 4444 with alpha beside ProRes 422\n");
     zaro::app::testing::discard(deliverRoot);
+}
+
+// The monitor presents into a float buffer that Qt puts in the window as it
+// is, and a screen shows values as they are. Before the present pass encoded
+// through the delivery's curve, the linear working space reached the screen
+// untouched: a frame of footage measured a median of 68 on the monitor against
+// 130 in its export. A full-frame grey at linear 0.5 is the simplest picture
+// that tells the two apart -- 128 raw, 180 through Rec.709.
+TEST_CASE("The monitor shows the numbers the export will hold", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+
+    const model::SequenceId sequenceId = window.project().activeSequence();
+    auto addedTrack =
+        edit::makeAddTrack(window.project(), sequenceId, model::TrackKind::Video, "V2");
+    if (!addedTrack) {
+        zaro::app::testing::failf("%s\n", addedTrack.error().toString().c_str());
+    }
+    window.commands().execute(window.project(), std::move(*addedTrack));
+    const model::Sequence& sequence = *window.sequence();
+    const model::TrackId top = sequence.videoTracks().back().id();
+
+    model::Graphic grey;
+    grey.kind = model::GraphicKind::Rectangle;
+    grey.width = sequence.width();
+    grey.height = sequence.height();
+    grey.red = 0.5;
+    grey.green = 0.5;
+    grey.blue = 0.5;
+    const time::Rational rate = sequence.frameRate();
+    auto placed = edit::makeAddGraphic(
+        window.project(), {sequenceId, top}, grey,
+        time::TimeRange{time::RationalTime{0, rate}, time::RationalTime{50, rate}});
+    if (!placed) {
+        zaro::app::testing::failf("%s\n", placed.error().toString().c_str());
+    }
+    window.commands().execute(window.project(), std::move(*placed));
+
+    window.setPosition(time::RationalTime{10, rate});
+    window.renderCache().clear();
+    const QImage shown = settledGrab(window.monitor());
+    const QColor centre = shown.pixelColor(shown.width() / 2, shown.height() / 2);
+
+    // What the file holds for the same grey: the encoder's own conversion.
+    render::RgbaImage file{1, 1};
+    file.row(0)[0] = render::Rgba{0.5F, 0.5F, 0.5F, 1.0F};
+    std::array<std::uint8_t, 3> encoded{};
+    if (!render::toDisplayRgb24(file, encoded.data(), 3, window.sequence()->output().transfer)) {
+        zaro::app::testing::failf("could not encode the reference grey\n");
+    }
+    const int onScreen = static_cast<int>(std::lround(centre.redF() * 255.0F));
+    std::printf("  monitor: linear 0.5 grey shown as %d, the file holds %d\n", onScreen,
+                encoded[0]);
+    if (std::abs(onScreen - static_cast<int>(encoded[0])) > 2) {
+        zaro::app::testing::failf("the monitor shows %d where the export holds %d\n", onScreen,
+                                  encoded[0]);
+    }
 }
 
 // A point marker -- what an ordinary "Add Marker" leaves, and what most

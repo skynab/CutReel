@@ -5625,10 +5625,44 @@ nothing.
 still agree exactly. Where it is not they differ on purpose: one is straight,
 the other is over black.
 
-**Found, not fixed: on Windows the GPU program monitor is darker than the
-export.** Checked on screen while looking for the reference above: a frame of
-`wide_texture.mp4` measured a median of 68 on the monitor against 130 in its
-export, and an opaque linear-0.5 grey 128 against 180. That is what the linear
-working space looks like on a screen without the display curve. The monitor
-asks Qt for a float buffer so as to stay linear to the end, and on this machine
-nothing after it applies the curve.
+**Found here: the GPU program monitor was darker than the export.** Checked
+on screen while looking for the reference above: a frame of `wide_texture.mp4`
+measured a median of 68 on the monitor against 130 in its export, and an opaque
+linear-0.5 grey 128 against 180. That is what the linear working space looks
+like on a screen without the display curve. Fixed in Phase 8r.
+
+### Phase 8r — the monitor shows what the file will hold §7.3 ✅
+
+The program monitor composites in linear float and presents into a float
+buffer, `RGBA16F`, so as to stay linear to the end. Qt puts that buffer in the
+window as it is: its documentation promises no conversion, and none happens.
+A screen shows the values it is given, so it was shown linear light as if it
+were display values, and every frame looked darker than its export. Mid-greys
+were crushed, and a grade judged on the monitor was judged against a picture
+nobody was going to get.
+
+**The present pass encodes for a screen.** `GpuCompositor::setPresentTransfer`
+names the curve to present through, and the monitor sets it every frame from
+the sequence's output, as it already set the highlight knee. After the rolloff,
+the shader takes the picture over black and encodes it through that curve, so
+the screen gets the numbers the file will hold. Left unset, the default, the
+present stays linear, which is what a readback compared against the CPU
+compositor wants, so the golden tests that read it back are unchanged.
+
+**Every output curve, checked against the encoder.** A sequence can be delivered
+through any curve the program knows, log and HDR included, so `curveFromLinear`
+in the shader ports all ten of `render::fromLinearScalar`. A GPU test presents
+a ramp and a half-covered white through each one and compares the result with
+`render::toDisplayRgb24`, the encoder's own 8-bit result. Each is within 1 of
+255.
+
+On screen afterwards, measured from the window, the footage frame's median is
+130 on the monitor and 130 in the export, and the grey is 180 on both. An app
+test grabs the monitor over a full-frame linear-0.5 grey and requires the
+encoder's number.
+
+**Why nobody saw it.** `--selftest --capture` and the app tests read the
+monitor's buffer, which is the frame before the screen, and the checks on it
+compare one picture with another rather than against the file. A frame that is
+uniformly too dark passes every "brighter than", "changed" and "lit" check
+there is.

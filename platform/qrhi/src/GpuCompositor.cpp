@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 #include <QMatrix4x4>
@@ -254,8 +255,10 @@ void writeGrade(std::array<float, kUniformFloats>& uniformData, const render::Gr
 /// left the slot alone would inherit whatever the last present wrote and tone
 /// map a clip on its way into the frame rather than the frame on its way to the
 /// screen.
-void writeDisplay(std::array<float, kUniformFloats>& uniformData, float knee) {
+void writeDisplay(std::array<float, kUniformFloats>& uniformData, float knee,
+                  float encodeCurve = 0.0F) {
     uniformData[76] = knee;
+    uniformData[77] = encodeCurve;
 }
 
 void writeKeyer(std::array<float, kUniformFloats>& uniformData,
@@ -442,6 +445,9 @@ struct GpuCompositor::State {
     std::unique_ptr<QRhiGraphicsPipeline> presentPipeline;
     /// Where the preview's highlights start rolling off. 1 is no rolloff.
     double presentKnee{1.0};
+    /// The curve a screen is shown the frame through, or none: see
+    /// `setPresentTransfer`.
+    std::optional<media::TransferFunction> presentTransfer;
     std::unique_ptr<QRhiShaderResourceBindings> presentBindings;
     std::unique_ptr<QRhiBuffer> presentUniforms;
     std::unique_ptr<QRhiBuffer> vertexBuffer;
@@ -1509,6 +1515,10 @@ void GpuCompositor::setPresentKnee(double knee) {
     state_->presentKnee = knee;
 }
 
+void GpuCompositor::setPresentTransfer(std::optional<media::TransferFunction> transfer) {
+    state_->presentTransfer = transfer;
+}
+
 Status GpuCompositor::presentInto(::QRhiCommandBuffer* commandBuffer, ::QRhiRenderTarget* target) {
     State& state = *state_;
     auto* cb = reinterpret_cast<QRhiCommandBuffer*>(commandBuffer);
@@ -1625,7 +1635,11 @@ Status GpuCompositor::presentInto(::QRhiCommandBuffer* commandBuffer, ::QRhiRend
     // applied to it, and a second one would cut holes in the composite.
     writeKeyer(uniformData, nullptr);
     // The one place it is not 1: this is the frame reaching the screen.
-    writeDisplay(uniformData, static_cast<float>(state.presentKnee));
+    // One more than the shader's curve id, so zero can mean "leave it linear".
+    writeDisplay(uniformData, static_cast<float>(state.presentKnee),
+                 state.presentTransfer
+                     ? static_cast<float>(transferIdFor(*state.presentTransfer) + 1)
+                     : 0.0F);
     batch->updateDynamicBuffer(state.presentUniforms.get(), 0, kUniformBytes, uniformData.data());
 
     // Clear to opaque black: the bars either side of a letterboxed frame are

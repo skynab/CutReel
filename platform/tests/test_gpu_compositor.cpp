@@ -5,6 +5,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -13,6 +14,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "zaro/core/edit/Operations.h"
+#include "zaro/core/media/ColorInfo.h"
 #include "zaro/core/media/VideoFrame.h"
 #include "zaro/core/model/Mask.h"
 #include "zaro/core/render/ColorPipeline.h"
@@ -1840,6 +1842,71 @@ TEST_CASE("The presented frame rolls off its highlights like the encoder does",
         RgbaImage plain;
         ZARO_REQUIRE_OK(compositor->presentToImage(32, 1, plain));
         CHECK(plain.at(31, 0).g >= 0.99F);
+    }
+}
+
+TEST_CASE("A screen is shown the numbers the file will hold", "[gpu][golden][display]") {
+    // A screen shows values as they are. The monitor presents into a float
+    // buffer Qt puts in the window untouched, so before the present pass
+    // encoded, the linear working space reached the screen as it was: a frame
+    // of footage measured a median of 68 on the monitor against 130 in its
+    // export. Every curve a sequence can be delivered through is checked here
+    // against the encoder's own 8-bit result.
+    auto compositor = gpu();
+    if (!compositor) {
+        SKIP("no GPU backend on this machine");
+    }
+    INFO("backend: " << compositor->backendName());
+
+    // A ramp from black to white, and last a half-covered white, which the
+    // encoder now shows over black.
+    constexpr std::int32_t kWidth = 33;
+    RgbaImage source{kWidth, 1};
+    for (std::int32_t x = 0; x < kWidth - 1; ++x) {
+        const auto value = static_cast<float>(x) / static_cast<float>(kWidth - 2);
+        source.at(x, 0) = Rgba{value, value * 0.5F, value * 0.25F, 1.0F};
+    }
+    source.at(kWidth - 1, 0) = Rgba{0.5F, 0.5F, 0.5F, 0.5F};
+
+    ZARO_REQUIRE_OK(compositor->beginFrame(kWidth, 1));
+    ZARO_REQUIRE_OK(compositor->draw(source, Transform{}, BlendMode::Normal));
+    ZARO_REQUIRE_OK(compositor->endFrameOnGpu());
+
+    for (const media::TransferFunction transfer : media::allTransferFunctions()) {
+        if (transfer == media::TransferFunction::Unknown) {
+            continue;
+        }
+        INFO("curve: " << media::toString(transfer));
+        std::vector<std::uint8_t> expected(static_cast<std::size_t>(kWidth) * 3U);
+        ZARO_REQUIRE_OK(render::toDisplayRgb24(source, expected.data(), kWidth * 3, transfer));
+
+        compositor->setPresentTransfer(transfer);
+        RgbaImage presented;
+        ZARO_REQUIRE_OK(compositor->presentToImage(kWidth, 1, presented));
+        int worst = 0;
+        for (std::int32_t x = 0; x < kWidth; ++x) {
+            const Rgba& shown = presented.at(x, 0);
+            const float channels[3] = {shown.r, shown.g, shown.b};
+            for (std::size_t c = 0; c < 3; ++c) {
+                const int on = static_cast<int>(std::lround(channels[c] * 255.0F));
+                const int file = expected[(static_cast<std::size_t>(x) * 3U) + c];
+                worst = std::max(worst, std::abs(on - file));
+            }
+            // Over black, so opaque.
+            CHECK(shown.a == 1.0F);
+        }
+        INFO("worst difference " << worst << " of 255");
+        CHECK(worst <= 1);
+    }
+
+    SECTION("and with no curve, as a readback wants, the frame stays linear") {
+        compositor->setPresentTransfer(std::nullopt);
+        RgbaImage linear;
+        ZARO_REQUIRE_OK(compositor->presentToImage(kWidth, 1, linear));
+        CHECK(std::abs(linear.at(16, 0).r - source.at(16, 0).r) < 0.002F);
+        // The present has always been over its opaque black clear, so the
+        // half-covered white is linear 0.5 there too -- just not encoded.
+        CHECK(std::abs(linear.at(kWidth - 1, 0).r - 0.5F) < 0.002F);
     }
 }
 
