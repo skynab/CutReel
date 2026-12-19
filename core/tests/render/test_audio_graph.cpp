@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -968,5 +970,251 @@ TEST_CASE("Mixing is sample accurate whatever the block size", "[render][audio]"
                  << i << " as " << deviceSized[index] << ", expected " << expected
                  << " -- the source mapping is rounding to whole frames");
         }
+    }
+}
+
+// --- stems -------------------------------------------------------------------
+
+namespace {
+
+/// A clip carrying a role, so a test reads as the mix it describes.
+model::Clip withRole(model::Clip clip, model::AudioRole role) {
+    clip.role = role;
+    return clip;
+}
+
+/// An inner sequence with one audio track, for nesting.
+model::SequenceId addInner(Fixture& f, model::TrackId& track) {
+    model::Sequence inner{f.project.ids().next<model::SequenceTag>(), "inner", time::rates::fps25};
+    const model::SequenceId id = inner.id();
+    track = f.project.ids().next<model::TrackTag>();
+    inner.addTrack(track, model::TrackKind::Audio, "A1");
+    f.project.addSequence(std::move(inner));
+    return id;
+}
+
+model::Clip nestOf(Fixture& f, model::SequenceId inner, std::int64_t start, std::int64_t duration,
+                   model::AudioRole role) {
+    model::Clip nest = f.clip(start, duration, 0);
+    nest.nested = inner;
+    nest.sourceRange = f.range(0, duration);
+    nest.role = role;
+    return nest;
+}
+
+model::TrackId addAudioTrack(Fixture& f, const char* name) {
+    const model::TrackId id = f.project.ids().next<model::TrackTag>();
+    f.sequence().addTrack(id, model::TrackKind::Audio, name);
+    return id;
+}
+
+}  // namespace
+
+TEST_CASE("A stem mixes one role and leaves the others out", "[render][audio][stems]") {
+    Fixture f;
+    ConstantAudioSource source;
+    const model::MediaRefId speech = f.addMedia("speech.mov", 10000);
+    const model::MediaRefId score = f.addMedia("score.mov", 10000);
+    source.define(speech, 0.25F);
+    source.define(score, 0.5F);
+    render::AudioGraph graph{source};
+
+    const model::TrackId a2 = addAudioTrack(f, "A2");
+    REQUIRE(f.run(edit::makeOverwrite(
+        f.project, f.on(f.a1), withRole(f.clip(0, 100, 500, speech), model::AudioRole::Dialogue))));
+    REQUIRE(
+        f.run(edit::makeOverwrite(f.project, {f.sequenceId, a2},
+                                  withRole(f.clip(0, 100, 500, score), model::AudioRole::Music))));
+
+    const auto levelOf = [&](std::optional<model::AudioRole> role) {
+        graph.setOnlyRole(role);
+        auto mixed = graph.mix(f.sequence(), samples(0), 480);
+        REQUIRE(mixed);
+        return mixed->channel(0)[0];
+    };
+    CHECK(levelOf(std::nullopt) == Approx(0.75F).margin(1e-5));
+    CHECK(levelOf(model::AudioRole::Dialogue) == Approx(0.25F).margin(1e-5));
+    CHECK(levelOf(model::AudioRole::Music) == Approx(0.5F).margin(1e-5));
+    // A role nothing carries is silence, not the whole mix.
+    CHECK(levelOf(model::AudioRole::Effects) == 0.0F);
+    CHECK(levelOf(model::AudioRole::Unassigned) == 0.0F);
+}
+
+TEST_CASE("The stems add up to the mix", "[render][audio][stems]") {
+    // The property a set of stems is delivered for: laid back up on a dub
+    // stage, they are the mix. Built to hit every way a clip could fall
+    // between two stems or land in both -- a crossfade from one role to
+    // another, sound nobody sorted, and nests with and without a role.
+    Fixture f;
+    ConstantAudioSource source;
+    const model::MediaRefId speech = f.addMedia("speech.mov", 10000);
+    const model::MediaRefId score = f.addMedia("score.mov", 10000);
+    const model::MediaRefId room = f.addMedia("room.mov", 10000);
+    const model::MediaRefId bang = f.addMedia("bang.mov", 10000);
+    source.define(speech, 0.25F);
+    source.define(score, 0.5F);
+    source.define(room, 0.125F);
+    source.define(bang, 0.0625F);
+    // A line of dialogue dissolving into the music on one track.
+    REQUIRE(f.run(edit::makeOverwrite(
+        f.project, f.on(f.a1), withRole(f.clip(0, 50, 500, speech), model::AudioRole::Dialogue))));
+    REQUIRE(f.run(edit::makeOverwrite(
+        f.project, f.on(f.a1), withRole(f.clip(50, 50, 600, score), model::AudioRole::Music))));
+    REQUIRE(f.run(edit::makeAddCrossDissolve(f.project, f.on(f.a1), f.at(50), f.at(10))));
+
+    // Room tone nobody has sorted, turned down.
+    const model::TrackId a2 = addAudioTrack(f, "A2");
+    model::Clip tone = f.clip(20, 60, 500, room);
+    tone.gainDb = -6.0;
+    REQUIRE(f.run(edit::makeOverwrite(f.project, {f.sequenceId, a2}, tone)));
+
+    // A nested scene with no role: dialogue and an effect inside it.
+    model::TrackId sceneTrack;
+    const model::SequenceId scene = addInner(f, sceneTrack);
+    const model::TrackId sceneFx = f.project.ids().next<model::TrackTag>();
+    f.project.findSequence(scene)->addTrack(sceneFx, model::TrackKind::Audio, "A2");
+    REQUIRE(f.run(
+        edit::makeOverwrite(f.project, {scene, sceneTrack},
+                            withRole(f.clip(0, 100, 500, speech), model::AudioRole::Dialogue))));
+    REQUIRE(
+        f.run(edit::makeOverwrite(f.project, {scene, sceneFx},
+                                  withRole(f.clip(0, 100, 500, bang), model::AudioRole::Effects))));
+    const model::TrackId a3 = addAudioTrack(f, "A3");
+    REQUIRE(f.run(edit::makeOverwrite(f.project, {f.sequenceId, a3},
+                                      nestOf(f, scene, 0, 100, model::AudioRole::Unassigned))));
+
+    // A nested song called music, with a voice in it: all of it is music.
+    model::TrackId songTrack;
+    const model::SequenceId song = addInner(f, songTrack);
+    REQUIRE(f.run(
+        edit::makeOverwrite(f.project, {song, songTrack},
+                            withRole(f.clip(0, 100, 500, speech), model::AudioRole::Dialogue))));
+    const model::TrackId a4 = addAudioTrack(f, "A4");
+    REQUIRE(f.run(edit::makeOverwrite(f.project, {f.sequenceId, a4},
+                                      nestOf(f, song, 0, 100, model::AudioRole::Music))));
+
+    const std::vector<model::AudioRole> roles =
+        render::rolesHeard(&f.project, f.sequence(), f.range(0, 100));
+    REQUIRE(roles ==
+            std::vector<model::AudioRole>{model::AudioRole::Dialogue, model::AudioRole::Music,
+                                          model::AudioRole::Effects, model::AudioRole::Unassigned});
+
+    // A frame at a time and a graph each, as a render of each one mixes:
+    // whatever a block leaves behind in the graph, the next block sees.
+    const std::int64_t total = 100 * kSamplesPerFrame;
+    const auto render = [&](std::optional<model::AudioRole> role) {
+        render::AudioGraph graph{source};
+        graph.setProject(&f.project);
+        graph.setOnlyRole(role);
+        media::AudioBuffer out{2, total, time::rates::hz48000};
+        for (std::int64_t at = 0; at < total; at += kSamplesPerFrame) {
+            auto block = graph.mix(f.sequence(), samples(at), kSamplesPerFrame);
+            REQUIRE(block);
+            for (std::int32_t channel = 0; channel < 2; ++channel) {
+                std::copy_n(block->channel(channel), kSamplesPerFrame, out.channel(channel) + at);
+            }
+        }
+        return out;
+    };
+    const media::AudioBuffer full = render(std::nullopt);
+
+    std::vector<media::AudioBuffer> stems;
+    for (const model::AudioRole role : roles) {
+        stems.push_back(render(role));
+    }
+
+    for (std::int32_t channel = 0; channel < 2; ++channel) {
+        for (std::int64_t i = 0; i < total; ++i) {
+            float sum = 0.0F;
+            for (const media::AudioBuffer& stem : stems) {
+                sum += stem.channel(channel)[i];
+            }
+            if (std::fabs(sum - full.channel(channel)[i]) > 1e-5F) {
+                FAIL("the stems sum to " << sum << " at sample " << i << " of channel " << channel
+                                         << ", and the mix is " << full.channel(channel)[i]);
+            }
+        }
+    }
+
+    // And each is the part it should be, three quarters of the way in: past
+    // the dissolve, inside every clip.
+    const auto at75 = static_cast<std::size_t>(75 * kSamplesPerFrame);
+    const auto level = [&](std::size_t stem) { return stems[stem].channel(0)[at75]; };
+    // The scene's dialogue -- and not the voice inside the song.
+    CHECK(level(0) == Approx(0.25F).margin(1e-5));
+    // The music on A1, and the song with its voice in it.
+    CHECK(level(1) == Approx(0.5F + 0.25F).margin(1e-5));
+    CHECK(level(2) == Approx(0.0625F).margin(1e-5));
+    CHECK(level(3) == Approx(0.125F * render::gainFromDb(-6.0)).margin(1e-5));
+
+    // Through the dissolve each side fades against nothing: at the cut the
+    // dialogue stem holds the outgoing half at cos(pi/4) and the music stem
+    // the incoming half at sin(pi/4), which is the mix's own split of it.
+    const auto atCut = static_cast<std::size_t>(50 * kSamplesPerFrame);
+    const float half = std::sqrt(0.5F);
+    CHECK(stems[0].channel(0)[atCut] == Approx((0.25F * half) + 0.25F).margin(1e-3));
+    CHECK(stems[1].channel(0)[atCut] == Approx((0.5F * half) + 0.25F).margin(1e-3));
+}
+
+TEST_CASE("The stems a range is made of", "[render][audio][stems]") {
+    Fixture f;
+    using model::AudioRole;
+    const model::TrackId a2 = addAudioTrack(f, "A2");
+    const model::TrackId a3 = addAudioTrack(f, "A3");
+
+    // Dialogue dissolving into music at 50, over 45 to 55.
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.a1),
+                                      withRole(f.clip(0, 50, 500), AudioRole::Dialogue))));
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.a1),
+                                      withRole(f.clip(50, 50, 600), AudioRole::Music))));
+    REQUIRE(f.run(edit::makeAddCrossDissolve(f.project, f.on(f.a1), f.at(50), f.at(10))));
+    // An effect later on, and a disabled clip nobody sorted under everything.
+    REQUIRE(f.run(edit::makeOverwrite(f.project, {f.sequenceId, a2},
+                                      withRole(f.clip(200, 100, 500), AudioRole::Effects))));
+    REQUIRE(f.run(edit::makeOverwrite(f.project, {f.sequenceId, a2}, f.clip(0, 100, 500))));
+    f.track(a2).find(f.track(a2).clips().front().id)->enabled = false;
+    // Ambience on a muted track.
+    REQUIRE(f.run(edit::makeOverwrite(f.project, {f.sequenceId, a3},
+                                      withRole(f.clip(0, 300, 500), AudioRole::Ambience))));
+    f.track(a3).setMuted(true);
+
+    const auto heard = [&](std::int64_t start, std::int64_t duration) {
+        return render::rolesHeard(&f.project, f.sequence(), f.range(start, duration));
+    };
+    using Roles = std::vector<AudioRole>;
+
+    // Not the muted ambience, and not the disabled clip.
+    CHECK(heard(0, 100) == Roles{AudioRole::Dialogue, AudioRole::Music});
+    // The music is heard from 45, where it starts to fade in, so a range that
+    // stops before the cut still has a music stem -- without it those frames
+    // of the fade would be in no stem at all.
+    CHECK(heard(0, 47) == Roles{AudioRole::Dialogue, AudioRole::Music});
+    CHECK(heard(0, 45) == Roles{AudioRole::Dialogue});
+    CHECK(heard(150, 100) == Roles{AudioRole::Effects});
+    CHECK(heard(400, 100).empty());
+
+    // Unmuted, the ambience is listed -- after the effects, whatever track it
+    // is on, because the order is the dub stage's and not the timeline's.
+    f.track(a3).setMuted(false);
+    CHECK(heard(0, 300) ==
+          Roles{AudioRole::Dialogue, AudioRole::Music, AudioRole::Effects, AudioRole::Ambience});
+
+    SECTION("a nest with no role is looked inside, one with a role is that role") {
+        f.track(a3).setMuted(true);
+        model::TrackId innerTrack;
+        const model::SequenceId inner = addInner(f, innerTrack);
+        REQUIRE(f.run(edit::makeOverwrite(f.project, {inner, innerTrack},
+                                          withRole(f.clip(0, 100, 500), AudioRole::Effects))));
+        const model::TrackId a4 = addAudioTrack(f, "A4");
+        REQUIRE(f.run(edit::makeOverwrite(f.project, {f.sequenceId, a4},
+                                          nestOf(f, inner, 400, 100, AudioRole::Unassigned))));
+        CHECK(heard(400, 100) == Roles{AudioRole::Effects});
+
+        f.track(a4).find(f.track(a4).clips().front().id)->role = AudioRole::Ambience;
+        CHECK(heard(400, 100) == Roles{AudioRole::Ambience});
+
+        // Without a project to find it in, a nest is silence in the mix, so it
+        // is no stem either.
+        CHECK(render::rolesHeard(nullptr, f.sequence(), f.range(400, 100)).empty());
     }
 }

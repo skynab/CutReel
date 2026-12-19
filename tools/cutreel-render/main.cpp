@@ -11,9 +11,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <string>
 
 #include "zaro/core/io/ProjectIo.h"
+#include "zaro/core/model/AudioRole.h"
 #include "zaro/core/render/AudioGraph.h"
 #include "zaro/core/render/RenderGraph.h"
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
@@ -25,11 +27,16 @@
 namespace {
 
 void printUsage() {
-    std::puts("usage: cutreel-render <project.cutreel> <output.mov|.mp4> [options]");
+    std::puts("usage: cutreel-render <project.cutreel> <output> [options]");
+    std::puts("");
+    std::puts("  The output's name says what is written: a movie (.mov, .mp4), the sound");
+    std::puts("  alone (.wav), or a picture per frame (shot_%06d.png).");
     std::puts("");
     std::puts("  --start <frame>   first frame to render (default 0)");
     std::puts("  --frames <n>      how many frames (default: the whole sequence)");
     std::puts("  --no-audio        render picture only");
+    std::puts("  --role <name>     the sound of one role alone, a stem: dialogue, music,");
+    std::puts("                    effects, ambience or unassigned");
     std::puts("  --video-codec <n> FFmpeg encoder name (default: the container's)");
     std::puts("  --audio-codec <n> FFmpeg encoder name (default: the container's)");
     std::puts("  --bit-rate <n>    picture bits per second (default: the encoder's)");
@@ -62,6 +69,7 @@ int main(int argc, char** argv) {
     // its budget when scrubbing, not here.
     std::size_t cacheMegabytes = 64;
     bool includeAudio = true;
+    std::optional<zaro::model::AudioRole> onlyRole;
     bool quiet = false;
     bool allowCopy = true;
     std::string videoCodec;
@@ -80,6 +88,16 @@ int main(int argc, char** argv) {
             cacheMegabytes = static_cast<std::size_t>(std::atoll(argv[++i]));
         } else if (arg == "--no-audio") {
             includeAudio = false;
+        } else if (arg == "--role" && i + 1 < argc) {
+            zaro::model::AudioRole role{};
+            if (!zaro::model::audioRoleFromString(argv[++i], role)) {
+                std::fprintf(stderr,
+                             "cutreel-render: '%s' is not a role: dialogue, music, effects, "
+                             "ambience or unassigned\n",
+                             argv[i]);
+                return 2;
+            }
+            onlyRole = role;
         } else if (arg == "--video-codec" && i + 1 < argc) {
             videoCodec = argv[++i];
         } else if (arg == "--audio-codec" && i + 1 < argc) {
@@ -129,6 +147,7 @@ int main(int argc, char** argv) {
     request.startFrame = startFrame;
     request.frameCount = frameCount;
     request.includeAudio = includeAudio;
+    request.onlyRole = onlyRole;
     request.cacheBudgetBytes = cacheMegabytes * 1024u * 1024u;
     request.allowCopy = allowCopy;
     request.videoCodec = videoCodec;

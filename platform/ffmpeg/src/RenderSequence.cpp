@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 #include "zaro/core/render/AudioGraph.h"
@@ -98,6 +99,9 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
     // sound, so none is mixed for them.
     const bool picture = *kind != OutputKind::Sound;
     const bool sound = *kind == OutputKind::Pictures ? false : request.includeAudio;
+    // One role's sound. A source file's packets hold whatever was recorded,
+    // every role at once, so a stem can only ever be mixed.
+    const bool stem = sound && request.onlyRole.has_value();
 
     // Always the originals. Delivering the small copies because somebody left a
     // toggle on is a mistake with no warning attached and no way back once the
@@ -117,6 +121,7 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
     video.setProject(&forDelivery);
     render::AudioGraph audio{source};
     audio.setProject(&forDelivery);
+    audio.setOnlyRole(sound ? request.onlyRole : std::nullopt);
 
     EncodeSettings settings;
     settings.path = request.outputPath;
@@ -148,8 +153,10 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
         summary->copyReason = *kind == OutputKind::Sound
                                   ? "sound alone is mixed, never copied"
                                   : "a picture sequence is drawn frame by frame, never copied";
+    } else if (stem && summary != nullptr) {
+        summary->copyReason = "a stem is mixed, never copied";
     }
-    if (request.allowCopy && *kind == OutputKind::Movie && (!keepGoing || keepGoing())) {
+    if (request.allowCopy && *kind == OutputKind::Movie && !stem && (!keepGoing || keepGoing())) {
         render::SmartRenderTarget wanted;
         wanted.width = settings.width;
         wanted.height = settings.height;

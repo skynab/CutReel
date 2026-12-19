@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <utility>
 
+#include "zaro/core/render/AudioGraph.h"
 #include "zaro/core/time/Timecode.h"
 #include "zaro/platform/qtext/QtTextRasterizer.h"
 
@@ -108,6 +109,8 @@ struct DeliverPanel::Preset {
     /// control is meaningless for them and is disabled rather than ignored.
     bool takesBitRate{true};
     QString depth;
+    /// A file per role rather than one mix. See `deliversStems`.
+    bool stems{false};
 };
 
 /// One queued render.
@@ -200,6 +203,11 @@ DeliverPanel::DeliverPanel(QWidget* parent) : QWidget{parent} {
                "The mix alone, uncompressed, for a dub stage, a podcast or the sound of a "
                "deliverable. No picture is drawn, so it takes as long as mixing does.",
                "wav", "", "pcm_s24le", 1.0, false, "24-bit"},
+        Preset{"Sound", "WAV · stems", "pcm_s24le · a file per role",
+               "The mix split by what each sound is for — dialogue, music, effects and ambience, "
+               "a WAV each — for a dub stage or a version in another language. Sound nobody gave "
+               "a role goes in a file of its own, so nothing in the mix is left out.",
+               "wav", "", "pcm_s24le", 1.0, false, "24-bit", true},
     };
 
     // A splitter rather than three fixed widths. The design is drawn at 1560
@@ -543,8 +551,19 @@ void DeliverPanel::buildSettings(QVBoxLayout* into) {
     audio->addWidget(audioCodec_, 1, 0);
     audio->addWidget(audioChannels_, 1, 1);
     audio->addWidget(fieldLabel("Sample rate", content), 2, 0);
+    audio->addWidget(fieldLabel("Stems", content), 2, 1);
     audioRate_ = factField("—", content);
     audio->addWidget(audioRate_, 3, 0);
+    auto* stemsHolder = new QWidget(content);
+    auto* stemsRow = new QHBoxLayout(stemsHolder);
+    stemsRow->setContentsMargins(0, 4, 0, 0);
+    stemsOn_ = new PillSwitch("A file per role", stemsHolder);
+    stemsOn_->setToolTip(
+        "Split the mix by role — dialogue, music, effects, ambience and anything unassigned — "
+        "into a WAV each, written beside where the mix would go.");
+    connect(stemsOn_, &QAbstractButton::toggled, this, [this] { updateDerived(); });
+    stemsRow->addWidget(stemsOn_);
+    audio->addWidget(stemsHolder, 3, 1);
     column->addLayout(audio);
 
     loudness_ = new QLabel(content);
@@ -735,6 +754,7 @@ void DeliverPanel::applyPreset(int index) {
         }
     }
     quality_->setValue(static_cast<int>(preset.quality * 1000));
+    stemsOn_->setChecked(preset.stems);
 
     for (QListWidget* list : presetLists_) {
         bool mine = false;
@@ -910,6 +930,30 @@ platform::ffmpeg::OutputKind DeliverPanel::outputKind() const {
     return kind ? *kind : platform::ffmpeg::OutputKind::Movie;
 }
 
+bool DeliverPanel::deliversStems() const {
+    return outputKind() == platform::ffmpeg::OutputKind::Sound && stemsOn_->isChecked();
+}
+
+std::vector<model::AudioRole> DeliverPanel::stemRoles() const {
+    const model::Sequence* seq = sequence();
+    if (seq == nullptr) {
+        return {};
+    }
+    const auto [start, count] = chosenRange();
+    const time::TimeRange range{time::RationalTime{start, seq->frameRate()},
+                                time::RationalTime{count, seq->frameRate()}};
+    return render::rolesHeard(project_, *seq, range);
+}
+
+std::string DeliverPanel::stemPath(model::AudioRole role) const {
+    // Named after the mix, so the files sort together and say which delivery
+    // they belong to as well as which part of it they are.
+    const std::filesystem::path mix{outputPath()};
+    return (mix.parent_path() /
+            (mix.stem().string() + "_" + model::toString(role) + mix.extension().string()))
+        .string();
+}
+
 bool DeliverPanel::choosePreset(const QString& name) {
     for (std::size_t i = 0; i < presets_.size(); ++i) {
         if (presets_[i].name == name) {
@@ -958,12 +1002,25 @@ void DeliverPanel::updateDerived() {
     const Preset& preset = presets_[static_cast<std::size_t>(preset_)];
     presetName_->setText(preset.name);
     presetDescription_->setText(preset.description);
-    // A sequence's frame number shown as the run of digits it becomes,
-    // rather than as the printf spelling the renderer is handed.
-    fullPath_->setText(QString::fromStdString(outputPath()).replace("%06d", "######"));
     const platform::ffmpeg::OutputKind kind = outputKind();
     const bool pictures = kind == platform::ffmpeg::OutputKind::Pictures;
     const bool soundAlone = kind == platform::ffmpeg::OutputKind::Sound;
+    const bool stems = deliversStems();
+    const std::vector<model::AudioRole> roles =
+        stems ? stemRoles() : std::vector<model::AudioRole>{};
+    if (stems && !roles.empty()) {
+        // Every file, one to a line, because which stems there will be is the
+        // thing to check before rendering them.
+        QStringList paths;
+        for (const model::AudioRole role : roles) {
+            paths << QString::fromStdString(stemPath(role));
+        }
+        fullPath_->setText(paths.join('\n'));
+    } else {
+        // A sequence's frame number shown as the run of digits it becomes,
+        // rather than as the printf spelling the renderer is handed.
+        fullPath_->setText(QString::fromStdString(outputPath()).replace("%06d", "######"));
+    }
 
     const model::Sequence* seq = sequence();
     rebuildResolutions();
@@ -1008,8 +1065,11 @@ void DeliverPanel::updateDerived() {
         const double bits = audioCodec_->currentText().contains("16") ? 16.0 : 24.0;
         const double pcm = seq->audioSampleRate().toDouble() * 2.0 * bits;
         const double seconds = static_cast<double>(count) / seq->frameRate().toDouble();
+        // Stems are that many files of the same length, so that many times.
+        const double files = stems ? static_cast<double>(roles.size()) : 1.0;
         estimateBitrate_->setText(QString("%1 Mb/s").arg(pcm / 1e6, 0, 'f', 2));
-        estimateSize_->setText(chrome::humanSize(pcm * seconds / 8.0));
+        estimateSize_->setText(files > 0.0 ? chrome::humanSize(pcm * seconds * files / 8.0)
+                                           : QString("—"));
     } else {
         // ProRes is bounded by its profile rather than by a number we set, so
         // a size guessed here would be a number with nothing behind it.
@@ -1027,9 +1087,28 @@ void DeliverPanel::updateDerived() {
     codec_->setEnabled(!soundAlone);
     resolution_->setEnabled(!soundAlone);
     smartRender_->setEnabled(!pictures && !soundAlone);
+    stemsOn_->setEnabled(soundAlone);
+    QStringList roleNames;
+    for (const model::AudioRole role : roles) {
+        roleNames << QString::fromLatin1(model::toString(role));
+    }
+    const QString listed =
+        roleNames.size() > 1
+            ? QString("%1 and %2")
+                  .arg(roleNames.mid(0, roleNames.size() - 1).join(", "), roleNames.back())
+            : roleNames.join(QString{});
     loudness_->setText(
         pictures ? QString("A picture has nowhere to put sound. Deliver the mix beside the "
                            "frames with the WAV preset.")
+        : stems && roles.empty()
+            ? QString("Nothing in this range makes a sound, so there are no stems to write.")
+        : stems
+            ? QString("%1 %2: %3. Each is the mix with the other roles left out, through the "
+                      "same faders and processing, so together they add up to it — except where "
+                      "one track's compressor hears more than one role.")
+                  .arg(roles.size())
+                  .arg(roles.size() == 1 ? "file" : "files")
+                  .arg(listed)
         : withSound
             ? QString("Sound is written as mixed. Loudness normalisation is a separate step "
                       "— Sequence ▸ Loudness — and is not applied at export.")
@@ -1137,7 +1216,23 @@ void DeliverPanel::queueCurrent() {
     job->request.width = scaled ? outWidth : 0;
     job->request.height = scaled ? outHeight : 0;
 
-    jobs_.push_back(std::move(job));
+    if (!deliversStems()) {
+        jobs_.push_back(std::move(job));
+        rebuildQueueView();
+        return;
+    }
+    // A job per stem rather than one job writing several files. Each then
+    // has its own progress and its own failure, and stopping halfway leaves
+    // the stems already written finished rather than a set nobody can trust.
+    for (const model::AudioRole role : stemRoles()) {
+        auto stem = std::make_unique<Job>(*job);
+        stem->path = stemPath(role);
+        stem->name = QFileInfo(QString::fromStdString(stem->path)).fileName();
+        stem->spec = QString("%1 · %2").arg(QString::fromLatin1(model::toString(role)), job->spec);
+        stem->request.outputPath = stem->path;
+        stem->request.onlyRole = role;
+        jobs_.push_back(std::move(stem));
+    }
     rebuildQueueView();
 }
 

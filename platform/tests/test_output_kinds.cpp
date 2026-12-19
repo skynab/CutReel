@@ -1,6 +1,7 @@
 // What a render can make: a movie, a picture per frame, or the sound alone.
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -219,6 +220,60 @@ TEST_CASE("A sequence renders as its sound alone", "[render][export][kinds]") {
     CHECK(probed->primaryVideo() == nullptr);
     REQUIRE(probed->primaryAudio() != nullptr);
     CHECK(probed->primaryAudio()->sampleRate == time::rates::hz48000);
+}
+
+TEST_CASE("A stem is one role's sound, and a role with none is silence",
+          "[render][export][kinds][stems]") {
+    ZARO_REQUIRE_FIXTURE("sync_click_flash.mov");
+    Renderable renderable = buildProject("sync_click_flash.mov");
+    REQUIRE(renderable.ok);
+    // The clicks are the dialogue.
+    model::Track& sound = renderable.project.findSequence(renderable.sequence)
+                              ->tracksMutable(model::TrackKind::Audio)
+                              .front();
+    sound.find(sound.clips().front().id)->role = model::AudioRole::Dialogue;
+    const std::filesystem::path folder = freshFolder("render-stems");
+
+    const auto loudest = [](const std::string& path) {
+        auto waveform = platform::ffmpeg::buildWaveform(path);
+        REQUIRE(waveform);
+        float peak = 0.0F;
+        for (std::int32_t channel = 0; channel < waveform->channelCount(); ++channel) {
+            for (std::int64_t bucket = 0; bucket < waveform->bucketCount(); ++bucket) {
+                const media::WaveformBucket& each = waveform->at(channel, bucket);
+                peak = std::max({peak, std::fabs(each.minimum), std::fabs(each.maximum)});
+            }
+        }
+        return peak;
+    };
+
+    platform::ffmpeg::RenderRequest request;
+    request.sequence = renderable.sequence;
+    request.outputPath = (folder / "mix_dialogue.wav").string();
+    request.onlyRole = model::AudioRole::Dialogue;
+    platform::ffmpeg::RenderSummary dialogue;
+    REQUIRE(platform::ffmpeg::renderSequence(renderable.project, request, {}, {}, &dialogue).ok());
+    CHECK(dialogue.audioSamplesWritten == dialogue.audioSamplesExpected);
+    CHECK(loudest(request.outputPath) > 0.1F);
+
+    // A role nothing carries is still the whole length, in silence: a stem
+    // that is shorter than the others would not line up with them.
+    request.outputPath = (folder / "mix_music.wav").string();
+    request.onlyRole = model::AudioRole::Music;
+    platform::ffmpeg::RenderSummary music;
+    REQUIRE(platform::ffmpeg::renderSequence(renderable.project, request, {}, {}, &music).ok());
+    CHECK(music.audioSamplesWritten == dialogue.audioSamplesWritten);
+    CHECK(loudest(request.outputPath) == 0.0F);
+
+    // A movie whose sound is a stem is mixed: the source's own packets are
+    // every role it recorded.
+    request.outputPath = (folder / "dialogue.mov").string();
+    request.onlyRole = model::AudioRole::Dialogue;
+    request.frameCount = 10;
+    platform::ffmpeg::RenderSummary movie;
+    REQUIRE(platform::ffmpeg::renderSequence(renderable.project, request, {}, {}, &movie).ok());
+    CHECK_FALSE(movie.copied);
+    CHECK(movie.copyReason == "a stem is mixed, never copied");
 }
 
 TEST_CASE("A render to nothing it can make is refused, and writes nothing",

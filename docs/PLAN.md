@@ -5240,7 +5240,7 @@ is precisely the failure being guarded.
 **Not done.** Image sequences, audio-only stems, and EDL: the remaining holes in
 §7.7 that need no new dependency. AAF needs one and is a decision rather than a
 task. EDL is Phase 8m; image sequences and the sound alone are Phase 8n. Stems,
-a file per audio role, are not done.
+a file per audio role, are Phase 8o.
 
 ---
 
@@ -5502,11 +5502,65 @@ be moved into place at once, so `render.start` refuses a name with a frame
 number in it, as `unsupported`. The contract is unchanged: the refusal is an
 error the contract already names.
 
-**Not done: stems.** A file per audio role, so that a dub stage gets dialogue,
-music and effects apart. The roles exist (Phase 6g); what is missing is a mix
-that leaves the other roles out, and a delivery that is several files.
+**Not done here: stems**, a file per audio role. They are Phase 8o.
 
 **Not done: more than 8 bits.** The encoder is handed 8-bit RGB, so a 16-bit
 PNG or a 10-bit DPX would be 8 bits padded out, which is why neither is
 offered. A wider path from the compositor to the encoder serves those and
 ProRes at once.
+
+### Phase 8o — stems §7.7 ✅
+
+A file per audio role, so that a dub stage gets dialogue, music, effects and
+ambience apart: for a version in another language, or a remix that keeps the
+dialogue as it is. The roles have been on every clip since Phase 6g. What was
+missing is a mix that leaves the other roles out, and a delivery that is
+several files.
+
+**A stem is the mix with the other roles left out, not a bus of its own.**
+`render::AudioGraph::setOnlyRole` skips every clip of another role. The clips
+that stay go through the same faders, pans, automation, crossfades and
+processing as in the full mix, so the stems add up to the mix. The exception
+is a track's compressor that hears more than one role: in each stem it reacts
+to less than it does to all of them together. That is what compressing before
+the split does on any console patched that way, and the panel says so.
+
+**Every clip is in exactly one stem.** Sound nobody gave a role gets a stem of
+its own, `unassigned`, rather than being left out: stems missing a piece of
+the mix are wrong in a way nobody hears until the dub. A nested clip with a
+role is that role, all of it, because somebody said what the nest is. A nest
+without one is looked inside, so the dialogue in a nested scene lands in the
+dialogue stem. A dissolve from one role into another fades each side against
+silence in its own stem, which is the mix's own split of it.
+
+**Which stems there are is worked out, not assumed.** `render::rolesHeard`
+lists the roles a range has sound of, by the rules the mix uses: muted tracks
+and disabled clips are left out, and a clip fading in across the start of the
+range counts. It lists dialogue, music, effects, ambience and then unassigned,
+the order a dub stage lays them out in, whatever tracks they are on.
+
+**One job per stem.** The Deliver panel's new WAV · stems preset, or the "A
+file per role" switch beside any WAV, queues a job for each role, named after
+the mix: `mix_dialogue.wav`, `mix_music.wav`. Each has its own progress and
+its own failure, and stopping halfway leaves the finished stems finished. The
+path line lists every file before anything renders, and the size estimate
+counts all of them.
+
+**A stem is never a copy.** A source file's packets hold every role it
+recorded, so a movie whose sound is a stem is mixed even where smart rendering
+would otherwise copy it. `cutreel-render --role dialogue` renders one stem from
+the command line.
+
+The core test builds a project meant to drop a clip between two stems or put
+it in both: a crossfade from dialogue into music, unsorted room tone, a nest
+with no role, and a nest called music with a voice inside it. The stems sum to
+the mix sample for sample. The app test renders the stems and the mix through
+the Deliver panel and decodes all of them, and the stems sum to the mix to
+within 24-bit rounding.
+
+**Not done: stems from a script.** `render.start` takes no role, and adding one
+is a new catalogue version.
+
+**Not done: stems in one file.** Some facilities ask for one multichannel WAV,
+or a movie with a sound track per stem. That needs the encoder to write more
+than one sound stream.

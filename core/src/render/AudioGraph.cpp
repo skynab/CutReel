@@ -1,6 +1,7 @@
 #include "zaro/core/render/AudioGraph.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -9,6 +10,121 @@
 #include "zaro/core/render/Loudness.h"
 
 namespace zaro::render {
+
+namespace {
+
+/// The transitions a clip is in on its track: the one it fades out through and
+/// the one it fades in through. Either can be missing.
+struct Fades {
+    const model::Transition* out{nullptr};
+    const model::Transition* in{nullptr};
+};
+
+Fades fadesOf(const model::Track& track, const model::Clip& clip) {
+    Fades fades;
+    for (const model::Transition& transition : track.transitions()) {
+        if (transition.from == clip.id) {
+            fades.out = &transition;
+        }
+        if (transition.to == clip.id) {
+            fades.in = &transition;
+        }
+    }
+    return fades;
+}
+
+/// Where a clip is heard, at `rate`: its own span, widened across any crossfade
+/// it is in. A transition reads both clips past the cut into their handles, so
+/// the span straddles the cut and this only ever grows the range outwards.
+time::TimeRange heardRange(const model::Clip& clip, const Fades& fades,
+                           const time::Rational& rate) {
+    time::TimeRange range = clip.timelineRange.rescaledTo(rate);
+    if (fades.in != nullptr) {
+        range = time::TimeRange::fromStartEnd(
+            std::min(range.start(), fades.in->range.start().rescaledTo(rate)),
+            range.endExclusive());
+    }
+    if (fades.out != nullptr) {
+        range = time::TimeRange::fromStartEnd(
+            range.start(),
+            std::max(range.endExclusive(), fades.out->range.endExclusive().rescaledTo(rate)));
+    }
+    return range;
+}
+
+/// Whether a stem of `only` mixes this clip. A nested clip with no role is let
+/// through so that its contents can be sorted inside it.
+bool inStem(const model::Clip& clip, const std::optional<model::AudioRole>& only) {
+    if (!only) {
+        return true;
+    }
+    if (clip.nested.isValid() && clip.role == model::AudioRole::Unassigned) {
+        return true;
+    }
+    return clip.role == *only;
+}
+
+constexpr std::int32_t kMaxNestDepth = 8;
+constexpr std::size_t kRoleCount = static_cast<std::size_t>(model::AudioRole::Ambience) + 1;
+
+void collectRoles(const model::Project* project, const model::Sequence& sequence,
+                  const std::optional<time::TimeRange>& range, std::int32_t depth,
+                  std::array<bool, kRoleCount>& heard) {
+    const time::Rational& rate = sequence.audioSampleRate();
+    const std::optional<time::TimeRange> span =
+        range ? std::optional<time::TimeRange>{range->rescaledTo(rate)} : std::nullopt;
+    for (const model::Track& track : sequence.audioTracks()) {
+        if (!sequence.isAudible(track)) {
+            continue;
+        }
+        for (const model::Clip& clip : track.clips()) {
+            if (!clip.enabled) {
+                continue;
+            }
+            if (span) {
+                const auto overlap =
+                    heardRange(clip, fadesOf(track, clip), rate).intersection(*span);
+                if (!overlap || overlap->duration().frames() <= 0) {
+                    continue;
+                }
+            }
+            if (clip.nested.isValid() && clip.role == model::AudioRole::Unassigned) {
+                const model::Sequence* inner =
+                    project != nullptr ? project->findSequence(clip.nested) : nullptr;
+                if (inner != nullptr && depth < kMaxNestDepth) {
+                    collectRoles(project, *inner, std::nullopt, depth + 1, heard);
+                }
+                continue;
+            }
+            if (clip.nested.isValid() &&
+                (project == nullptr || project->findSequence(clip.nested) == nullptr)) {
+                continue;
+            }
+            heard.at(static_cast<std::size_t>(clip.role)) = true;
+        }
+    }
+}
+
+}  // namespace
+
+std::vector<model::AudioRole> rolesHeard(const model::Project* project,
+                                         const model::Sequence& sequence,
+                                         const time::TimeRange& range) {
+    std::array<bool, kRoleCount> heard{};
+    collectRoles(project, sequence, range, 0, heard);
+    // The order a dub stage lays them out in, and what nobody sorted last.
+    static constexpr std::array kOrder{model::AudioRole::Dialogue, model::AudioRole::Music,
+                                       model::AudioRole::Effects, model::AudioRole::Ambience,
+                                       model::AudioRole::Unassigned};
+    static_assert(kOrder.size() == kRoleCount);
+    std::vector<model::AudioRole> roles;
+    for (const model::AudioRole role : kOrder) {
+        if (heard.at(static_cast<std::size_t>(role))) {
+            roles.push_back(role);
+        }
+    }
+    return roles;
+}
 
 float gainFromDb(double decibels) noexcept {
     if (decibels <= -100.0) {
@@ -86,7 +202,7 @@ Result<media::AudioBuffer> AudioGraph::mix(const model::Sequence& sequence,
         std::vector<float> rightPan;
 
         for (const model::Clip& clip : track.clips()) {
-            if (!clip.enabled) {
+            if (!clip.enabled || !inStem(clip, onlyRole_)) {
                 continue;
             }
             // A transition on a sound track is a crossfade, and the two clips
@@ -95,32 +211,13 @@ Result<media::AudioBuffer> AudioGraph::mix(const model::Sequence& sequence,
             // was drawn on the timeline and did nothing whatever to what came
             // out of it, which is the worst kind of control: one that looks
             // like it worked.
-            const model::Transition* fadingOut = nullptr;
-            const model::Transition* fadingIn = nullptr;
-            for (const model::Transition& transition : track.transitions()) {
-                if (transition.from == clip.id) {
-                    fadingOut = &transition;
-                }
-                if (transition.to == clip.id) {
-                    fadingIn = &transition;
-                }
-            }
+            const Fades fades = fadesOf(track, clip);
+            const model::Transition* fadingOut = fades.out;
+            const model::Transition* fadingIn = fades.in;
 
-            time::TimeRange clipRange = clip.timelineRange.rescaledTo(rate);
             // Extended to cover the span, so the handles either side of the cut
-            // are actually read. The span straddles the cut, so this only ever
-            // grows the range outwards.
-            if (fadingIn != nullptr) {
-                clipRange = time::TimeRange::fromStartEnd(
-                    std::min(clipRange.start(), fadingIn->range.start().rescaledTo(rate)),
-                    clipRange.endExclusive());
-            }
-            if (fadingOut != nullptr) {
-                clipRange = time::TimeRange::fromStartEnd(
-                    clipRange.start(), std::max(clipRange.endExclusive(),
-                                                fadingOut->range.endExclusive().rescaledTo(rate)));
-            }
-            const auto overlap = clipRange.intersection(block);
+            // are actually read.
+            const auto overlap = heardRange(clip, fades, rate).intersection(block);
             if (!overlap) {
                 continue;
             }
@@ -136,16 +233,22 @@ Result<media::AudioBuffer> AudioGraph::mix(const model::Sequence& sequence,
                 // depth guard is the same backstop the picture has: cycles are
                 // refused at the edit, and this catches a project that arrived
                 // from somewhere else.
-                constexpr std::int32_t kMaxDepth = 8;
                 const model::Sequence* inner =
                     project_ != nullptr ? project_->findSequence(clip.nested) : nullptr;
-                if (inner == nullptr || depth_ >= kMaxDepth) {
+                if (inner == nullptr || depth_ >= kMaxNestDepth) {
                     continue;
+                }
+                // A nest with a role of its own matched as a whole, so all of
+                // it is this stem; one with none is sorted inside.
+                const std::optional<model::AudioRole> outerRole = onlyRole_;
+                if (clip.role != model::AudioRole::Unassigned) {
+                    onlyRole_.reset();
                 }
                 ++depth_;
                 auto nested = mix(*inner, clip.baseSourceTimeAt(overlap->start(), rate), wanted,
                                   channelCount);
                 --depth_;
+                onlyRole_ = outerRole;
                 if (!nested) {
                     continue;
                 }

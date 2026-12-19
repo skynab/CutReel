@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "zaro/core/model/AudioRole.h"
 #include "zaro/core/model/Project.h"
 #include "zaro/core/time/RationalTime.h"
 #include "zaro/platform/ffmpeg/FFmpegRender.h"
@@ -111,6 +112,14 @@ private:
     /// sound alone. The renderer's own answer for the path, so the panel and
     /// the file cannot disagree.
     [[nodiscard]] platform::ffmpeg::OutputKind outputKind() const;
+    /// Whether the next job is the sound split by role, a file each, rather
+    /// than one mix. Only sound alone can be: a movie has one sound track, and
+    /// a picture sequence none.
+    [[nodiscard]] bool deliversStems() const;
+    /// The roles the chosen range has sound of: one stem each.
+    [[nodiscard]] std::vector<model::AudioRole> stemRoles() const;
+    /// Where one role's stem goes: beside the mix, named for its role.
+    [[nodiscard]] std::string stemPath(model::AudioRole role) const;
     /// The size the file will be written at, in pixels.
     ///
     /// The sequence's own size unless the Resolution menu says otherwise; the
@@ -156,6 +165,7 @@ private:
     QLabel* qualityRate_{nullptr};
 
     PillSwitch* audioOn_{nullptr};
+    PillSwitch* stemsOn_{nullptr};
     QComboBox* audioCodec_{nullptr};
     QLabel* audioChannels_{nullptr};
     QLabel* audioRate_{nullptr};

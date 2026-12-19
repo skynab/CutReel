@@ -17,10 +17,15 @@
 #include <QPushButton>
 #include <QThread>
 #include <QUrl>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "zaro/core/edit/Operations.h"
+#include "zaro/core/render/AudioGraph.h"
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
 
 #include "../AudioStrip.h"
@@ -221,6 +226,158 @@ TEST_CASE("The Deliver panel renders a picture sequence and the sound alone", "[
     }
     std::printf("  deliver: %lld PNG frames and a %.2fs WAV\n", static_cast<long long>(written),
                 mix->duration.toDouble());
+    zaro::app::testing::discard(deliverRoot);
+}
+
+namespace {
+
+/// A file's sound, decoded whole: every channel, one after the other.
+std::vector<std::vector<float>> decodedSound(const std::filesystem::path& path) {
+    std::vector<std::vector<float>> channels;
+    auto opened = platform::ffmpeg::openAudioDecoder(path.string());
+    if (!opened) {
+        return channels;
+    }
+    while (true) {
+        auto buffer = (*opened)->nextBuffer();
+        if (!buffer) {
+            break;
+        }
+        channels.resize(static_cast<std::size_t>(buffer->channelCount()));
+        for (std::int32_t channel = 0; channel < buffer->channelCount(); ++channel) {
+            const float* samples = buffer->channel(channel);
+            channels[static_cast<std::size_t>(channel)].insert(
+                channels[static_cast<std::size_t>(channel)].end(), samples,
+                samples + buffer->sampleCount());
+        }
+    }
+    return channels;
+}
+
+}  // namespace
+
+TEST_CASE("The Deliver panel delivers a stem per role, and they add up to the mix", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const std::filesystem::path deliverRoot =
+        std::filesystem::temp_directory_path() / "zaro-selftest-deliver-stems";
+    zaro::app::testing::discard(deliverRoot);
+    std::filesystem::create_directories(deliverRoot);
+
+    // The sound on the timeline is dialogue, and a quieter copy of it on a
+    // track of its own is music: two roles, over the same frames, so the mix
+    // is the two of them summed.
+    const model::SequenceId sequenceId = window.project().activeSequence();
+    const model::Track& original = window.sequence()->audioTracks().front();
+    if (original.clips().empty()) {
+        zaro::app::testing::failf("the test project has no sound to split\n");
+    }
+    const model::TrackId speechTrack = original.id();
+    model::Clip bed = original.clips().front();
+    auto toDialogue = edit::makeSetAudioRole(window.project(), {sequenceId, speechTrack}, bed.id,
+                                             model::AudioRole::Dialogue);
+    auto addedTrack =
+        edit::makeAddTrack(window.project(), sequenceId, model::TrackKind::Audio, "A2");
+    if (!toDialogue || !addedTrack) {
+        zaro::app::testing::failf("could not set the project up for stems\n");
+    }
+    window.commands().execute(window.project(), std::move(*toDialogue));
+    window.commands().execute(window.project(), std::move(*addedTrack));
+    bed.id = window.project().ids().next<model::ClipTag>();
+    bed.role = model::AudioRole::Music;
+    bed.gainDb = -12.0;
+    auto placedBed = edit::makeOverwrite(
+        window.project(), {sequenceId, window.sequence()->audioTracks().back().id()}, bed);
+    if (!placedBed) {
+        zaro::app::testing::failf("%s\n", placedBed.error().toString().c_str());
+    }
+    window.commands().execute(window.project(), std::move(*placedBed));
+
+    app::DeliverPanel* deliver = window.deliver();
+    auto* clearFinished = deliver->findChild<QPushButton*>("deliver-clear");
+    REQUIRE(clearFinished != nullptr);
+    clearFinished->click();
+    window.setWorkspace("Deliver");
+    QApplication::processEvents();
+
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "mix");
+    if (!deliver->choosePreset("WAV · stems")) {
+        zaro::app::testing::failf("there is no stems preset\n");
+    }
+    deliver->queueCurrent();
+    const int stems = deliver->queueLength();
+    // And the mix itself, from the plain WAV preset -- which is also how a
+    // preset that is not stems is seen to turn the stems off.
+    deliver->choosePreset("WAV · PCM 24-bit");
+    deliver->queueCurrent();
+    deliver->choosePreset("H.264 · MP4");
+
+    // Every other clip in the project is nobody's yet, so the stems are the
+    // two roles given and the unassigned, in a dub stage's order.
+    const std::vector<model::AudioRole> roles =
+        render::rolesHeard(&window.project(), *window.sequence(),
+                           time::TimeRange{time::RationalTime{0, window.sequence()->frameRate()},
+                                           window.sequence()->duration()});
+    if (stems != static_cast<int>(roles.size()) || roles.size() < 2 ||
+        roles[0] != model::AudioRole::Dialogue || roles[1] != model::AudioRole::Music ||
+        deliver->queueLength() != stems + 1) {
+        zaro::app::testing::failf("queued %d stems and %d jobs for %zu roles\n", stems,
+                                  deliver->queueLength(), roles.size());
+    }
+
+    deliver->toggleRendering();
+    QElapsedTimer clock;
+    clock.start();
+    while (deliver->rendering() && clock.elapsed() < 180000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    QApplication::processEvents();
+    const QString said = deliver->lastMessage();
+    const int finished = deliver->finishedCount();
+    clearFinished->click();
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    if (finished != stems + 1) {
+        zaro::app::testing::failf("%d of the %d finished (%s)\n", finished, stems + 1,
+                                  said.toStdString().c_str());
+    }
+
+    // Laid back up, the stems are the mix: to within what 24 bits can say,
+    // once per stem.
+    const auto mix = decodedSound(deliverRoot / "mix.wav");
+    if (mix.size() != 2 || mix[0].empty()) {
+        zaro::app::testing::failf("mix.wav has no sound to compare against\n");
+    }
+    std::vector<std::vector<float>> sum(mix.size(), std::vector<float>(mix[0].size(), 0.0F));
+    float dialoguePeak = 0.0F;
+    for (const model::AudioRole role : roles) {
+        const std::filesystem::path path =
+            deliverRoot / (std::string{"mix_"} + model::toString(role) + ".wav");
+        const auto stem = decodedSound(path);
+        if (stem.size() != mix.size() || stem[0].size() != mix[0].size()) {
+            zaro::app::testing::failf("%s is not the mix's length\n", path.string().c_str());
+        }
+        for (std::size_t channel = 0; channel < stem.size(); ++channel) {
+            for (std::size_t i = 0; i < stem[channel].size(); ++i) {
+                sum[channel][i] += stem[channel][i];
+                if (role == model::AudioRole::Dialogue) {
+                    dialoguePeak = std::max(dialoguePeak, std::fabs(stem[channel][i]));
+                }
+            }
+        }
+    }
+    float worst = 0.0F;
+    for (std::size_t channel = 0; channel < mix.size(); ++channel) {
+        for (std::size_t i = 0; i < mix[channel].size(); ++i) {
+            worst = std::max(worst, std::fabs(sum[channel][i] - mix[channel][i]));
+        }
+    }
+    if (worst > 1e-5F || dialoguePeak < 0.1F) {
+        zaro::app::testing::failf("the stems are %g from the mix, and the dialogue peaks at %g\n",
+                                  static_cast<double>(worst), static_cast<double>(dialoguePeak));
+    }
+    std::printf("  deliver: %d stems, within %g of the mix\n", stems, static_cast<double>(worst));
     zaro::app::testing::discard(deliverRoot);
 }
 

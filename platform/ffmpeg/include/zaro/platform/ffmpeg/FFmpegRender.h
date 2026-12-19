@@ -3,9 +3,11 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "zaro/core/Error.h"
+#include "zaro/core/model/AudioRole.h"
 #include "zaro/core/model/Project.h"
 #include "zaro/core/render/FrameCache.h"
 #include "zaro/core/render/FrameSource.h"
@@ -92,6 +94,11 @@ struct RenderRequest {
     std::int64_t startFrame{0};
     std::int64_t frameCount{-1};
     bool includeAudio{true};
+    /// The sound of one role and nothing else: a stem. Empty is the whole mix.
+    /// What a stem is, and why the stems add up to the mix, is
+    /// `render::AudioGraph::setOnlyRole`. A stem is always mixed, never copied
+    /// from a source that may hold other roles' sound too.
+    std::optional<model::AudioRole> onlyRole;
     std::size_t cacheBudgetBytes{64u * 1024u * 1024u};
     /// Composite on the GPU where it is available. Falls back on its own.
     bool preferGpu{true};
