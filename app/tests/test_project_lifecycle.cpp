@@ -381,6 +381,68 @@ TEST_CASE("The Deliver panel delivers a stem per role, and they add up to the mi
     zaro::app::testing::discard(deliverRoot);
 }
 
+TEST_CASE("The Deliver panel keeps a picture's transparency only when asked", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const std::filesystem::path deliverRoot =
+        std::filesystem::temp_directory_path() / "zaro-selftest-deliver-alpha";
+    zaro::app::testing::discard(deliverRoot);
+    std::filesystem::create_directories(deliverRoot);
+
+    app::DeliverPanel* deliver = window.deliver();
+    auto* clearFinished = deliver->findChild<QPushButton*>("deliver-clear");
+    REQUIRE(clearFinished != nullptr);
+    clearFinished->click();
+    window.setWorkspace("Deliver");
+    QApplication::processEvents();
+
+    // The same container and codec twice: once from the preset that keeps
+    // the coverage, once from the one that does not.
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "clear");
+    if (!deliver->choosePreset("ProRes 4444 · MOV")) {
+        zaro::app::testing::failf("there is no ProRes 4444 preset\n");
+    }
+    deliver->queueCurrent();
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "opaque");
+    deliver->choosePreset("ProRes · MOV");
+    deliver->queueCurrent();
+    deliver->choosePreset("H.264 · MP4");
+
+    deliver->toggleRendering();
+    QElapsedTimer clock;
+    clock.start();
+    while (deliver->rendering() && clock.elapsed() < 180000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    QApplication::processEvents();
+    const QString said = deliver->lastMessage();
+    const int finished = deliver->finishedCount();
+    clearFinished->click();
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    if (finished != 2) {
+        zaro::app::testing::failf("%d of the two finished (%s)\n", finished,
+                                  said.toStdString().c_str());
+    }
+
+    const auto clear = platform::ffmpeg::probe((deliverRoot / "clear.mov").string());
+    const auto opaque = platform::ffmpeg::probe((deliverRoot / "opaque.mov").string());
+    if (!clear || !opaque || clear->primaryVideo() == nullptr ||
+        opaque->primaryVideo() == nullptr) {
+        zaro::app::testing::failf("the two movies did not both arrive\n");
+    }
+    // ProRes is 4:2:2 without its coverage, and something wider with it.
+    if (opaque->primaryVideo()->pixelFormat != media::PixelFormat::YUV422P10 ||
+        clear->primaryVideo()->pixelFormat == media::PixelFormat::YUV422P10) {
+        zaro::app::testing::failf(
+            "the preset that keeps transparency made the same file as the "
+            "one that does not\n");
+    }
+    std::printf("  deliver: ProRes 4444 with alpha beside ProRes 422\n");
+    zaro::app::testing::discard(deliverRoot);
+}
+
 // A point marker -- what an ordinary "Add Marker" leaves, and what most
 // markers on a real timeline are -- is stored one frame long, not zero
 // (`Marker::isPoint()` says so explicitly). The Deliver panel's "Marker"

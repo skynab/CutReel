@@ -99,6 +99,12 @@ struct RenderRequest {
     /// `render::AudioGraph::setOnlyRole`. A stem is always mixed, never copied
     /// from a source that may hold other roles' sound too.
     std::optional<model::AudioRole> onlyRole;
+    /// Keep the picture's transparency: clear where nothing covers the frame,
+    /// rather than black. For a title, a lower third or a logo that somebody
+    /// else lays over their own picture. See `EncodeSettings::alpha` for which
+    /// files can hold it; the rest are refused. A picture with its transparency
+    /// is always drawn, never copied, and sound alone ignores it.
+    bool alpha{false};
     std::size_t cacheBudgetBytes{64u * 1024u * 1024u};
     /// Composite on the GPU where it is available. Falls back on its own.
     bool preferGpu{true};
@@ -289,11 +295,12 @@ struct EncodeSettings {
 
     /// Keep the coverage, for delivering a graphic over nothing.
     ///
-    /// Only ProRes 4444 carries it here, which is what a title or a logo is
-    /// handed over as. Asked for on a codec that cannot hold an alpha channel
-    /// this is refused rather than ignored: an export that silently composites
-    /// a lower third onto black looks like it worked, and is discovered by
-    /// whoever tries to use it.
+    /// ProRes 4444 carries it, which is what a title or a logo is handed over
+    /// as, and so does a picture sequence whose format has an alpha channel:
+    /// PNG and TIFF do, JPEG does not. Asked for anywhere else this is refused
+    /// rather than ignored: an export that silently composites a lower third
+    /// onto black looks like it worked, and is discovered by whoever tries to
+    /// use it.
     bool alpha{false};
 
     /// What the deliverable is encoded through, and where its highlights start

@@ -235,9 +235,11 @@ Result<std::unique_ptr<Encoder>> Encoder::open(const EncodeSettings& settings) {
                                      static_cast<int>(settings.frameRate.num())};
         video.framerate = toAv(settings.frameRate);
         const bool prores = videoName.find("prores") != std::string::npos;
-        if (settings.alpha && !prores) {
+        // A picture sequence is asked below whether its format holds one.
+        if (settings.alpha && !prores && !pictures) {
             return Error{ErrorCode::Unsupported,
-                         "only ProRes 4444 carries an alpha channel here; asking for one from '" +
+                         "only ProRes 4444 and picture sequences carry an alpha channel here; "
+                         "asking for one from '" +
                              videoName +
                              "' would composite the picture onto black and look like it worked"};
         }
@@ -248,7 +250,7 @@ Result<std::unique_ptr<Encoder>> Encoder::open(const EncodeSettings& settings) {
         video.pix_fmt = settings.alpha ? AV_PIX_FMT_YUVA444P10LE
                         : prores       ? AV_PIX_FMT_YUV422P10LE
                                        : AV_PIX_FMT_YUV420P;
-        if (settings.alpha) {
+        if (settings.alpha && prores) {
             video.profile = 4;  // FF_PROFILE_PRORES_4444
         }
         video.colorspace = AVCOL_SPC_BT709;
@@ -257,14 +259,25 @@ Result<std::unique_ptr<Encoder>> Encoder::open(const EncodeSettings& settings) {
         video.color_range = AVCOL_RANGE_MPEG;
         if (pictures) {
             // A picture file is RGB, or full-range Y'CbCr for a JPEG: whichever
-            // of the encoder's formats loses least from the RGB it is handed.
+            // of the encoder's formats loses least from the RGB it is handed --
+            // or from the RGBA, when the coverage is kept.
             const std::vector<AVPixelFormat> formats = supportedPixelFormats(videoCodec);
-            video.pix_fmt =
-                avcodec_find_best_pix_fmt_of_list(formats.data(), AV_PIX_FMT_RGB24, 0, nullptr);
+            video.pix_fmt = avcodec_find_best_pix_fmt_of_list(
+                formats.data(), settings.alpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24,
+                settings.alpha ? 1 : 0, nullptr);
             if (video.pix_fmt == AV_PIX_FMT_NONE) {
                 return Error{
                     ErrorCode::Unsupported,
                     "'" + videoName + "' takes no picture format this program can give it"};
+            }
+            // The best a format without alpha can do with RGBA is to drop it,
+            // which is the plausible-looking file this refuses to write.
+            if (settings.alpha &&
+                (av_pix_fmt_desc_get(video.pix_fmt)->flags & AV_PIX_FMT_FLAG_ALPHA) == 0) {
+                return Error{ErrorCode::Unsupported,
+                             "'" + videoName +
+                                 "' pictures cannot hold an alpha channel; a PNG or TIFF "
+                                 "sequence can"};
             }
             // The "J" formats are full-range Y'CbCr under an old name FFmpeg now
             // warns about; the same layout told it is full range is what it

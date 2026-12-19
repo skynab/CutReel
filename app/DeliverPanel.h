@@ -120,6 +120,11 @@ private:
     [[nodiscard]] std::vector<model::AudioRole> stemRoles() const;
     /// Where one role's stem goes: beside the mix, named for its role.
     [[nodiscard]] std::string stemPath(model::AudioRole role) const;
+    /// Whether the current settings make a file that can hold transparency:
+    /// ProRes in a MOV, or a PNG or TIFF sequence.
+    [[nodiscard]] bool canKeepAlpha() const;
+    /// Whether the next job keeps it: asked for, and possible.
+    [[nodiscard]] bool keepsAlpha() const;
     /// The size the file will be written at, in pixels.
     ///
     /// The sequence's own size unless the Resolution menu says otherwise; the
@@ -160,6 +165,7 @@ private:
     std::int32_t builtForHeight_{0};
     QLabel* frameRate_{nullptr};
     QLabel* depth_{nullptr};
+    PillSwitch* alphaOn_{nullptr};
     QSlider* quality_{nullptr};
     QLabel* qualityName_{nullptr};
     QLabel* qualityRate_{nullptr};

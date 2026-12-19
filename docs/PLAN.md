@@ -4581,7 +4581,7 @@ vertical/square · remix (music retiming to length) · scene edit detection ·
 object/segment masking · auto tone mapping
 
 ### 7.7 Interchange and export
-Export presets and queue · H.264/HEVC/ProRes/DNx/AV1 · alpha/RGBA export · ✅ image
+Export presets and queue · H.264/HEVC/ProRes/DNx/AV1 · ✅ alpha/RGBA export · ✅ image
 sequences · ✅ audio-only · social presets · watch folders · ✅ EDL (CMX 3600), AAF, ✅ XML (FCP7 `xmeml`,
 which is what Premiere imports and exports), ✅ FCPXML (which is what Final Cut Pro
 imports and exports, and is a different format entirely), ✅ **OpenTimelineIO
@@ -5559,8 +5559,47 @@ the Deliver panel and decodes all of them, and the stems sum to the mix to
 within 24-bit rounding.
 
 **Not done: stems from a script.** `render.start` takes no role, and adding one
-is a new catalogue version.
+is a new catalogue version (see Phase 8p).
 
 **Not done: stems in one file.** Some facilities ask for one multichannel WAV,
 or a movie with a sound track per stem. That needs the encoder to write more
 than one sound stream.
+
+### Phase 8p — transparency, from the Deliver panel §7.7 ✅
+
+Phase 8j taught the encoder to keep the coverage, and nothing asked it to: the
+render had no way to say so, and neither did the Deliver panel. So a title, a
+lower third or a logo could be delivered over nothing only by a test. Now the
+request carries it, and so do a preset and a switch.
+
+**`RenderRequest::alpha` keeps the transparency**, and every caller of the
+render gets it: the Deliver panel, and `cutreel-render --alpha`. Where nothing
+covers the frame the file is clear, because the compositor has always started
+each frame from transparent black rather than from black.
+
+**Picture sequences hold it too.** PNG and TIFF have an alpha channel, so a
+sequence of either keeps one when asked. The encoder asks the codec for its
+best format for RGBA rather than for RGB. If what comes back has no alpha
+channel, it refuses: a JPEG sequence asked for transparency names `mjpeg` and
+says a PNG or TIFF sequence can. A movie in anything but ProRes is refused as
+before, naming its codec.
+
+**The colour is straight.** A white square at half coverage comes out white at
+alpha 128, not grey at 128 and not white at 188. The test reads those numbers
+back out of the PNG, because a premultiplied file darkens the edge of
+everything laid over it, and a gamma'd alpha thickens it.
+
+**A transparent picture is never a copy.** One untouched cut of a ProRes file
+is exactly what smart rendering copies, and its packets are opaque 4:2:2. The
+test renders that cut twice: copied without alpha, drawn with it.
+
+**In the panel,** a ProRes 4444 · MOV preset is the graphic delivery, and a
+"Keep transparency" switch does the same for ProRes in a MOV and for a PNG or
+TIFF sequence. It is off and unavailable for anything that cannot hold it, so
+the refusal is a message nobody should see from the panel. The bit depth reads
+"10-bit + alpha", and the smart render switch greys out with it. The app
+test renders ProRes 4444 and ProRes 422 from the two presets and checks that
+they are different files, the second the 4:2:2 it always was.
+
+**Not done: transparency or stems from a script.** `render.start` takes neither.
+The two belong in one new catalogue version rather than two.

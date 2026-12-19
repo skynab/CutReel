@@ -102,6 +102,10 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
     // One role's sound. A source file's packets hold whatever was recorded,
     // every role at once, so a stem can only ever be mixed.
     const bool stem = sound && request.onlyRole.has_value();
+    // Transparency is drawn: a source's packets may hold none, and copying an
+    // opaque file into a delivery that was asked to be clear is the
+    // plausible-looking failure alpha is refused elsewhere to prevent.
+    const bool alpha = picture && request.alpha;
 
     // Always the originals. Delivering the small copies because somebody left a
     // toggle on is a mistake with no warning attached and no way back once the
@@ -132,6 +136,7 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
     settings.audioSampleRate = audioRate;
     settings.includeAudio = sound;
     settings.firstFrameNumber = request.startFrame;
+    settings.alpha = alpha;
     // Passed through rather than decided here: the container's defaults are
     // still what an empty name means, so every existing caller writes the file
     // it always did.
@@ -155,8 +160,11 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
                                   : "a picture sequence is drawn frame by frame, never copied";
     } else if (stem && summary != nullptr) {
         summary->copyReason = "a stem is mixed, never copied";
+    } else if (alpha && summary != nullptr) {
+        summary->copyReason = "a picture kept transparent is drawn, never copied";
     }
-    if (request.allowCopy && *kind == OutputKind::Movie && !stem && (!keepGoing || keepGoing())) {
+    if (request.allowCopy && *kind == OutputKind::Movie && !stem && !alpha &&
+        (!keepGoing || keepGoing())) {
         render::SmartRenderTarget wanted;
         wanted.width = settings.width;
         wanted.height = settings.height;

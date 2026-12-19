@@ -37,6 +37,8 @@ void printUsage() {
     std::puts("  --no-audio        render picture only");
     std::puts("  --role <name>     the sound of one role alone, a stem: dialogue, music,");
     std::puts("                    effects, ambience or unassigned");
+    std::puts("  --alpha           keep the transparency: clear where nothing covers the");
+    std::puts("                    frame (ProRes 4444 in .mov, or a PNG or TIFF sequence)");
     std::puts("  --video-codec <n> FFmpeg encoder name (default: the container's)");
     std::puts("  --audio-codec <n> FFmpeg encoder name (default: the container's)");
     std::puts("  --bit-rate <n>    picture bits per second (default: the encoder's)");
@@ -70,6 +72,7 @@ int main(int argc, char** argv) {
     std::size_t cacheMegabytes = 64;
     bool includeAudio = true;
     std::optional<zaro::model::AudioRole> onlyRole;
+    bool alpha = false;
     bool quiet = false;
     bool allowCopy = true;
     std::string videoCodec;
@@ -98,6 +101,8 @@ int main(int argc, char** argv) {
                 return 2;
             }
             onlyRole = role;
+        } else if (arg == "--alpha") {
+            alpha = true;
         } else if (arg == "--video-codec" && i + 1 < argc) {
             videoCodec = argv[++i];
         } else if (arg == "--audio-codec" && i + 1 < argc) {
@@ -148,6 +153,7 @@ int main(int argc, char** argv) {
     request.frameCount = frameCount;
     request.includeAudio = includeAudio;
     request.onlyRole = onlyRole;
+    request.alpha = alpha;
     request.cacheBudgetBytes = cacheMegabytes * 1024u * 1024u;
     request.allowCopy = allowCopy;
     request.videoCodec = videoCodec;

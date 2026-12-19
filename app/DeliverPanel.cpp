@@ -111,6 +111,8 @@ struct DeliverPanel::Preset {
     QString depth;
     /// A file per role rather than one mix. See `deliversStems`.
     bool stems{false};
+    /// Clear where nothing covers the frame. See `keepsAlpha`.
+    bool alpha{false};
 };
 
 /// One queued render.
@@ -190,6 +192,11 @@ DeliverPanel::DeliverPanel(QWidget* parent) : QWidget{parent} {
                "its own rate from the profile, so the quality control does "
                "nothing here.",
                "mov", "prores_ks", "pcm_s24le", 1.0, false, "10-bit"},
+        Preset{"Master", "ProRes 4444 · MOV", "prores_ks 4444 · alpha · PCM 24-bit",
+               "A graphic over nothing — a title, a lower third or a logo — with its "
+               "transparency kept, for another editor to lay over their own picture. Where "
+               "nothing covers the frame the file is clear, not black.",
+               "mov", "prores_ks", "pcm_s24le", 1.0, false, "10-bit", false, true},
         Preset{"Frames", "PNG · sequence", "png · RGB, lossless",
                "A lossless picture per frame, in a folder of its own and numbered by where each "
                "frame sits on the timeline — for a grade, a VFX pull or a stills check. A "
@@ -494,6 +501,18 @@ void DeliverPanel::buildSettings(QVBoxLayout* into) {
     audioSwitchRow->addWidget(audioOn_);
     video->addWidget(depth_, 5, 0);
     video->addWidget(audioSwitchHolder, 5, 1);
+
+    video->addWidget(fieldLabel("Alpha", content), 6, 0);
+    auto* alphaHolder = new QWidget(content);
+    auto* alphaRow = new QHBoxLayout(alphaHolder);
+    alphaRow->setContentsMargins(0, 4, 0, 0);
+    alphaOn_ = new PillSwitch("Keep transparency", alphaHolder);
+    alphaOn_->setToolTip(
+        "Clear where nothing covers the frame, rather than black: for a title, a lower third or "
+        "a logo laid over somebody else's picture. ProRes 4444, PNG and TIFF can hold it.");
+    connect(alphaOn_, &QAbstractButton::toggled, this, [this] { updateDerived(); });
+    alphaRow->addWidget(alphaOn_);
+    video->addWidget(alphaHolder, 7, 0);
     column->addLayout(video);
 
     // The frame rate is still the sequence's -- there is no retimer on the
@@ -755,6 +774,7 @@ void DeliverPanel::applyPreset(int index) {
     }
     quality_->setValue(static_cast<int>(preset.quality * 1000));
     stemsOn_->setChecked(preset.stems);
+    alphaOn_->setChecked(preset.alpha);
 
     for (QListWidget* list : presetLists_) {
         bool mine = false;
@@ -954,6 +974,16 @@ std::string DeliverPanel::stemPath(model::AudioRole role) const {
         .string();
 }
 
+bool DeliverPanel::canKeepAlpha() const {
+    const QString container = container_->currentText();
+    return container == "PNG" || container == "TIFF" ||
+           (container == "MOV" && codec_->currentText().contains("prores"));
+}
+
+bool DeliverPanel::keepsAlpha() const {
+    return alphaOn_->isChecked() && canKeepAlpha();
+}
+
 bool DeliverPanel::choosePreset(const QString& name) {
     for (std::size_t i = 0; i < presets_.size(); ++i) {
         if (presets_[i].name == name) {
@@ -1039,7 +1069,8 @@ void DeliverPanel::updateDerived() {
                                      : QString("Rec.709 · rolled off"));
     }
     depth_->setText(soundAlone && audioCodec_->currentText().contains("16") ? QString("16-bit")
-                                                                            : preset.depth);
+                    : keepsAlpha() ? preset.depth + " + alpha"
+                                   : preset.depth);
 
     const std::int64_t rate = bitRate();
     const bool variable = preset.takesBitRate;
@@ -1086,8 +1117,10 @@ void DeliverPanel::updateDerived() {
     audioRate_->setEnabled(withSound);
     codec_->setEnabled(!soundAlone);
     resolution_->setEnabled(!soundAlone);
-    smartRender_->setEnabled(!pictures && !soundAlone);
+    // Transparency is always drawn, so a copy is off the table with it.
+    smartRender_->setEnabled(!pictures && !soundAlone && !keepsAlpha());
     stemsOn_->setEnabled(soundAlone);
+    alphaOn_->setEnabled(canKeepAlpha());
     QStringList roleNames;
     for (const model::AudioRole role : roles) {
         roleNames << QString::fromLatin1(model::toString(role));
@@ -1201,6 +1234,10 @@ void DeliverPanel::queueCurrent() {
     job->request.startFrame = start;
     job->request.frameCount = count;
     job->request.includeAudio = soundAlone || (!job->pictures && audioOn_->isChecked());
+    job->request.alpha = keepsAlpha();
+    if (job->request.alpha) {
+        job->spec += " · alpha";
+    }
     job->request.preferGpu = useGpu_->isChecked();
     job->request.allowCopy = smartRender_->isChecked();
     job->request.videoCodec =
