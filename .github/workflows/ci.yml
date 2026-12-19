@@ -38,10 +38,16 @@ jobs:
         # `artifact` names the archive a row uploads, and only the three
         # release rows carry one: a debug or sanitizer build is not something
         # to hand anybody, and the three that are cover the three platforms.
+        # macOS is pinned to a version, as the other two are, so a new
+        # image arrives when this file says so rather than under a build:
+        # `macos-latest` is macOS 26 now. macos-14 was retired on 2026-11-02,
+        # and from then GitHub refused the label before finding a machine.
+        # Each macOS row showed as cancelled a second after it was queued,
+        # with the reason only in the run's annotations.
         include:
-          - { name: macos / debug,     os: macos-14,      preset: debug }
-          - { name: macos / release,   os: macos-14,      preset: release,         artifact: macos }
-          - { name: macos / asan,      os: macos-14,      preset: asan }
+          - { name: macos / debug,     os: macos-15,      preset: debug }
+          - { name: macos / release,   os: macos-15,      preset: release,         artifact: macos }
+          - { name: macos / asan,      os: macos-15,      preset: asan }
           - { name: linux / debug,     os: ubuntu-24.04,  preset: debug }
           - { name: linux / release,   os: ubuntu-24.04,  preset: release,         artifact: linux }
           - { name: windows / debug,   os: windows-2022,  preset: windows-debug }
@@ -51,10 +57,10 @@ jobs:
       - uses: actions/checkout@v6
 
       # Ninja comes with every runner image this workflow uses -- 1.13.2 on
-      # ubuntu-24.04, macos-14 and windows-2022 alike -- so it is taken from
-      # there rather than installed. The action that used to do it,
-      # gha-setup-ninja, is one of the node20 actions GitHub now warns about,
-      # and it was fetching a tool already on the machine.
+      # ubuntu-24.04 and windows-2022, as it was on the retired macos-14 -- so
+      # it is taken from there rather than installed. The action that used to
+      # do it, gha-setup-ninja, is one of the node20 actions GitHub now warns
+      # about, and it was fetching a tool already on the machine.
       #
       # Checked rather than assumed: if an image ever stops shipping it, this
       # says so here instead of at Configure, where the failure is about

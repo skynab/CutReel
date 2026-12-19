@@ -31,8 +31,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # macOS is pinned to a version, as in ci.yml, so a new
+        # image arrives when this file says so rather than under a build:
+        # `macos-latest` is macOS 26 now. macos-14 was retired on 2026-11-02,
+        # and from then GitHub refused the label before finding a machine.
+        # Each macOS row showed as cancelled a second after it was queued,
+        # with the reason only in the run's annotations.
         include:
-          - { name: macos,   os: macos-14,     preset: release }
+          - { name: macos,   os: macos-15,     preset: release }
           - { name: linux,   os: ubuntu-24.04, preset: release }
           - { name: windows, os: windows-2022, preset: windows-release }
 
@@ -42,10 +48,10 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
 
       # Ninja comes with every runner image this workflow uses -- 1.13.2 on
-      # ubuntu-24.04, macos-14 and windows-2022 alike -- so it is taken from
-      # there rather than installed. The action that used to do it,
-      # gha-setup-ninja, is one of the node20 actions GitHub now warns about,
-      # and it was fetching a tool already on the machine.
+      # ubuntu-24.04 and windows-2022, as it was on the retired macos-14 -- so
+      # it is taken from there rather than installed. The action that used to
+      # do it, gha-setup-ninja, is one of the node20 actions GitHub now warns
+      # about, and it was fetching a tool already on the machine.
       #
       # Checked rather than assumed: if an image ever stops shipping it, this
       # says so here instead of at Configure, where the failure is about
