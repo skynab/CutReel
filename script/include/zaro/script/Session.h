@@ -25,6 +25,7 @@
 #include "zaro/core/edit/Operations.h"
 #include "zaro/core/io/ProjectIo.h"
 #include "zaro/core/media/MediaInfo.h"
+#include "zaro/core/model/AudioRole.h"
 #include "zaro/core/model/Ids.h"
 #include "zaro/core/model/Project.h"
 #include "zaro/core/time/RationalTime.h"
@@ -37,7 +38,7 @@ struct ApiVersion {
     int major{0};
     int minor{0};
 };
-inline constexpr ApiVersion kApiVersion{1, 3};
+inline constexpr ApiVersion kApiVersion{1, 4};
 
 /// What `media.import` reads a file with.
 ///
@@ -85,6 +86,10 @@ struct RenderSpec {
     /// The size to write; zero for both keeps the sequence's.
     std::int32_t width{0};
     std::int32_t height{0};
+    /// One role's sound and nothing else, a stem; empty is the whole mix.
+    std::optional<model::AudioRole> role;
+    /// Keep the picture's transparency: clear where nothing covers it.
+    bool alpha{false};
 };
 
 struct RenderUpdate {

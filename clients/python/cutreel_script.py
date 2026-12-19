@@ -262,7 +262,8 @@ class Session:
         """Render `sequence` to `path` and wait for it to finish.
 
         `options` are render.start's: start, end, audio, videoCodec, bitRate,
-        width, height, replace and the rest. `on_progress` is given each
+        width, height, replace, and since 1.4 role (one role's sound alone, a
+        stem) and alpha (keep the transparency). `on_progress` is given each
         render.progress's params. Returns render.finished's params when the
         render is done, and raises ScriptError with the render's own error code
         when it failed or was called off.

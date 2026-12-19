@@ -1061,6 +1061,23 @@ Json renderStart(Context& context, const Params& params) {
     }
     spec.width = int32Param(params, "width", 0, 0);
     spec.height = int32Param(params, "height", 0, 0);
+    // One role's sound, a stem: the mix with every other role left out.
+    if (params.has("role")) {
+        const std::string named = params.string("role");
+        model::AudioRole role{};
+        if (!model::audioRoleFromString(named.c_str(), role)) {
+            invalidParams("\"role\" is " + named +
+                          ", which is not a role: dialogue, music, effects, ambience or "
+                          "unassigned");
+        }
+        if (!spec.audio) {
+            invalidParams("\"role\" picks which sound to render, and \"audio\" is false");
+        }
+        spec.role = role;
+    }
+    // A file that cannot hold it is refused by the renderer, naming its codec,
+    // when the job opens it: only the encoder knows what a codec can carry.
+    spec.alpha = params.boolean("alpha", false);
 
     if (const auto& prepare = context.jobs->renderer().prepare; prepare) {
         if (const Status ready = prepare(); !ready) {
@@ -1216,6 +1233,12 @@ Json editorSelect(Context& context, const Params& params) {
 
 // --- The table --------------------------------------------------------------
 
+constexpr ApiVersion v1_0{1, 0};
+constexpr ApiVersion v1_1{1, 1};
+constexpr ApiVersion v1_2{1, 2};
+constexpr ApiVersion v1_3{1, 3};
+constexpr ApiVersion v1_4{1, 4};
+
 constexpr ParamSpec kSequence{"sequence", "id:sequence", true};
 
 constexpr ParamSpec kOpenParams[]{{"path", "string", true}};
@@ -1334,16 +1357,14 @@ constexpr ParamSpec kRenderParams[]{kSequence,
                                     {"bitRate", "integer", false},
                                     {"width", "integer", false},
                                     {"height", "integer", false},
-                                    {"replace", "boolean", false}};
+                                    {"replace", "boolean", false},
+                                    {"role", "string", false, v1_4},
+                                    {"alpha", "boolean", false, v1_4}};
 constexpr ParamSpec kJobParams[]{{"job", "id:job", true}};
 constexpr ParamSpec kRunActionParams[]{{"action", "string", true}};
 constexpr ParamSpec kPlayheadParams[]{{"at", "time", true}};
 constexpr ParamSpec kSelectParams[]{{"clips", "ids:clip", false}};
 
-constexpr ApiVersion v1_0{1, 0};
-constexpr ApiVersion v1_1{1, 1};
-constexpr ApiVersion v1_2{1, 2};
-constexpr ApiVersion v1_3{1, 3};
 constexpr std::span<const ParamSpec> kNoParams{};
 
 const std::array kMethods{
@@ -1464,7 +1485,8 @@ const std::array kMethods{
 
     Method{"render.start", v1_2,
            "Render a sequence, or the range from start to end of it, to a file. It runs as a job "
-           "the script goes on while: render.progress and render.finished say how it goes.",
+           "the script goes on while: render.progress and render.finished say how it goes. "
+           "role renders one role's sound alone, a stem, and alpha keeps the transparency.",
            kRenderParams, "{job, frames}", false, renderStart},
     Method{"render.status", v1_2, "How a render job stands.", kJobParams,
            "{job, state, path, framesDone, framesTotal, elapsedSeconds, error}", false,
@@ -1529,18 +1551,24 @@ const std::array kNotifications{
                  kFinishedParams},
 };
 
+std::string versionText(ApiVersion version) {
+    return std::to_string(version.major) + "." + std::to_string(version.minor);
+}
+
 Json describeParams(std::span<const ParamSpec> specs) {
     Json params = Json::array();
     for (const ParamSpec& param : specs) {
-        params.push_back(Json{{"name", std::string{param.name}},
-                              {"type", std::string{param.type}},
-                              {"required", param.required}});
+        Json described{{"name", std::string{param.name}},
+                       {"type", std::string{param.type}},
+                       {"required", param.required}};
+        // Only where it differs from the method's: a parameter that came
+        // later is one a script talking to an older editor cannot send.
+        if (param.since.major > 0) {
+            described["since"] = versionText(param.since);
+        }
+        params.push_back(std::move(described));
     }
     return params;
-}
-
-std::string versionText(ApiVersion version) {
-    return std::to_string(version.major) + "." + std::to_string(version.minor);
 }
 
 }  // namespace

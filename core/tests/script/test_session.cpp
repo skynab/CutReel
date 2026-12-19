@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1152,6 +1153,76 @@ TEST_CASE("A script cannot render a picture sequence", "[script][render]") {
     CHECK_FALSE(s.session.rendering());
     CHECK(fake.shared->asked.empty());
     CHECK(scratch.files().empty());
+}
+
+TEST_CASE("A script can render a stem, and keep the transparency", "[script][render]") {
+    Scripted s;
+    FakeRenderer fake;
+    fake.install(s.session);
+    Scratch scratch;
+    s.place(0, 10);
+
+    s.ok("render.start",
+         {{"sequence", s.sequence()}, {"path", scratch.path("music.wav")}, {"role", "music"}});
+    s.ok("render.start",
+         {{"sequence", s.sequence()}, {"path", scratch.path("logo.mov")}, {"alpha", true}});
+    s.ok("render.start", {{"sequence", s.sequence()}, {"path", scratch.path("plain.mov")}});
+    settle(s.session);
+
+    // What the renderer was handed, which is where the file's contents are
+    // decided: one role's sound, the transparency, and for neither, the
+    // whole mix over black as before.
+    REQUIRE(fake.shared->asked.size() == 3);
+    CHECK(fake.shared->asked[0].role == model::AudioRole::Music);
+    CHECK_FALSE(fake.shared->asked[0].alpha);
+    CHECK_FALSE(fake.shared->asked[1].role.has_value());
+    CHECK(fake.shared->asked[1].alpha);
+    CHECK_FALSE(fake.shared->asked[2].role.has_value());
+    CHECK_FALSE(fake.shared->asked[2].alpha);
+}
+
+TEST_CASE("A stem needs a role the program knows, and the sound to take it from",
+          "[script][render]") {
+    Scripted s;
+    FakeRenderer fake;
+    fake.install(s.session);
+    Scratch scratch;
+    s.place(0, 10);
+
+    // Refused by name, with the roles there are, rather than rendered as the
+    // whole mix under a stem's name.
+    CHECK(s.fails("render.start", {{"sequence", s.sequence()},
+                                   {"path", scratch.path("speech.wav")},
+                                   {"role", "speech"}}) == "invalid-params");
+    CHECK(s.fails("render.start", {{"sequence", s.sequence()},
+                                   {"path", scratch.path("quiet.mov")},
+                                   {"role", "dialogue"},
+                                   {"audio", false}}) == "invalid-params");
+    CHECK_FALSE(s.session.rendering());
+    CHECK(fake.shared->asked.empty());
+    CHECK(scratch.files().empty());
+}
+
+TEST_CASE("api.methods says when a parameter arrived after its method", "[script][contract]") {
+    // render.start is 1.2, and role and alpha are 1.4: a script that sends
+    // them to a 1.3 editor is refused for an unknown parameter, so it has to
+    // be able to tell. A parameter that came with its method says nothing.
+    Scripted s;
+    const Json methods = s.ok("api.methods").at("methods");
+    const auto render = std::find_if(methods.begin(), methods.end(), [](const Json& method) {
+        return method.at("name") == "render.start";
+    });
+    REQUIRE(render != methods.end());
+    CHECK(render->at("since") == "1.2");
+    std::map<std::string, std::string> since;
+    for (const Json& param : render->at("params")) {
+        since[param.at("name").get<std::string>()] =
+            param.contains("since") ? param.at("since").get<std::string>() : std::string{};
+    }
+    CHECK(since.at("role") == "1.4");
+    CHECK(since.at("alpha") == "1.4");
+    CHECK(since.at("path").empty());
+    CHECK(since.at("replace").empty());
 }
 
 TEST_CASE("A render can be called off, queued or running, and leaves nothing", "[script][render]") {

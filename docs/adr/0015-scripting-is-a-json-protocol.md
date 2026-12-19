@@ -29,7 +29,9 @@ nothing about the operations shows through. `api.methods` lists the catalogue,
 and `core/tests/script/contract.json` is the checked-in copy a version promises.
 A test compares the two. Changing the catalogue means refreshing that copy
 (`cutreel-script --contract`) and raising the version in the same commit: the
-minor number when the change only adds, the major number otherwise.
+minor number when the change only adds, the major number otherwise. A
+parameter added to a method that already existed carries a `since` of its own,
+so a script can tell what an older editor would refuse.
 
 **Values on the wire are the contract's own.**
 
@@ -90,7 +92,10 @@ will not write over a file unless the call says `replace`. What the file is
 follows its name, as it does for every caller of the renderer: a `.wav` is the
 sound alone. A name with a frame number in it, which makes a picture sequence,
 is refused: a file per frame cannot all be moved into place at once, so a
-render stopped halfway would leave half a sequence that looks delivered. A
+render stopped halfway would leave half a sequence that looks delivered.
+`role` renders one role's sound alone, a stem, and `alpha` keeps the picture's
+transparency; a file that cannot hold it fails the job, naming its codec,
+because only the encoder knows what a codec can carry. A
 failed render fails the script, as a failed request does. Ending input waits for every
 render headless; a script that disconnects from the editor takes its renders
 with it.

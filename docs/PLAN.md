@@ -5558,8 +5558,7 @@ the mix sample for sample. The app test renders the stems and the mix through
 the Deliver panel and decodes all of them, and the stems sum to the mix to
 within 24-bit rounding.
 
-**Not done: stems from a script.** `render.start` takes no role, and adding one
-is a new catalogue version (see Phase 8p).
+**Stems from a script** came later, with transparency, in Phase 8s.
 
 **Not done: stems in one file.** Some facilities ask for one multichannel WAV,
 or a movie with a sound track per stem. That needs the encoder to write more
@@ -5601,8 +5600,8 @@ the refusal is a message nobody should see from the panel. The bit depth reads
 test renders ProRes 4444 and ProRes 422 from the two presets and checks that
 they are different files, the second the 4:2:2 it always was.
 
-**Not done: transparency or stems from a script.** `render.start` takes neither.
-The two belong in one new catalogue version rather than two.
+**Transparency and stems from a script** came together, in one catalogue
+version, in Phase 8s.
 
 ### Phase 8q — an opaque picture of a graphic is the graphic over black §7.7 ✅
 
@@ -5666,3 +5665,34 @@ monitor's buffer, which is the frame before the screen, and the checks on it
 compare one picture with another rather than against the file. A frame that is
 uniformly too dark passes every "brighter than", "changed" and "lit" check
 there is.
+
+### Phase 8s — stems and transparency from a script, catalogue 1.4 ✅
+
+The two deliveries a script could not ask for. `render.start` takes `role`,
+which renders one role's sound alone, and `alpha`, which keeps the
+transparency. `RenderSpec` carries both to the host's renderer, which hands
+them to the same `RenderRequest` fields the Deliver panel and `cutreel-render`
+use. So a stem from a script is the stem the panel makes.
+
+**A name that is not a role is refused, and so is a stem with no sound.**
+"speech" fails as invalid params with the five roles listed, rather than
+rendering the whole mix under a stem's name. `"audio": false` with a role
+fails the same way. Transparency asked of a file that cannot hold it is
+checked where it can be: the job fails when the encoder opens, naming the
+codec, because the library links no encoder and only the encoder knows what a
+codec carries.
+
+**A parameter can now say when it arrived.** Until this version the catalogue
+only ever grew by whole methods, so a method's `since` was enough. `role` and
+`alpha` are the first parameters added to a method that already existed, and a
+1.3 editor refuses them as unknown. `ParamSpec` carries a version, and
+`api.methods` gives a parameter its own `since` only where it is later than its
+method's. The contract changed in that one method and the version number, and
+in nothing else.
+
+Through the real tool, on a project with a line of dialogue and a music bed:
+the dialogue stem is silent for the five seconds of music and the music stem
+for the ten of dialogue. A transparent ProRes is written as ProRes with alpha.
+An MP4 with transparency fails naming `libx264` and leaves nothing behind. The
+Python client's README example, four stems and a transparent title, was run as
+written.

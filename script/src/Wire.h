@@ -21,6 +21,7 @@
 #include "zaro/core/model/Ids.h"
 #include "zaro/core/time/Rational.h"
 #include "zaro/core/time/RationalTime.h"
+#include "zaro/script/Session.h"
 
 namespace zaro::script::detail {
 
@@ -121,6 +122,10 @@ struct ParamSpec {
     std::string_view name;
     std::string_view type;
     bool required;
+    /// The version this parameter arrived in, when that is later than its
+    /// method's. Zero, the default, is "with the method": a script can rely on
+    /// it wherever the method is there at all.
+    ApiVersion since{};
 };
 
 /// A request's parameters, checked against what its method declares: nothing

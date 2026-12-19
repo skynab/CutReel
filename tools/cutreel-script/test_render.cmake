@@ -7,7 +7,7 @@
 # the core tests drive; this is the test of it.
 #
 #   cmake -DCUT=<cutreel-cut> -DSCRIPT=<cutreel-script> -DMEDIA=<a file>
-#         -DWORK=<a folder to use> -P test_render.cmake
+#         -DWORK=<a folder to use> [-DSOUND=<a file with sound>] -P test_render.cmake
 
 foreach(needed CUT SCRIPT MEDIA WORK)
     if(NOT DEFINED ${needed})
@@ -75,6 +75,68 @@ endif()
 file(GLOB left RELATIVE "${WORK}" "${WORK}/*.mov")
 if(NOT left STREQUAL "out.mov")
     message(FATAL_ERROR "the render left more than its file: ${left}")
+endif()
+
+# Transparency, through the same renderer: asked of a movie that cannot hold
+# it, the render fails naming the codec rather than writing it opaque.
+file(WRITE "${WORK}/alpha.jsonl"
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"render.start\",\"params\":{"
+    "\"sequence\":\"${sequence}\",\"path\":\"${WORK}/clear.mp4\","
+    "\"end\":{\"frames\":5,\"rate\":\"${rate}\"},\"audio\":false,\"alpha\":true}}\n")
+execute_process(COMMAND "${SCRIPT}" "${project}" INPUT_FILE "${WORK}/alpha.jsonl"
+    OUTPUT_VARIABLE said ERROR_VARIABLE complained RESULT_VARIABLE rc)
+if(rc EQUAL 0 OR NOT said MATCHES "libx264")
+    message(FATAL_ERROR "an MP4 asked for transparency was not refused by name: ${said}")
+endif()
+if(EXISTS "${WORK}/clear.mp4")
+    message(FATAL_ERROR "the refused render left clear.mp4 behind")
+endif()
+
+# A stem, through the renderer the tool really hands a session: the sound of a
+# file nobody has given a role is in the unassigned stem and in no other.
+if(DEFINED SOUND)
+    set(heard "${WORK}/sound.cutreel")
+    execute_process(COMMAND "${CUT}" "${heard}" "${SOUND}" RESULT_VARIABLE rc OUTPUT_QUIET)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "cutreel-cut could not make a project with sound: ${rc}")
+    endif()
+    execute_process(COMMAND "${SCRIPT}" "${heard}" INPUT_FILE "${WORK}/describe.jsonl"
+        OUTPUT_VARIABLE described RESULT_VARIABLE rc)
+    string(JSON soundSequence GET "${described}" result activeSequence)
+    file(WRITE "${WORK}/stems.jsonl"
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"render.start\",\"params\":{"
+        "\"sequence\":\"${soundSequence}\",\"path\":\"${WORK}/music.wav\",\"role\":\"music\"}}\n"
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"render.start\",\"params\":{"
+        "\"sequence\":\"${soundSequence}\",\"path\":\"${WORK}/unassigned.wav\","
+        "\"role\":\"unassigned\"}}\n")
+    execute_process(COMMAND "${SCRIPT}" "${heard}" INPUT_FILE "${WORK}/stems.jsonl"
+        OUTPUT_VARIABLE said ERROR_VARIABLE complained RESULT_VARIABLE rc)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "the stems did not render: ${said}${complained}")
+    endif()
+    # After its data chunk's id and size, a silent PCM file is nothing but zero
+    # bytes. Found by name rather than assumed at 44: FFmpeg writes a LIST chunk
+    # naming itself ahead of it.
+    foreach(stem music unassigned)
+        if(NOT EXISTS "${WORK}/${stem}.wav")
+            message(FATAL_ERROR "the ${stem} stem was not written: ${said}")
+        endif()
+        file(READ "${WORK}/${stem}.wav" bytes HEX)
+        string(FIND "${bytes}" "64617461" chunk)
+        if(chunk LESS 0)
+            message(FATAL_ERROR "the ${stem} stem has no data chunk")
+        endif()
+        math(EXPR first "${chunk} + 16")
+        string(SUBSTRING "${bytes}" ${first} -1 samples)
+        string(REGEX MATCH "[1-9a-f]" sounding "${samples}")
+        set(${stem}Sounds "${sounding}")
+    endforeach()
+    if(musicSounds)
+        message(FATAL_ERROR "the music stem has sound in it, and nothing here is music")
+    endif()
+    if(NOT unassignedSounds)
+        message(FATAL_ERROR "the unassigned stem is silent, and all of the sound is unassigned")
+    endif()
 endif()
 
 file(REMOVE_RECURSE "${WORK}")

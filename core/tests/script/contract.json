@@ -1,7 +1,7 @@
 {
   "version": {
     "major": 1,
-    "minor": 3
+    "minor": 4
   },
   "methods": [
     {
@@ -1016,7 +1016,7 @@
       "name": "render.start",
       "since": "1.2",
       "stable": true,
-      "summary": "Render a sequence, or the range from start to end of it, to a file. It runs as a job the script goes on while: render.progress and render.finished say how it goes.",
+      "summary": "Render a sequence, or the range from start to end of it, to a file. It runs as a job the script goes on while: render.progress and render.finished say how it goes. role renders one role's sound alone, a stem, and alpha keeps the transparency.",
       "params": [
         {
           "name": "sequence",
@@ -1077,6 +1077,18 @@
           "name": "replace",
           "type": "boolean",
           "required": false
+        },
+        {
+          "name": "role",
+          "type": "string",
+          "required": false,
+          "since": "1.4"
+        },
+        {
+          "name": "alpha",
+          "type": "boolean",
+          "required": false,
+          "since": "1.4"
         }
       ],
       "returns": "{job, frames}",

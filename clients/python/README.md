@@ -98,6 +98,22 @@ picture drawn. A picture sequence -- a name like `shot_%06d.png` -- is refused
 with `unsupported`, because its frames cannot all be moved into place at once;
 the Deliver workspace makes those.
 
+Since 1.4, `role` renders one role's sound alone, a stem: the mix with every
+other role left out, through the same faders and processing. `alpha=True`
+keeps the transparency, so a graphic over nothing is clear rather than black.
+Only ProRes in a `.mov` can hold it here, and asking any other file for it
+fails the render with a message that names the codec. A stem per role, beside
+the mix; a role nothing carries comes out silent, the same length as the rest:
+
+```python
+for role in ("dialogue", "music", "effects", "ambience"):
+    cut.render(sequence, f"mix_{role}.wav", role=role)
+cut.render(sequence, "titles.mov", alpha=True, audio=False)
+```
+
+`api.methods` gives a parameter that came later than its method a `since` of
+its own, so a script can tell that `role` and `alpha` need 1.4 or later.
+
 For more than one at a time, call `render.start` yourself and read
 `cut.notification()` for the `render.progress` and `render.finished` that
 follow.

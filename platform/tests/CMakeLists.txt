@@ -48,5 +48,6 @@ add_test(NAME cutreel_script_render
         -DCUT=$<TARGET_FILE:cutreel-cut>
         -DSCRIPT=$<TARGET_FILE:cutreel-script>
         -DMEDIA=${CMAKE_SOURCE_DIR}/testdata/media/shaky_texture.mov
+        -DSOUND=${CMAKE_SOURCE_DIR}/testdata/media/sync_click_flash.mov
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cutreel-script-render
         -P ${CMAKE_SOURCE_DIR}/tools/cutreel-script/test_render.cmake)
