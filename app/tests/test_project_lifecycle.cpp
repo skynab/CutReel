@@ -19,6 +19,7 @@
 #include <QUrl>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -771,10 +772,32 @@ TEST_CASE("Saving, and the recovery file", "[gui]") {
     }
     window.commands().execute(window.project(), std::move(*second));
     window.commands().breakMerge();
+    // A session saves and autosaves minutes apart; here it is milliseconds.
+    // Windows stamps a file's time from the system clock, which ticks every
+    // 15.6 ms unless some program on the machine has asked for finer, so two
+    // writes that close can come out the same -- and a tie reads as "not
+    // newer", rightly, since the times cannot say which came first. That is
+    // the likely reason this failed now and then, and only on some runs; if
+    // it fails again, the message below says whether it was. The save is set
+    // back by the time a real session would have put between them, as the
+    // core test of `hasNewerAutosave` does.
+    std::filesystem::last_write_time(
+        savePath, std::filesystem::last_write_time(savePath) - std::chrono::seconds{2});
     window.autosave();
 
     if (!zaro::io::hasNewerAutosave(savePath)) {
-        zaro::app::testing::failf("autosaving left nothing to recover\n");
+        // Which of the two it was, since they are different bugs: no file
+        // means the write failed, which the window does not report; a file
+        // that is not newer is the clock again.
+        const std::string recovery = zaro::io::autosavePath(savePath);
+        if (!std::filesystem::exists(recovery)) {
+            zaro::app::testing::failf("autosaving wrote no recovery file\n");
+        }
+        const auto ahead = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::filesystem::last_write_time(recovery) -
+            std::filesystem::last_write_time(savePath));
+        zaro::app::testing::failf("the recovery file is not newer than the save (%lld us)\n",
+                                  static_cast<long long>(ahead.count()));
     }
     if (std::filesystem::file_size(savePath) != savedSize) {
         zaro::app::testing::failf("autosaving wrote into the project file\n");
