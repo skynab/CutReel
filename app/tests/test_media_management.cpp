@@ -370,7 +370,11 @@ TEST_CASE("A proxy is swapped in for preview and ignored on export", "[gui]") {
     const auto mediaId = window.project().media().front().id;
     auto small = window.frameSource().imageFor(mediaId, probeAt);
     if (!small) {
-        zaro::app::testing::failf("the proxy does not decode\n");
+        // With the reason: this has failed about one full run in five and
+        // never alone, and the bare message could not say whether the file
+        // was missing, held open, or read and refused.
+        zaro::app::testing::failf("the proxy does not decode: %s\n",
+                                  small.error().toString().c_str());
     }
     const std::int32_t proxyWidth = (*small)->width();
     std::printf("  proxies: %.1f from the original, %.1f from a %d-wide proxy\n", fromOriginal,

@@ -53,6 +53,17 @@ std::string mediaFixture(const char* name);
 /// exact pixel comparison would be a test of the driver.
 double meanGray(const QImage& image);
 
+/// Paint `widget` until it stops changing, with no thumbnail left to decode.
+///
+/// The timeline's filmstrips are read straight from the thumbnail cache, which
+/// a worker thread fills: a paint that misses queues the decode and draws
+/// without it, and the next paint -- with no event in between -- draws whatever
+/// has landed since. A test that compares two paints, and means only its own
+/// gesture to differ between them, has to start from a paint with every
+/// thumbnail already in, or it measures a decode finishing. Bounded: a cache
+/// that never settles hands back the last paint rather than hanging the run.
+QImage steadyGrab(QWidget* widget, const ThumbnailCache& thumbnails);
+
 /// Fail the test with a printf-formatted message.
 ///
 /// The messages were written as fprintf calls when this suite was a block

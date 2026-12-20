@@ -77,6 +77,13 @@ void ThumbnailCache::dropPending() {
     queue_.clear();
 }
 
+bool ThumbnailCache::idle() const {
+    // In flight covers queued as well as being decoded: a request is entered
+    // there when it is queued and leaves only once its frame is stored.
+    const std::lock_guard lock{mutex_};
+    return inFlight_.empty();
+}
+
 void ThumbnailCache::clear() {
     const std::lock_guard lock{mutex_};
     queue_.clear();

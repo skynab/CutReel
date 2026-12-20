@@ -595,6 +595,12 @@ TEST_CASE("Multi-selection, driven as a rubber band", "[gui]") {
         }
     }
 
+    // Every filmstrip in before the baseline. Its thumbnails are decoded on a
+    // worker thread and read straight from the cache by each paint, so one that
+    // landed between the two grabs below changed pixels nowhere near the band
+    // -- which is how this case failed in about a third of full runs, by the
+    // same patch each time, and never alone.
+    zaro::app::testing::steadyGrab(timeline, *window.thumbnails());
     {
         QMouseEvent press(QEvent::MouseButtonPress, QPointF(200, belowTracks),
                           QPointF(200, belowTracks), Qt::LeftButton, Qt::LeftButton,

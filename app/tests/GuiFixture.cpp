@@ -1,6 +1,7 @@
 #include "GuiFixture.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QMouseEvent>
 #include <QSettings>
@@ -28,6 +29,7 @@
 #include "../Say.h"
 #include "../Theme.h"
 #include "ProgramMonitor.h"
+#include "ThumbnailCache.h"
 #include "TimelineWidget.h"
 
 namespace zaro::app::testing {
@@ -156,6 +158,32 @@ double meanGray(const QImage& image) {
         }
     }
     return total / (image.width() * image.height());
+}
+
+QImage steadyGrab(QWidget* widget, const ThumbnailCache& thumbnails) {
+    // Ten seconds for the same reason settledGrab has them: a decode under
+    // CI's software renderer is slow, and too small a budget does not fail
+    // loudly -- it hands back a paint with a thumbnail still to come.
+    QElapsedTimer clock;
+    clock.start();
+    QImage last;
+    while (clock.elapsed() < 10000) {
+        // What the last paint asked for, finished first.
+        while (!thumbnails.idle() && clock.elapsed() < 10000) {
+            QApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(2);
+        }
+        QImage now = widget->grab().toImage();
+        // Idle again after the paint means the paint asked for nothing new;
+        // the same picture twice means nothing landed between the two. A
+        // decode quick enough to finish before the idle check is the case the
+        // second condition is there for.
+        if (thumbnails.idle() && now == last) {
+            return now;
+        }
+        last = std::move(now);
+    }
+    return last;
 }
 
 // The messages come from the call sites as literals; the warning is about

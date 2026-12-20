@@ -211,6 +211,8 @@ public:
     [[nodiscard]] app::EffectControls* effects() const { return effects_; }
     [[nodiscard]] app::ScopesPanel* scopes() const { return scopes_; }
     [[nodiscard]] app::FrameThumb* frameThumb() const { return thumb_; }
+    /// What the timeline's filmstrips and the bin's posters are decoded into.
+    [[nodiscard]] app::ThumbnailCache* thumbnails() const { return thumbnails_; }
     [[nodiscard]] app::ColorPalette* palette() const { return palette_; }
     [[nodiscard]] app::MixerPanel* mixer() const { return mixer_; }
     [[nodiscard]] app::ChannelPanel* channel() const { return channel_; }

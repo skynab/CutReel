@@ -66,6 +66,15 @@ public:
     /// about to stop existing.
     void clear();
 
+    /// Nothing queued and nothing being decoded.
+    ///
+    /// A paint reads this cache directly, from whatever the worker has stored
+    /// by then, so two paints of the same widget a moment apart can differ
+    /// without any event in between: a thumbnail landed. Something that compares
+    /// paints has to wait for this first, then paint again -- a paint can ask
+    /// for frames of its own.
+    [[nodiscard]] bool idle() const;
+
 signals:
     /// At least one thumbnail arrived since the last repaint.
     void ready();
