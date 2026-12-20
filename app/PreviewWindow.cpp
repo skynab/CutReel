@@ -138,6 +138,13 @@ PreviewWindow::PreviewWindow(model::Project project, io::LoadedProject loaded, s
     wireScripts();
     startTimers();
 
+    // Once every panel exists, so that nothing is redrawn for one that does
+    // not. From here on every change to the project reaches `showEdit`,
+    // whoever made it and whether or not they said so.
+    mediaShown_ = document_.project().media().size();
+    sequencesShown_ = document_.project().sequences().size();
+    document_.commands().setChangeListener([this] { projectChanged(); });
+
     // Last, so that nothing can be let go of over a window that is still being
     // put together. A project dropped anywhere on it opens, which is the
     // shortest route there is from "this is the cut" to having it on screen.
@@ -161,11 +168,7 @@ void PreviewWindow::createPanels() {
     monitor_->installEventFilter(this);
     connect(maskOverlay_, &app::MaskOverlay::edited, this, [this] {
         renderCache_.clear();
-        monitor_->update();
-        timeline_->update();
-        effects_->refresh();
-        updateCacheBar();
-        updateTitle();
+        showEdit(maskOverlay_);
     });
 
     // The title's box, on the same terms as the mask handles: a transparent
@@ -175,11 +178,7 @@ void PreviewWindow::createPanels() {
     titleOverlay_ = new app::TitleOverlay(monitor_, monitor_);
     connect(titleOverlay_, &app::TitleOverlay::edited, this, [this] {
         renderCache_.clear();
-        monitor_->update();
-        timeline_->update();
-        effects_->refresh();
-        updateCacheBar();
-        updateTitle();
+        showEdit(titleOverlay_);
     });
 
     // The burn-in: what the frame is, over the frame. Below the mask
@@ -490,11 +489,7 @@ void PreviewWindow::wireWorkspacePanels() {
 
     connect(mixer_, &app::MixerPanel::pickedChanged, this,
             [this](zaro::model::TrackId track) { channel_->setTrack(track); });
-    connect(channel_, &app::ChannelPanel::edited, this, [this] {
-        mixer_->refresh();
-        timeline_->update();
-        updateTitle();
-    });
+    connect(channel_, &app::ChannelPanel::edited, this, [this] { showEdit(channel_); });
     connect(loudness_, &app::LoudnessPanel::measureRequested, this, [this] { measureProgramme(); });
 
     // Picking a stem is how somebody asks "where is the music": it goes to
@@ -512,13 +507,7 @@ void PreviewWindow::wireWorkspacePanels() {
 
     connect(palette_, &app::ColorPalette::edited, this, [this] {
         renderCache_.clear();
-        monitor_->update();
-        timeline_->update();
-        effects_->refresh();
-        clipStrip_->refresh();
-        refreshGradeChain();
-        refreshInstruments();
-        updateTitle();
+        showEdit(palette_);
     });
 
     // A still is a reference frame: grabbing one records where it came
@@ -577,7 +566,6 @@ void PreviewWindow::wireWorkspacePanels() {
     connect(source_, &app::SourceMonitor::overwriteRequested, this,
             [this] { placeFromSource(edit::PlaceMode::Overwrite); });
     connect(bin_, &app::ProjectBin::edited, this, [this] {
-        bars_.scrubber->setRange(0, static_cast<int>(liveSequence()->duration().frames()));
         // A file can now leave the project while the source viewer is showing
         // it. Left up, it is a monitor scrubbing through something the project
         // no longer has -- and every edit offered under it, Insert and Over
@@ -587,7 +575,7 @@ void PreviewWindow::wireWorkspacePanels() {
             source_->clear();
             setSourceShown(false);
         }
-        // Through `afterEdit`, like every other thing that changes the project.
+        // Through `showEdit`, like every other thing that changes the project.
         //
         // This redrew the panels and stopped there, so the one fact it did not
         // carry was that there was now something to save: double-clicking a
@@ -596,8 +584,8 @@ void PreviewWindow::wireWorkspacePanels() {
         // Nothing was lost -- closing writes the recovery file either way --
         // but the readout somebody uses to decide whether to press Save was
         // telling them they had already pressed it.
-        afterEdit();
-        refresh();
+        document_.commands().breakMerge();
+        showEdit(bin_);
     });
     // A file imported into a session already running has no decoder until the
     // media source is opened again: it resolves every path in the project once,
@@ -701,31 +689,16 @@ void PreviewWindow::wireEditingSignals() {
                                          &document_.commands());
             });
     connect(scopes_, &app::ScopesPanel::measurementNeeded, this, [this] { refreshInstruments(); });
-    connect(mixer_, &app::MixerPanel::edited, this, [this] {
-        // Mute and solo change the picture as well as the sound: a muted
-        // video track stops being composited.
-        monitor_->update();
-        timeline_->update();
-        refreshInstruments();
-        // Each of these went onto the undo stack, so the project is no longer
-        // what was saved, and the title and status bar have to say so.
-        updateTitle();
-    });
+    // Mute and solo change the picture as well as the sound: a muted video
+    // track stops being composited.
+    connect(mixer_, &app::MixerPanel::edited, this, [this] { showEdit(mixer_); });
     connect(effects_, &app::EffectControls::keyframesChanged, this,
             [this] { timeline_->update(); });
     // A nested clip's way in. Which sequence the window is showing is a
     // decision about the whole window, so the panel asks rather than does.
     connect(effects_, &app::EffectControls::openSequenceRequested, this,
             [this](model::SequenceId id) { setActiveSequence(id); });
-    connect(effects_, &app::EffectControls::edited, this, [this] {
-        // A parameter change alters the picture at the current playhead.
-        monitor_->update();
-        timeline_->update();
-        refreshInstruments();
-        // And it is an edit like any other: without this an inspector change
-        // left the title and the status bar still saying the project was saved.
-        updateTitle();
-    });
+    connect(effects_, &app::EffectControls::edited, this, [this] { showEdit(effects_); });
 
     // The two panels drive each other: scrubbing the timeline moves the
     // picture, and playback moves the playhead.
@@ -749,22 +722,7 @@ void PreviewWindow::wireEditingSignals() {
             [this](const QStringList& paths, const QPoint& at) { importDropped(paths, at); });
     connect(timeline_, &app::TimelineWidget::toolChanged, this, [this] { updateChrome(); });
     connect(timeline_, &app::TimelineWidget::snapChanged, this, [this] { updateChrome(); });
-    connect(timeline_, &app::TimelineWidget::edited, this, [this] {
-        // Undo can change a clip's parameters as well as its position, so
-        // the panel has to re-read rather than trust what it last wrote.
-        effects_->refresh();
-        mixer_->refresh();
-        // An edit can change the duration, and can change what is under the
-        // playhead, so both the scrubber and the picture need refreshing.
-        bars_.scrubber->setRange(0, static_cast<int>(liveSequence()->duration().frames()));
-        monitor_->update();
-        refresh();
-        // An edit invalidates whatever it shows on, so the bar has to be
-        // re-read rather than left claiming a range that no longer renders
-        // to what is cached.
-        updateCacheBar();
-        updateTitle();
-    });
+    connect(timeline_, &app::TimelineWidget::edited, this, [this] { showEdit(timeline_); });
 
     connect(bars_.playButton, &QPushButton::clicked, this, [this] { togglePlay(); });
     connect(bars_.scrubber, &QSlider::sliderMoved, this, [this](int value) {
@@ -1057,12 +1015,8 @@ void PreviewWindow::clearStabilisation() {
         return;
     }
     document_.commands().execute(document_.project(), std::move(*built));
-    document_.commands().breakMerge();
     renderCache_.clear();
-    monitor_->update();
-    effects_->refresh();
-    updateCacheBar();
-    updateTitle();
+    afterEdit();
 }
 
 void PreviewWindow::checkMissingMedia(bool announce) {
@@ -1213,8 +1167,6 @@ void PreviewWindow::animateTitle(commands::TitleMotion motion) {
         app::warn(this, "Title", QString::fromStdString(animated.error().toString()));
         return;
     }
-    effects_->refresh();
-    timeline_->update();
     afterEdit();
 }
 
@@ -1399,8 +1351,7 @@ void PreviewWindow::loudnessMenu() {
             document_.commands().execute(document_.project(), std::move(*built));
         }
     }
-    document_.commands().breakMerge();
-    mixer_->refresh();
+    afterEdit();
 }
 
 void PreviewWindow::captionsMenu() {
@@ -1460,10 +1411,7 @@ void PreviewWindow::applyCaptions(const model::CaptionTrack& captions) {
         return;
     }
     document_.commands().execute(document_.project(), std::move(*built));
-    document_.commands().breakMerge();
-    monitor_->update();
-    timeline_->update();
-    refreshInstruments();
+    afterEdit();
 }
 
 void PreviewWindow::setActiveSequence(model::SequenceId id) {
@@ -1549,17 +1497,63 @@ commands::Context PreviewWindow::editContext() {
 
 void PreviewWindow::afterEdit() {
     document_.commands().breakMerge();
+    showEdit();
+}
+
+void PreviewWindow::showEdit(const QObject* current) {
+    editPending_ = false;
+    updateTitle();
+    const model::Sequence* sequence = liveSequence();
+    if (sequence == nullptr) {
+        return;
+    }
+    // An edit can change the duration, and what is under the playhead.
+    bars_.scrubber->setRange(0, static_cast<int>(sequence->duration().frames()));
+    refresh();
+    monitor_->update();
+    timeline_->update();
     // The cache is not emptied here. Every cached frame carries the recipe it
     // was made from, so an edit makes stale exactly the frames it touches and
     // no others -- which is what lets a render survive a trim at the other end
     // of the timeline. Emptying it here threw every render away the moment
-    // anything at all was changed.
+    // anything at all was changed. The bar is re-read, so that it stops
+    // claiming a range that no longer renders to what is cached.
     updateCacheBar();
-    monitor_->update();
-    timeline_->update();
-    effects_->refresh();
-    updateCacheBar();
-    updateTitle();
+    // Undo can change a clip's parameters as well as its position, so the
+    // panels re-read rather than trust what they last wrote.
+    if (current != effects_) {
+        effects_->refresh();
+    }
+    if (current != mixer_) {
+        mixer_->refresh();
+    }
+    clipStrip_->refresh();
+    refreshGradeChain();
+    // The bin lists every file and sequence, and re-reading it loses its
+    // selection, so it is re-read only when there is something new to list.
+    const std::size_t media = document_.project().media().size();
+    const std::size_t sequences = document_.project().sequences().size();
+    if ((media != mediaShown_ || sequences != sequencesShown_) && current != bin_) {
+        bin_->refresh();
+    }
+    mediaShown_ = media;
+    sequencesShown_ = sequences;
+    // Last, because it composites the frame on the CPU: the scopes measure the
+    // picture the edit made, not the one from before it. Nothing when they are
+    // hidden or the transport is running.
+    refreshInstruments();
+}
+
+void PreviewWindow::projectChanged() {
+    if (editPending_) {
+        return;
+    }
+    editPending_ = true;
+    QTimer::singleShot(0, this, [this] {
+        if (editPending_) {
+            showEdit();
+        }
+    });
 }
 
 void PreviewWindow::afterMediaChange() {
@@ -1570,11 +1564,10 @@ void PreviewWindow::afterMediaChange() {
         app::warn(this, "Media", QString::fromStdString(reopened.error().toString()));
     }
     renderCache_.clear();
-    monitor_->update();
-    timeline_->update();
+    // Always, not only when the count changed: a relinked or proxied file is
+    // the same file in the list, with a different mark beside it.
     bin_->refresh();
-    updateCacheBar();
-    updateTitle();
+    showEdit(bin_);
 }
 
 void PreviewWindow::wireScripts() {
@@ -1616,10 +1609,9 @@ void PreviewWindow::wireScripts() {
         }
     };
     scripts_->setEditor(std::move(editor));
-    connect(scripts_, &app::ScriptServer::edited, this,
-            [this](bool mediaChanged, bool sequencesChanged) {
-                afterScriptEdit(mediaChanged, sequencesChanged);
-            });
+    connect(
+        scripts_, &app::ScriptServer::edited, this,
+        [this](bool mediaChanged, bool /*sequencesChanged*/) { afterScriptEdit(mediaChanged); });
     connect(scripts_, &app::ScriptServer::transactionChanged, this,
             [this](bool open) { showScriptBusy(open); });
 }
@@ -1641,17 +1633,15 @@ void PreviewWindow::allowScripts(bool on) {
     }
 }
 
-void PreviewWindow::afterScriptEdit(bool mediaChanged, bool sequencesChanged) {
+void PreviewWindow::afterScriptEdit(bool mediaChanged) {
     if (mediaChanged) {
         // A file the sources do not know about cannot be drawn, and one they
         // still hold after an abort took it away should be let go of.
         afterMediaChange();
         checkMissingMedia();
-    } else if (sequencesChanged) {
-        bin_->refresh();
     }
     // What undo does after it has changed the project under the panels: the
-    // timeline lets go of what is gone and every panel re-reads.
+    // timeline lets go of what is gone, and its `edited` reaches `showEdit`.
     timeline_->afterExternalEdit();
 }
 
@@ -1759,8 +1749,7 @@ Result<platform::ffmpeg::ProxySummary> PreviewWindow::buildProxy(model::MediaRef
 Result<bool> PreviewWindow::toggleCommentHere() {
     auto toggled = commands::toggleCommentHere(editContext());
     if (toggled) {
-        timeline_->update();
-        updateTitle();
+        afterEdit();
     }
     return toggled;
 }
@@ -1822,11 +1811,7 @@ app::Transcript* PreviewWindow::showTranscript() {
         transcript_ = adopting(new app::Transcript(this));
         connect(transcript_, &app::Transcript::edited, this, [this] {
             renderCache_.clear();
-            timeline_->update();
-            monitor_->update();
-            updateCacheBar();
-            updateTitle();
-            refresh();
+            showEdit(transcript_);
         });
         connect(transcript_, &app::Transcript::scrubbed, this,
                 [this](time::RationalTime at) { setPosition(at); });
@@ -2280,9 +2265,11 @@ void PreviewWindow::adopt(model::Project project, io::LoadedProject loaded, std:
     }
     effects_->setSelection(model::TrackId{}, model::ClipId{});
     timeline_->setCachedSpans({});
-    updateTitle();
-    refresh();
-    monitor_->update();
+    // Shown as any change to the project is. Rebinding has already given the
+    // bin the new project's files.
+    mediaShown_ = document_.project().media().size();
+    sequencesShown_ = document_.project().sequences().size();
+    showEdit(bin_);
     // Last, and announced: the panels are bound and the marks have somewhere
     // to land. A project that opens onto a black monitor because its footage
     // has moved should say so rather than leave it to be worked out.
@@ -3061,13 +3048,9 @@ void PreviewWindow::applyInputLut(const QString& path) {
     if (auto built = edit::makeSetMediaGrade(document_.project(), media->id, media->color,
                                              media->wheels, wanted)) {
         document_.commands().execute(document_.project(), std::move(*built));
-        document_.commands().breakMerge();
     }
     renderCache_.clear();
-    monitor_->update();
-    clipStrip_->refresh();
-    refreshInstruments();
-    updateTitle();
+    afterEdit();
 }
 
 void PreviewWindow::setGradeTarget(app::ColorPalette::GradeTarget target) {
@@ -3433,6 +3416,9 @@ void PreviewWindow::restoreWorkspace() {
 
 void PreviewWindow::shutDown() {
     shuttingDown_.store(true, std::memory_order_relaxed);
+    // A script's transaction is rolled back below, and there is nothing left
+    // to show it on.
+    document_.commands().setChangeListener({});
     // Before the document, which the server edits: as a child object it would
     // otherwise outlive it, and abort a script's transaction on a project
     // that is already gone.
@@ -3474,11 +3460,7 @@ void PreviewWindow::placeFromSource(edit::PlaceMode mode) {
         return;
     }
     document_.commands().execute(document_.project(), std::move(*built));
-    document_.commands().breakMerge();
-    bars_.scrubber->setRange(0, static_cast<int>(liveSequence()->duration().frames()));
-    timeline_->update();
-    monitor_->update();
-    refresh();
+    afterEdit();
 }
 
 void PreviewWindow::startWaveforms() {
@@ -3771,14 +3753,8 @@ void PreviewWindow::applyLookToSelection(const QString& path) {
         return;
     }
     document_.commands().execute(document_.project(), std::move(*built));
-    document_.commands().breakMerge();
     renderCache_.clear();
-    effects_->refresh();
-    clipStrip_->refresh();
-    refreshGradeChain();
-    monitor_->update();
-    refreshInstruments();
-    updateTitle();
+    afterEdit();
 }
 
 void PreviewWindow::refresh() {

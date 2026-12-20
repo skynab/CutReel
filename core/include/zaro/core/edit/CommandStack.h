@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "zaro/core/edit/Command.h"
@@ -80,7 +82,22 @@ public:
     /// the saved state reports the project as unmodified again -- which is what
     /// it is, and a "modified" marker that will not go away is one people stop
     /// reading.
-    void markSaved() noexcept;
+    void markSaved();
+
+    /// Be told whenever the project or its history changes: after every
+    /// execute, a merge included, every undo or redo that did something, a
+    /// clear, and a save mark.
+    ///
+    /// This is how an editor learns that something needs redrawing without
+    /// relying on every place that edits to say so. An edit can come from a
+    /// panel, a script, a menu command or a test, and the one that forgets to
+    /// announce itself leaves a window showing the project as it was, with a
+    /// title that still says it is saved.
+    ///
+    /// One listener, the owner's; setting another replaces it, and an empty one
+    /// stops the calls. Called on the thread that changed the stack, once the
+    /// change is made. It must not change the stack itself.
+    void setChangeListener(std::function<void()> listener) { listener_ = std::move(listener); }
 
     /// Whether the project differs from what was last saved.
     ///
@@ -97,6 +114,14 @@ public:
     [[nodiscard]] std::size_t snapshotBytes() const;
 
 private:
+    /// What `execute` does, short of telling the listener.
+    void push(model::Project& project, CommandPtr command);
+    void changed() const {
+        if (listener_) {
+            listener_();
+        }
+    }
+
     std::vector<CommandPtr> commands_;
     /// Number of commands currently applied; also the index of the next redo.
     std::size_t position_{0};
@@ -111,6 +136,7 @@ private:
     std::size_t savedPosition_{0};
     /// False when the saved state is no longer anywhere in this history.
     bool savedKnown_{false};
+    std::function<void()> listener_;
 };
 
 }  // namespace zaro::edit

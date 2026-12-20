@@ -43,6 +43,7 @@
 #include "ProgramMonitor.h"
 #include "ProjectBin.h"
 #include "ScopesPanel.h"
+#include "SourceMonitor.h"
 #include "TimelineWidget.h"
 
 // The suite was written inside main(), which had this at file scope; the
@@ -2233,4 +2234,95 @@ TEST_CASE("An edit in the inspector or the mixer marks the project modified", "[
         zaro::app::testing::failf("a mixer edit left the title saying saved\n");
     }
     std::printf("  an edit in the inspector or the mixer marks the title modified\n");
+}
+
+// The window redraws from the undo stack, not from a list of the panels that
+// remember to say they edited. An edit executed straight on the stack -- which
+// is what a script does, and what a panel added without its wiring would do --
+// has to reach the title and the inspector all the same once the event loop
+// has turned, and undoing it straight on the stack has to take both back.
+TEST_CASE("An edit nobody announces still reaches the window", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const auto& sequence = *window.sequence();
+    const auto& videoTrack = sequence.videoTracks().front();
+    const auto clip = videoTrack.clips().front();
+
+    window.effects()->setSelection(videoTrack.id(), clip.id);
+    QApplication::processEvents();
+    auto* opacity = window.effects()->findChild<QDoubleSpinBox*>("spin:opacity");
+    if (opacity == nullptr) {
+        zaro::app::testing::failf("the inspector has no opacity field\n");
+    }
+    const double shown = opacity->value();
+    const double wanted = shown > 0.5 ? 0.3 : 0.7;
+
+    window.commands().markSaved();
+    window.updateTitle();
+    if (window.windowTitle().contains('*')) {
+        zaro::app::testing::failf("a project just marked saved has a modified title\n");
+    }
+
+    zaro::model::Transform faded = clip.transform;
+    faded.opacity = wanted;
+    auto built = zaro::edit::makeSetTransform(window.project(), {sequence.id(), videoTrack.id()},
+                                              clip.id, faded);
+    if (!built) {
+        zaro::app::testing::failf("%s\n", built.error().toString().c_str());
+    }
+    window.commands().execute(window.project(), std::move(*built));
+    QApplication::processEvents();
+    if (!window.windowTitle().contains('*')) {
+        zaro::app::testing::failf(
+            "an edit made straight on the undo stack left the title saying saved\n");
+    }
+    if (std::abs(opacity->value() - wanted) > 1e-3) {
+        zaro::app::testing::failf(
+            "the inspector still shows opacity %.3f after an edit set it to %.3f\n",
+            opacity->value(), wanted);
+    }
+
+    if (!window.commands().undo(window.project())) {
+        zaro::app::testing::failf("the edit left nothing to undo\n");
+    }
+    QApplication::processEvents();
+    if (window.windowTitle().contains('*')) {
+        zaro::app::testing::failf(
+            "undoing back to the saved state left the title saying modified\n");
+    }
+    if (std::abs(opacity->value() - shown) > 1e-3) {
+        zaro::app::testing::failf(
+            "the inspector still shows opacity %.3f after the undo put it back to %.3f\n",
+            opacity->value(), shown);
+    }
+    std::printf("  an edit made straight on the undo stack reaches the title and the inspector\n");
+}
+
+// Insert and Overwrite from the source monitor ended by redrawing the timeline
+// and the picture, and never said there was now something to save. Checked
+// before the event loop turns: the window's own commands show their edit at
+// once, rather than leaving it to the stack's late redraw.
+TEST_CASE("Insert from the source monitor marks the project modified", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    // A copy: the insert reallocates the clips this would point into.
+    const auto clip = window.sequence()->videoTracks().front().clips().front();
+    const zaro::model::MediaRef* media = window.project().findMedia(clip.source);
+    if (media == nullptr) {
+        zaro::app::testing::failf("the fixture's first clip has no media\n");
+    }
+
+    window.commands().markSaved();
+    window.updateTitle();
+    const std::size_t steps = window.commands().position();
+    window.sourceMonitor()->loadMarked(*media, clip.sourceRange);
+    emit window.sourceMonitor()->insertRequested();
+    if (window.commands().position() != steps + 1) {
+        zaro::app::testing::failf("Insert from the source monitor made no edit\n");
+    }
+    if (!window.windowTitle().contains('*')) {
+        zaro::app::testing::failf("Insert from the source monitor left the title saying saved\n");
+    }
+    window.sourceMonitor()->clear();
+    std::printf("  Insert from the source monitor marks the title modified\n");
 }

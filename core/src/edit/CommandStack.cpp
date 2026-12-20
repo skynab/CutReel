@@ -64,6 +64,11 @@ std::size_t bytesOf(const Command& command) {
 }  // namespace
 
 void CommandStack::execute(model::Project& project, CommandPtr command) {
+    push(project, std::move(command));
+    changed();
+}
+
+void CommandStack::push(model::Project& project, CommandPtr command) {
     ZARO_CHECK(command != nullptr, "executing a null command");
 
     // Anything that was undone is now unreachable: the timeline has diverged
@@ -160,6 +165,7 @@ bool CommandStack::undo(model::Project& project) {
     --position_;
     commands_[position_]->revert(project);
     mergeBroken_ = true;
+    changed();
     return true;
 }
 
@@ -170,6 +176,7 @@ bool CommandStack::redo(model::Project& project) {
     commands_[position_]->apply(project);
     ++position_;
     mergeBroken_ = true;
+    changed();
     return true;
 }
 
@@ -199,11 +206,13 @@ void CommandStack::clear() {
     // the result saved itself.
     savedKnown_ = false;
     savedPosition_ = 0;
+    changed();
 }
 
-void CommandStack::markSaved() noexcept {
+void CommandStack::markSaved() {
     savedPosition_ = position_;
     savedKnown_ = true;
+    changed();
 }
 
 bool CommandStack::isModified() const noexcept {

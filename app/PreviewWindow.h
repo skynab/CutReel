@@ -269,13 +269,39 @@ public:
                              const std::function<void(const commands::AnalysisInput&,
                                                       const commands::Progress&)>& analyse);
 
-    /// Show what an edit did.
+    /// Show what an edit made by one of the window's own commands did.
     ///
-    /// The five or six lines every operation used to end with. They are the
-    /// reason those operations looked like window code: the editing itself
-    /// needs none of this, and a caller that forgets one of them gets a picture
-    /// that does not match the project rather than an error.
+    /// `showEdit`, after closing the undo step, so that the next edit -- most
+    /// often a drag in a panel -- does not merge into the command's.
     void afterEdit();
+
+    /// Bring every view of the project up to date with it.
+    ///
+    /// The one place that knows what shows the project: the title and status
+    /// bar, the monitor, the timeline, the scrubber's length, the inspector,
+    /// the mixer, the colour page's strip and node chain, the scopes and the
+    /// cache bar -- and the bin, when the set of files or sequences changed.
+    ///
+    /// It used to be a different handful of those calls at the end of each
+    /// panel's handler and each command, and the one left out showed up as a
+    /// bug: an inspector edit that left the title saying "saved", scopes still
+    /// measuring the frame from before a trim.
+    ///
+    /// `current` is a panel that already shows the edit because it made it,
+    /// and is left alone: refilling the inspector or the mixer in the middle of
+    /// the gesture that is writing to them moves what somebody is dragging.
+    void showEdit(const QObject* current = nullptr);
+
+    /// What the command stack calls on every change.
+    ///
+    /// Not a redraw on the spot. A panel that has just executed an edit is
+    /// still inside its own handler, and says so with its `edited` signal once
+    /// it is done -- which is where `showEdit` runs, at once, as it always did.
+    /// This is for the edit that nobody announced: a script, a test, a panel
+    /// added later. It waits for the event loop, so a group of edits, or a
+    /// drag that executes on every move, is one redraw; and it does nothing if
+    /// an announced `showEdit` has already shown it.
+    void projectChanged();
 
     /// Show what a change to the project's *media* did.
     ///
@@ -745,7 +771,10 @@ private:
     void buildMenus();
     void wireScripts();
     void allowScripts(bool on);
-    void afterScriptEdit(bool mediaChanged, bool sequencesChanged);
+    /// After a request that changed the project. A sequence made or removed
+    /// needs nothing of its own here: `showEdit` re-reads the bin whenever the
+    /// set of sequences changes.
+    void afterScriptEdit(bool mediaChanged);
     void showScriptBusy(bool open);
 
     /// The Window menu, filled in twice: `buildMenus` makes it (and the Help
@@ -1080,6 +1109,12 @@ private:
 
     /// The project, its history, its path and its lock.
     Document document_;
+    /// A change the command stack reported that no `showEdit` has shown yet.
+    bool editPending_{false};
+    /// How many files and sequences the bin listed when `showEdit` last ran,
+    /// so that it re-reads the bin only when there is something new to list.
+    std::size_t mediaShown_{0};
+    std::size_t sequencesShown_{0};
     /// The transport, the audio clock and the thread that feeds it.
     PlaybackController playback_{this};
     QTimer* autosaveTimer_{nullptr};
