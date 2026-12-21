@@ -78,6 +78,7 @@ add_executable(zaro_core_tests
     render/test_grade.cpp
     render/test_qualifier.cpp
     render/test_scopes.cpp
+    render/test_resample.cpp
     render/test_shapes.cpp
     render/test_text.cpp
     render/test_audio_graph.cpp

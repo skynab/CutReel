@@ -28,8 +28,19 @@ void resizeInto(const RgbaImage& from, RgbaImage& to) {
             if (lastX <= firstX && lastY <= firstY) {
                 // One source pixel or fewer per output pixel: an enlargement,
                 // where a box average is nearest-neighbour with extra steps.
-                row[x] = from.sampleBilinear(static_cast<float>((left + right) / 2.0),
-                                             static_cast<float>((top + bottom) / 2.0));
+                //
+                // The box's middle is in edge coordinates and the sampler
+                // counts from pixel centres, hence the half pixel. Held at the
+                // edge rather than let fade: an enlarged picture fills what it
+                // is enlarged into. Without either, the picture moved half a
+                // pixel and its last row and column came out mostly
+                // transparent.
+                const auto centre = [](double low, double high, std::int32_t size) {
+                    return static_cast<float>(
+                        std::clamp(((low + high) / 2.0) - 0.5, 0.0, static_cast<double>(size - 1)));
+                };
+                row[x] = from.sampleBilinear(centre(left, right, from.width()),
+                                             centre(top, bottom, from.height()));
                 continue;
             }
 
