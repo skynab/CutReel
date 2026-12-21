@@ -1428,8 +1428,10 @@ Status GpuCompositor::drawSource(const media::VideoFrame& source, const model::T
     matrix.scale(static_cast<float>(transform.scaleX), static_cast<float>(transform.scaleY));
     matrix.translate(static_cast<float>(-transform.anchorX),
                      static_cast<float>(-transform.anchorY));
-    matrix.scale(0.5F * static_cast<float>(sourceSize.width()),
-                 0.5F * static_cast<float>(sourceSize.height()));
+    // The size the picture is, not the number of pixels holding it: a proxy
+    // goes up at its own size above and is drawn here at its original's.
+    matrix.scale(0.5F * static_cast<float>(source.displayWidth()),
+                 0.5F * static_cast<float>(source.displayHeight()));
 
     auto uniforms = std::unique_ptr<QRhiBuffer>(
         state.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, kUniformBytes));

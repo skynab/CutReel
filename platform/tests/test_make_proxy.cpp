@@ -132,6 +132,71 @@ TEST_CASE("a proxy carries the picture, not a blank frame", "[proxy]") {
     std::filesystem::remove(destination);
 }
 
+TEST_CASE("a proxy is drawn at the size of what it stands in for", "[proxy]") {
+    // The bug this guards: a proxy was handed out at its own pixel size, so a
+    // stand-in a third as wide filled a ninth of the frame -- 1080p previewed
+    // at half its width on the default proxy, 4K at a quarter -- and a
+    // transform or a mask set while proxies were on was placed against the
+    // wrong picture. A proxy changes how many pixels there are, never how big
+    // the picture is.
+    ZARO_REQUIRE_FIXTURE("shaky_texture.mov");
+    const std::string source = fixture("shaky_texture.mov");
+    const std::string destination = scratch("zaro-proxy-drawn-size.mov");
+
+    platform::ffmpeg::ProxySettings settings;
+    settings.source = source;
+    settings.destination = destination;
+    settings.width = 96;
+    REQUIRE(platform::ffmpeg::makeProxy(settings));
+
+    model::Project project;
+    model::MediaRef ref;
+    ref.id = project.ids().next<model::MediaRefTag>();
+    ref.path = source;
+    ref.proxyPath = destination;
+    auto probed = platform::ffmpeg::probe(source);
+    REQUIRE(probed);
+    ref.info = *probed;
+    const auto id = project.addMedia(ref);
+    const time::RationalTime at{4, time::rates::fps25};
+
+    {
+        project.setUsingProxies(true);
+        auto opened = platform::ffmpeg::ProjectMediaSource::open(project);
+        REQUIRE(opened);
+
+        // The GPU's frame: the proxy's own pixels, which is the point of a
+        // proxy, told the size it stands for, which is where it is drawn.
+        auto frame = (*opened)->sourceFrameFor(id, at);
+        REQUIRE(frame);
+        CHECK((*frame)->width() == 96);
+        CHECK((*frame)->height() == 72);
+        CHECK((*frame)->displayWidth() == 320);
+        CHECK((*frame)->displayHeight() == 240);
+
+        // The CPU's frame, which the scopes, the comparison and the trackers
+        // all measure in pixels: brought up to the original's size, so a
+        // tracked point or a reframe lands where it would on the original.
+        auto image = (*opened)->imageFor(id, at);
+        REQUIRE(image);
+        CHECK((*image)->width() == 320);
+        CHECK((*image)->height() == 240);
+    }
+    {
+        // And nothing changes for the original itself.
+        project.setUsingProxies(false);
+        auto opened = platform::ffmpeg::ProjectMediaSource::open(project);
+        REQUIRE(opened);
+        auto frame = (*opened)->sourceFrameFor(id, at);
+        REQUIRE(frame);
+        CHECK((*frame)->width() == 320);
+        CHECK((*frame)->displayWidth() == 320);
+        CHECK((*frame)->displayHeight() == 240);
+    }
+
+    std::filesystem::remove(destination);
+}
+
 TEST_CASE("a transcode keeps the size and changes only the codec", "[proxy][ingest]") {
     // Wider than the default proxy width on purpose: on a 320-pixel fixture,
     // "keep the source's size" and "shrink to 960" produce the same file and

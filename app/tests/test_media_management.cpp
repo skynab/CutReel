@@ -362,13 +362,12 @@ TEST_CASE("A proxy is swapped in for preview and ignored on export", "[gui]") {
     QApplication::processEvents();
     const double viaProxy = meanGray(settledGrab(window.monitor()));
 
-    // What was read, rather than what it looked like: the proxy is a
-    // faithful copy at a quarter of the width, so judging it by
-    // brightness would be judging the resampler. The decoded frame's
-    // size says which file the pixels came from and nothing else does.
+    // Which file was read: the decoded frame's own pixels say so, and
+    // nothing on screen does any more, because a proxy is drawn at the size
+    // of what it stands in for.
     const auto probeAt = zaro::time::RationalTime{brightFrame, sequence.frameRate()};
-    const auto mediaId = window.project().media().front().id;
-    auto small = window.frameSource().imageFor(mediaId, probeAt);
+    const auto& first = window.project().media().front();
+    auto small = window.frames()->sourceFrameFor(first.id, probeAt);
     if (!small) {
         // With the reason: this has failed about one full run in five and
         // never alone, and the bare message could not say whether the file
@@ -381,6 +380,20 @@ TEST_CASE("A proxy is swapped in for preview and ignored on export", "[gui]") {
                 viaProxy, proxyWidth);
     if (proxyWidth != 96) {
         zaro::app::testing::failf("reading proxies gave a %d-wide picture\n", proxyWidth);
+    }
+    // And what it looks like: the same picture, softer. This read 0.09 of
+    // the original's brightness -- exactly the proxy's share of the frame's
+    // area -- while proxies were drawn at their own pixel size.
+    const zaro::media::VideoStreamInfo* video = first.info.primaryVideo();
+    REQUIRE(video != nullptr);
+    if ((*small)->displayWidth() != video->width || (*small)->displayHeight() != video->height) {
+        zaro::app::testing::failf("a proxy of a %dx%d clip is drawn at %dx%d\n", video->width,
+                                  video->height, (*small)->displayWidth(),
+                                  (*small)->displayHeight());
+    }
+    if (std::abs(viaProxy - fromOriginal) > fromOriginal * 0.1) {
+        zaro::app::testing::failf("the proxy previews at %.2f of the original's brightness\n",
+                                  viaProxy / fromOriginal);
     }
 
     // Back to the originals, which is also what export uses whatever
@@ -735,28 +748,35 @@ TEST_CASE("Making a proxy, then editing against it", "[gui]") {
         zaro::app::testing::failf("the proxy is a different length from the media\n");
     }
 
-    // And switching to proxies really reads the smaller file.
+    // And switching to proxies really reads the smaller file. Asked of the
+    // decoded frame, whose pixels are the file's: the picture is the
+    // original's size either way, because that is how big a proxy is drawn.
     const auto probeAt = zaro::time::RationalTime{3, zaro::time::rates::fps25};
     window.project().setUsingProxies(true);
     if (Status reopened = window.reopenMedia(); !reopened) {
         zaro::app::testing::failf("%s\n", reopened.error().toString().c_str());
     }
-    auto onProxy = window.frameSource().imageFor(heavyId, probeAt);
+    auto onProxy = window.frames()->sourceFrameFor(heavyId, probeAt);
     if (!onProxy) {
         zaro::app::testing::failf("the proxy does not decode\n");
     }
     const std::int32_t proxyWidth = (*onProxy)->width();
+    const std::int32_t proxyDrawnWidth = (*onProxy)->displayWidth();
     window.project().setUsingProxies(false);
     if (Status reopened = window.reopenMedia(); !reopened) {
         zaro::app::testing::failf("%s\n", reopened.error().toString().c_str());
     }
-    auto onOriginal = window.frameSource().imageFor(heavyId, probeAt);
+    auto onOriginal = window.frames()->sourceFrameFor(heavyId, probeAt);
     if (!onOriginal) {
         zaro::app::testing::failf("the original does not decode\n");
     }
     if (!(proxyWidth < (*onOriginal)->width())) {
         zaro::app::testing::failf("reading proxies gave the same size picture (%d vs %d)\n",
                                   proxyWidth, (*onOriginal)->width());
+    }
+    if (proxyDrawnWidth != (*onOriginal)->width()) {
+        zaro::app::testing::failf("a proxy of a %d-wide clip is drawn %d wide\n",
+                                  (*onOriginal)->width(), proxyDrawnWidth);
     }
 
     while (window.commands().canUndo()) {

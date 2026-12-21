@@ -21,6 +21,7 @@
 #include "zaro/core/render/Compositing.h"
 #include "zaro/core/render/RenderCache.h"
 #include "zaro/core/render/RenderGraph.h"
+#include "zaro/core/render/Resample.h"
 #include "zaro/core/render/ToneMap.h"
 #include "zaro/core/render/TransitionShape.h"
 #include "zaro/platform/qrhi/GpuCompositor.h"
@@ -969,6 +970,52 @@ TEST_CASE("The GPU and CPU render graphs agree across a dissolve", "[gpu][golden
         CHECK(difference.mean < 0.02F);
         CHECK(difference.worst < 0.05F);
     }
+}
+
+TEST_CASE("A decoded frame is drawn at its display size, not its pixel size", "[gpu][proxy]") {
+    // A proxy decodes smaller than the clip it stands in for, and drawing it
+    // at its own pixel size put a 960-wide stand-in for 1080p footage in half
+    // the frame. The provider says how big the picture is; the compositor
+    // draws it that big, and the CPU path -- which gets the same frame
+    // resized -- is the reference for what that looks like.
+    auto compositor = gpu();
+    if (!compositor) {
+        SKIP("no GPU backend on this machine");
+    }
+    INFO("backend: " << compositor->backendName());
+
+    media::VideoFrame frame = yuvPattern(16, 16, media::PixelFormat::YUV444P,
+                                         media::ColorRange::Limited, media::ColorMatrix::BT709);
+    const auto drawn = [&] {
+        RgbaImage out;
+        ZARO_REQUIRE_OK(compositor->beginFrame(32, 32));
+        ZARO_REQUIRE_OK(compositor->drawSource(frame, Transform{}, render::GradeConstants{},
+                                               BlendMode::Normal));
+        ZARO_REQUIRE_OK(compositor->endFrame(out));
+        return out;
+    };
+
+    // Without one, the frame's own pixels are its size: a 16-pixel picture in
+    // the middle of a 32-pixel frame, and the corners left empty.
+    const RgbaImage native = drawn();
+    CHECK(native.at(1, 1).a == Approx(0.0F).margin(1e-3));
+    CHECK(native.at(16, 16).a == Approx(1.0F).margin(1e-3));
+
+    frame.setDisplaySize(32, 32);
+    const RgbaImage stretched = drawn();
+    CHECK(stretched.at(1, 1).a == Approx(1.0F).margin(1e-3));
+    CHECK(stretched.at(30, 30).a == Approx(1.0F).margin(1e-3));
+
+    RgbaImage converted;
+    ZARO_REQUIRE_OK(render::toLinear(frame, converted));
+    RgbaImage resized{32, 32};
+    render::resizeInto(converted, resized);
+    RgbaImage cpuOut{32, 32};
+    render::drawTransformed(resized, cpuOut, Transform{}, BlendMode::Normal);
+    const Difference difference = compare(cpuOut, stretched, 1);
+    INFO("worst " << difference.worst << " at " << difference.worstX << "," << difference.worstY
+                  << ", mean " << difference.mean);
+    CHECK(difference.mean < 0.02F);
 }
 
 TEST_CASE("The GPU graph plays a pre-rendered frame instead of decoding", "[gpu][cache]") {

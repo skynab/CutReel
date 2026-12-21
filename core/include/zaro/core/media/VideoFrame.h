@@ -45,6 +45,27 @@ public:
     [[nodiscard]] std::int32_t height() const noexcept { return height_; }
     [[nodiscard]] PixelFormat format() const noexcept { return format_; }
 
+    /// How big the picture is, as against how many pixels hold it: the size a
+    /// compositor draws it at. Its own pixel size unless somebody says
+    /// otherwise.
+    ///
+    /// A proxy is who says otherwise. It decodes at a fraction of the size of
+    /// the clip it stands in for and has to be drawn at the clip's size, or a
+    /// 960-wide stand-in for 1080p footage fills half the frame and every
+    /// transform set against it is set against the wrong picture. Carried on
+    /// the frame rather than worked out by the compositor because only the
+    /// provider knows a frame is a stand-in.
+    [[nodiscard]] std::int32_t displayWidth() const noexcept {
+        return displayWidth_ > 0 ? displayWidth_ : width_;
+    }
+    [[nodiscard]] std::int32_t displayHeight() const noexcept {
+        return displayHeight_ > 0 ? displayHeight_ : height_;
+    }
+    void setDisplaySize(std::int32_t width, std::int32_t height) noexcept {
+        displayWidth_ = width;
+        displayHeight_ = height;
+    }
+
     [[nodiscard]] const ColorInfo& color() const noexcept { return color_; }
     void setColor(const ColorInfo& value) { color_ = value; }
 
@@ -93,6 +114,10 @@ private:
 
     std::int32_t width_{0};
     std::int32_t height_{0};
+    /// Zero for "the pixel size", so a frame nobody has told anything is
+    /// drawn as it always was.
+    std::int32_t displayWidth_{0};
+    std::int32_t displayHeight_{0};
     PixelFormat format_{PixelFormat::Unknown};
     ColorInfo color_{};
     time::RationalTime pts_{};
