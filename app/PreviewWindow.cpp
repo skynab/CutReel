@@ -2290,7 +2290,7 @@ bool PreviewWindow::save() {
             // could carry on. The window title already carries
             // "[read only]", which is where a state belongs; a refusal does
             // not also need to interrupt.
-            std::fprintf(stderr, "zaro: %s\n", written.error().message().c_str());
+            std::fprintf(stderr, "cutreel: %s\n", written.error().message().c_str());
             return false;
         }
         app::warn(this, "Save", QString::fromStdString(written.error().toString()));

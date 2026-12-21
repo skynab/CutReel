@@ -15,7 +15,7 @@ void writeOut(const QString& title, const QString& text) {
     // grepped rather than picked apart.
     QString flattened = text;
     flattened.replace('\n', QStringLiteral(" · "));
-    std::fprintf(stderr, "zaro: %s: %s\n", title.toUtf8().constData(),
+    std::fprintf(stderr, "cutreel: %s: %s\n", title.toUtf8().constData(),
                  flattened.toUtf8().constData());
 }
 
