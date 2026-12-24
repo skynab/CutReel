@@ -80,10 +80,12 @@ void SourceMonitor::load(const model::MediaRef& media) {
     const time::Rational rate = video != nullptr ? video->frameRate : time::rates::fps25;
 
     // A sequence of one clip, at the media's own rate and size, so the source
-    // is shown as it is rather than conformed to the timeline.
+    // is shown as it is rather than conformed to the timeline. The picture's
+    // size: anamorphic footage is drawn at that, and a frame the storage's
+    // size would crop it.
     sequence_ = model::Sequence{model::SequenceId{1}, media.name, rate};
-    sequence_.setSize(video != nullptr ? video->width : 1920,
-                      video != nullptr ? video->height : 1080);
+    sequence_.setSize(video != nullptr ? video->displayWidth() : 1920,
+                      video != nullptr ? video->displayHeight() : 1080);
     sequence_.addTrack(model::TrackId{1}, model::TrackKind::Video, "Source");
 
     // A still has no running time to show, so it is shown at the length it

@@ -181,6 +181,18 @@ TEST_CASE("the export settings have to match the file", "[smartrender]") {
         CHECK_FALSE(
             render::smartRenderPlan(world.project, world.sequence(), 0, 100, wanted).possible);
     }
+    SECTION("pixels that are not square, even at the export's stored size") {
+        // HDV stores a 1920x1080 picture in 1440x1080; at a stored size equal
+        // to the export's it is still a different picture, and copying it
+        // would put anamorphic frames in a square-pixel file.
+        Straight world;
+        world.project.mediaMutable().front().info.videoStreams.front().pixelAspect =
+            time::Rational{4, 3};
+        const auto plan =
+            render::smartRenderPlan(world.project, world.sequence(), 0, 100, world.target());
+        CHECK_FALSE(plan.possible);
+        CHECK(plan.reason.find("square") != std::string::npos);
+    }
     SECTION("audio that would have to be re-encoded") {
         Straight world;
         auto wanted = world.target();

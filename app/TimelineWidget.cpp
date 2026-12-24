@@ -1678,7 +1678,8 @@ bool TimelineWidget::paintFilmstrip(QPainter& painter, const model::Clip& clip,
     if (field.height() < 12.0) {
         return false;
     }
-    const double aspect = static_cast<double>(video.width) / static_cast<double>(video.height);
+    const double aspect =
+        static_cast<double>(video.displayWidth()) / static_cast<double>(video.displayHeight());
     const double cellWidth = std::clamp(field.height() * aspect, 24.0, 160.0);
     if (field.width() < cellWidth * 0.75) {
         return false;
@@ -4039,7 +4040,7 @@ void TimelineWidget::conformToFirst(model::MediaRefId media) {
         return;
     }
     if (auto conformed = edit::makeConformSequence(*project_, sequenceId_, video->frameRate,
-                                                   video->width, video->height)) {
+                                                   video->displayWidth(), video->displayHeight())) {
         commands_->execute(*project_, std::move(*conformed));
     }
 }

@@ -197,6 +197,92 @@ TEST_CASE("a proxy is drawn at the size of what it stands in for", "[proxy]") {
     std::filesystem::remove(destination);
 }
 
+namespace {
+
+/// A project holding one media, probed, with a proxy if one is named.
+struct OneMedia {
+    model::Project project;
+    model::MediaRefId id;
+    media::VideoStreamInfo video;
+
+    explicit OneMedia(const std::string& path, const std::string& proxy = {}) {
+        model::MediaRef ref;
+        ref.id = project.ids().next<model::MediaRefTag>();
+        ref.path = path;
+        ref.proxyPath = proxy;
+        auto probed = platform::ffmpeg::probe(path);
+        REQUIRE(probed);
+        REQUIRE(probed->primaryVideo() != nullptr);
+        video = *probed->primaryVideo();
+        ref.info = *probed;
+        id = project.addMedia(ref);
+        project.setUsingProxies(!proxy.empty());
+    }
+};
+
+}  // namespace
+
+TEST_CASE("an anamorphic clip is read at the shape of its picture", "[aspect]") {
+    // 240x180 stored in pixels 4/3 as wide as they are tall: a 320x180
+    // picture, the way HDV stores 1920x1080 in 1440x1080. Drawn the shape of
+    // its storage it is squeezed to 4:3, which is what every renderer did.
+    ZARO_REQUIRE_FIXTURE("anamorphic_texture.mov");
+    OneMedia one{fixture("anamorphic_texture.mov")};
+    CHECK(one.video.width == 240);
+    CHECK(one.video.pixelAspect == time::Rational{4, 3});
+    CHECK(one.video.displayWidth() == 320);
+    CHECK(one.video.displayHeight() == 180);
+
+    auto opened = platform::ffmpeg::ProjectMediaSource::open(one.project);
+    REQUIRE(opened);
+    const time::RationalTime at{4, time::rates::fps25};
+
+    // The GPU's frame: the stored pixels, which it converts as they are, and
+    // the picture's size to draw them at.
+    auto frame = (*opened)->sourceFrameFor(one.id, at);
+    REQUIRE(frame);
+    CHECK((*frame)->width() == 240);
+    CHECK((*frame)->displayWidth() == 320);
+    CHECK((*frame)->displayHeight() == 180);
+
+    // The CPU's image, which everything measuring in pixels reads: the picture.
+    auto image = (*opened)->imageFor(one.id, at);
+    REQUIRE(image);
+    CHECK((*image)->width() == 320);
+    CHECK((*image)->height() == 180);
+}
+
+TEST_CASE("a proxy of anamorphic footage is made the shape of its picture", "[proxy][aspect]") {
+    // The encoder writes square pixels, so a proxy made at the stored shape
+    // would be the squeezed picture -- and an ingest transcode, which replaces
+    // the media, would stay squeezed for good.
+    ZARO_REQUIRE_FIXTURE("anamorphic_texture.mov");
+    const std::string source = fixture("anamorphic_texture.mov");
+    const std::string destination = scratch("zaro-proxy-anamorphic.mov");
+
+    platform::ffmpeg::ProxySettings settings;
+    settings.source = source;
+    settings.destination = destination;
+    settings.width = 160;
+    auto made = platform::ffmpeg::makeProxy(settings);
+    REQUIRE(made);
+    CHECK(made->width == 160);
+    CHECK(made->height == 90);  // 16:9, the picture's shape; the storage is 4:3
+
+    {
+        OneMedia one{source, destination};
+        auto opened = platform::ffmpeg::ProjectMediaSource::open(one.project);
+        REQUIRE(opened);
+        auto frame = (*opened)->sourceFrameFor(one.id, time::RationalTime{4, time::rates::fps25});
+        REQUIRE(frame);
+        CHECK((*frame)->width() == 160);
+        CHECK((*frame)->displayWidth() == 320);
+        CHECK((*frame)->displayHeight() == 180);
+    }
+
+    std::filesystem::remove(destination);
+}
+
 TEST_CASE("a transcode keeps the size and changes only the codec", "[proxy][ingest]") {
     // Wider than the default proxy width on purpose: on a 320-pixel fixture,
     // "keep the source's size" and "shrink to 960" produce the same file and

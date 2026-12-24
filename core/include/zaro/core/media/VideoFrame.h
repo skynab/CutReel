@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "zaro/core/media/ColorInfo.h"
+#include "zaro/core/media/PixelAspect.h"
 #include "zaro/core/media/PixelFormat.h"
 #include "zaro/core/time/RationalTime.h"
 
@@ -46,8 +47,9 @@ public:
     [[nodiscard]] PixelFormat format() const noexcept { return format_; }
 
     /// How big the picture is, as against how many pixels hold it: the size a
-    /// compositor draws it at. Its own pixel size unless somebody says
-    /// otherwise.
+    /// compositor draws it at. Its pixel size stretched by its pixel aspect
+    /// unless somebody says otherwise -- so an anamorphic frame is drawn the
+    /// shape of its picture, not of its storage, wherever it came from.
     ///
     /// A proxy is who says otherwise. It decodes at a fraction of the size of
     /// the clip it stands in for and has to be drawn at the clip's size, or a
@@ -56,7 +58,7 @@ public:
     /// the frame rather than worked out by the compositor because only the
     /// provider knows a frame is a stand-in.
     [[nodiscard]] std::int32_t displayWidth() const noexcept {
-        return displayWidth_ > 0 ? displayWidth_ : width_;
+        return displayWidth_ > 0 ? displayWidth_ : squarePixelWidth(width_, pixelAspect_);
     }
     [[nodiscard]] std::int32_t displayHeight() const noexcept {
         return displayHeight_ > 0 ? displayHeight_ : height_;

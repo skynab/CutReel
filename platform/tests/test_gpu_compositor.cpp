@@ -1006,6 +1006,21 @@ TEST_CASE("A decoded frame is drawn at its display size, not its pixel size", "[
     CHECK(stretched.at(1, 1).a == Approx(1.0F).margin(1e-3));
     CHECK(stretched.at(30, 30).a == Approx(1.0F).margin(1e-3));
 
+    // Pixels that are not square, with nothing said about the size: the frame
+    // knows its own shape. Twice as wide as tall, so 16 stored pixels are a
+    // 32-wide picture of 16 rows.
+    media::VideoFrame wide = yuvPattern(16, 16, media::PixelFormat::YUV444P,
+                                        media::ColorRange::Limited, media::ColorMatrix::BT709);
+    wide.setPixelAspect(time::Rational{2, 1});
+    RgbaImage anamorphic;
+    ZARO_REQUIRE_OK(compositor->beginFrame(32, 32));
+    ZARO_REQUIRE_OK(
+        compositor->drawSource(wide, Transform{}, render::GradeConstants{}, BlendMode::Normal));
+    ZARO_REQUIRE_OK(compositor->endFrame(anamorphic));
+    CHECK(anamorphic.at(1, 16).a == Approx(1.0F).margin(1e-3));
+    CHECK(anamorphic.at(30, 16).a == Approx(1.0F).margin(1e-3));
+    CHECK(anamorphic.at(16, 1).a == Approx(0.0F).margin(1e-3));
+
     RgbaImage converted;
     ZARO_REQUIRE_OK(render::toLinear(frame, converted));
     RgbaImage resized{32, 32};

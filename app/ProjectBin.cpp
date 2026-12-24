@@ -1705,8 +1705,8 @@ void ProjectBin::appendSelectedToTimeline() {
         // real and worth having: a sequence built around a photograph should be
         // the shape of the photograph.
         const time::Rational rate = ref->info.isStill() ? sequence->frameRate() : first->frameRate;
-        auto conformed =
-            edit::makeConformSequence(*project_, sequenceId_, rate, first->width, first->height);
+        auto conformed = edit::makeConformSequence(*project_, sequenceId_, rate,
+                                                   first->displayWidth(), first->displayHeight());
         if (conformed) {
             commands_->execute(*project_, std::move(*conformed));
             commands_->breakMerge();

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "zaro/core/media/ColorInfo.h"
+#include "zaro/core/media/PixelAspect.h"
 #include "zaro/core/media/PixelFormat.h"
 #include "zaro/core/time/RationalTime.h"
 #include "zaro/core/time/TimeRange.h"
@@ -72,6 +73,13 @@ struct VideoStreamInfo {
     [[nodiscard]] time::RationalTime durationInFrames() const {
         return time::RationalTime::fromSeconds(duration, frameRate);
     }
+
+    /// The picture's size in square pixels: what it is drawn at, and what a
+    /// sequence made for it should be. `width` and `height` are what the file
+    /// stores, which for anamorphic footage is not the shape of the picture --
+    /// HDV's 1440x1080 is a 1920x1080 picture. See squarePixelWidth.
+    [[nodiscard]] std::int32_t displayWidth() const { return squarePixelWidth(width, pixelAspect); }
+    [[nodiscard]] std::int32_t displayHeight() const { return height; }
 };
 
 struct AudioStreamInfo {

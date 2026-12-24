@@ -94,6 +94,17 @@ q -f lavfi -i "color=c=black:s=1280x720:r=25:d=1" \
   -vf "geq=lum='128+90*sin(X/11)*cos(Y/9)':cb=128:cr=128,format=yuv420p" \
   -frames:v 24 -c:v libx264 -preset veryfast -crf 18 "$out/wide_texture.mp4"
 
+# --- Pixels that are not square -----------------------------------------------
+# Stored 240x180 in pixels each 4/3 as wide as they are tall, so the picture is
+# 320x180 -- what HDV does with 1440x1080. Everything else here is square-pixel,
+# so nothing else can show a picture drawn the shape of its storage. Bright all
+# over (luma 90-210), so a squeezed picture is told from a full one by where the
+# black starts.
+echo "  anamorphic_texture.mov (240x180 stored, 4:3 pixels, a 320x180 picture)"
+q -f lavfi -i "color=c=black:s=240x180:r=25:d=1" \
+  -vf "geq=lum='150+60*sin(X/7)*cos(Y/5)':cb=128:cr=128,setsar=4/3,format=yuv420p" \
+  -frames:v 25 -c:v libx264 -preset veryfast -crf 18 "$out/anamorphic_texture.mov"
+
 # --- Something with a beat in it ----------------------------------------------
 # A click every half second for twelve seconds. The tone fixture above is a
 # continuous sine, which has no onsets at all -- nothing starts, so there is

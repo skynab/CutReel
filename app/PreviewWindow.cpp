@@ -1997,10 +1997,12 @@ void PreviewWindow::largestSourceSize(std::int32_t& width, std::int32_t& height)
             if (video == nullptr) {
                 continue;
             }
-            if (static_cast<std::int64_t>(video->width) * video->height >
+            // The picture's size, not the storage's: a sequence made to match
+            // HDV is 1920 wide, not 1440.
+            if (static_cast<std::int64_t>(video->displayWidth()) * video->displayHeight() >
                 static_cast<std::int64_t>(width) * height) {
-                width = video->width;
-                height = video->height;
+                width = video->displayWidth();
+                height = video->displayHeight();
             }
         }
     }
@@ -2113,7 +2115,8 @@ void PreviewWindow::frameRateMenu() {
                 if (video == nullptr) {
                     continue;
                 }
-                const auto area = static_cast<std::int64_t>(video->width) * video->height;
+                const auto area =
+                    static_cast<std::int64_t>(video->displayWidth()) * video->displayHeight();
                 if (area > sourceArea) {
                     sourceArea = area;
                     sourceRate = video->frameRate;

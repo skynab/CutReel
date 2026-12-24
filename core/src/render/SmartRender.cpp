@@ -159,6 +159,14 @@ SmartRenderPlan smartRenderPlan(const model::Project& project, const model::Sequ
         plan.reason = "a still has to be encoded, not copied";
         return plan;
     }
+    if (video->pixelAspect != time::Rational{1, 1}) {
+        // The export is square-pixel. Copying anamorphic packets into it would
+        // put storage-shaped frames among composited picture-shaped ones --
+        // and a file that matched the export's size in storage would still be
+        // a different picture.
+        plan.reason = "the file's pixels are not square";
+        return plan;
+    }
     if (video->width != target.width || video->height != target.height) {
         plan.reason = "the file is a different size from the export";
         return plan;

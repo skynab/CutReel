@@ -46,6 +46,35 @@ TEST_CASE("A project survives a round trip unchanged", "[io]") {
     }
 }
 
+TEST_CASE("A media's pixel aspect survives a round trip, and square pixels write nothing",
+          "[io][aspect]") {
+    // A reopened project is never probed again, so the shape of a media's
+    // pixels has to travel in the file: without it HDV comes back 1440 wide,
+    // and every sequence and source monitor made for it after the reopen
+    // squeezes it.
+    Fixture f = populated();
+    SECTION("square pixels cost nothing in the file") {
+        const auto text = io::saveProjectToString(f.project);
+        REQUIRE(text);
+        CHECK(text->find("pixelAspect") == std::string::npos);
+    }
+    SECTION("and anamorphic ones come back exactly") {
+        f.project.mediaMutable().front().info.videoStreams.front().pixelAspect =
+            time::Rational{4, 3};
+        const auto text = io::saveProjectToString(f.project);
+        REQUIRE(text);
+        const auto loaded = io::loadProjectFromString(*text);
+        REQUIRE(loaded);
+        const media::VideoStreamInfo* video = loaded->project.media().front().info.primaryVideo();
+        REQUIRE(video != nullptr);
+        CHECK(video->pixelAspect == time::Rational{4, 3});
+        CHECK(video->displayWidth() == 2560);
+        // The others are still square.
+        CHECK(loaded->project.media().back().info.primaryVideo()->pixelAspect ==
+              time::Rational{1, 1});
+    }
+}
+
 TEST_CASE("A crop survives a round trip, and no crop writes nothing", "[io]") {
     Fixture f = populated();
     const model::ClipId id = f.track(f.v1).clips()[0].id;

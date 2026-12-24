@@ -64,12 +64,19 @@ Result<ProxySummary> makeProxy(const ProxySettings& settings,
     ProxySummary summary;
     summary.path = settings.destination;
     // Zero means the source's own size: an ingest transcode changes the codec
-    // and nothing else.
+    // and nothing else about the picture.
+    //
+    // The picture's size, not the storage's. The encoder writes square pixels,
+    // so a proxy or a transcode of anamorphic footage made at its stored size
+    // would be the squeezed picture -- and a transcode replaces the media, so
+    // it would stay squeezed. The frames read below are already that shape.
+    const std::int32_t pictureWidth = video->displayWidth();
+    const std::int32_t pictureHeight = video->displayHeight();
     summary.width =
-        even(settings.width > 0 ? std::min(settings.width, video->width) : video->width);
+        even(settings.width > 0 ? std::min(settings.width, pictureWidth) : pictureWidth);
     summary.height = even(static_cast<std::int32_t>(
-        std::llround(static_cast<double>(summary.width) * static_cast<double>(video->height) /
-                     static_cast<double>(video->width))));
+        std::llround(static_cast<double>(summary.width) * static_cast<double>(pictureHeight) /
+                     static_cast<double>(pictureWidth))));
 
     const media::AudioStreamInfo* audio = probed->primaryAudio();
     EncodeSettings encode;

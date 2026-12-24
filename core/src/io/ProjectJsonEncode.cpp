@@ -699,6 +699,14 @@ json encode(const model::MediaRef& ref) {
         if (video->isStill) {
             cached["still"] = true;
         }
+        // The shape of its pixels, for the same reason as its size: the
+        // sequence made for this media and the frame the source monitor shows
+        // it in are its picture's shape, and a project reopened without this
+        // would put HDV back at 1440 wide. Written only when the pixels are
+        // not square, so no existing project file changes.
+        if (video->pixelAspect != time::Rational{1, 1}) {
+            cached["pixelAspect"] = encode(video->pixelAspect);
+        }
     }
     if (const media::AudioStreamInfo* audio = ref.info.primaryAudio()) {
         cached["audioSampleRate"] = encode(audio->sampleRate);

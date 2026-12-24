@@ -111,8 +111,9 @@ int main(int argc, char** argv) {
                                     ? firstVideo->frameRate
                                     : zaro::time::rates::fps25;
     if (width <= 0 || height <= 0) {
-        width = firstVideo != nullptr ? firstVideo->width : 1920;
-        height = firstVideo != nullptr ? firstVideo->height : 1080;
+        // The picture's size: HDV's 1440x1080 storage is a 1920x1080 picture.
+        width = firstVideo != nullptr ? firstVideo->displayWidth() : 1920;
+        height = firstVideo != nullptr ? firstVideo->displayHeight() : 1080;
     }
     // Subsampled encoders need even dimensions, and silently producing a file
     // nothing can open is worse than rounding here.

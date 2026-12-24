@@ -819,6 +819,11 @@ Result<model::MediaRef> decodeMedia(const json& node) {
             if (video.isStill) {
                 video.frameCountHint = 1;
             }
+            if (cached.contains("pixelAspect")) {
+                if (auto aspect = decodeRational(cached.at("pixelAspect"), "media pixelAspect")) {
+                    video.pixelAspect = *aspect;
+                }
+            }
             ref.info.videoStreams.push_back(std::move(video));
         }
     }

@@ -1,6 +1,7 @@
 #include "ThumbnailCache.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -171,10 +172,17 @@ void ThumbnailCache::run() {
 
         // Copied on the way into the QImage, because the vector is gone at the
         // end of this iteration, and scaled down straight away so the cache
-        // holds thumbnails rather than frames.
+        // holds thumbnails rather than frames. To the picture's shape rather
+        // than the storage's, so anamorphic footage is not shown squeezed.
         const QImage full{rgb.data(), wide, tall, stride, QImage::Format_RGB888};
-        store(request.key, full.scaledToHeight(request.key.height, Qt::SmoothTransformation)
-                               .convertToFormat(QImage::Format_RGB32));
+        const int thumbHeight = request.key.height;
+        const int thumbWidth =
+            std::max(1, static_cast<int>(std::lround(static_cast<double>(thumbHeight) *
+                                                     static_cast<double>(frame->displayWidth()) /
+                                                     static_cast<double>(frame->displayHeight()))));
+        store(request.key,
+              full.scaled(thumbWidth, thumbHeight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                  .convertToFormat(QImage::Format_RGB32));
         emit ready();
     }
 }
