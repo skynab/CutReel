@@ -352,6 +352,40 @@ TEST_CASE("a proxy of a clip on its side is made the right way up", "[proxy][rot
     std::filesystem::remove(destination);
 }
 
+TEST_CASE("a proxy made on its side before proxies were upright is turned", "[proxy][rotation]") {
+    // Proxies of portrait phone clips used to be made from the stored frames,
+    // so they are landscape and carry no turn. Drawn at the original's
+    // portrait size without one, the sideways picture was squeezed into it.
+    ZARO_REQUIRE_FIXTURE("rotated_texture.mp4");
+    ZARO_REQUIRE_FIXTURE("sideways_proxy.mp4");
+    OneMedia one{fixture("rotated_texture.mp4"), fixture("sideways_proxy.mp4")};
+    auto opened = platform::ffmpeg::ProjectMediaSource::open(one.project);
+    REQUIRE(opened);
+    const time::RationalTime at{4, time::rates::fps25};
+
+    // The GPU's frame: the proxy's own pixels, the original's turn and size.
+    auto frame = (*opened)->sourceFrameFor(one.id, at);
+    REQUIRE(frame);
+    CHECK((*frame)->width() == 160);
+    CHECK((*frame)->height() == 90);
+    CHECK((*frame)->rotation() == 90);
+    CHECK((*frame)->displayWidth() == 180);
+    CHECK((*frame)->displayHeight() == 320);
+
+    // The CPU's image: the bright quadrant where the original shows it.
+    auto image = (*opened)->imageFor(one.id, at);
+    REQUIRE(image);
+    REQUIRE((*image)->width() == 180);
+    REQUIRE((*image)->height() == 320);
+    const auto lum = [&](std::int32_t x, std::int32_t y) { return (*image)->at(x, y).g; };
+    INFO("top left " << lum(45, 80) << ", top right " << lum(135, 80) << ", bottom left "
+                     << lum(45, 240) << ", bottom right " << lum(135, 240));
+    CHECK(lum(135, 80) > 0.4F);
+    CHECK(lum(45, 80) < 0.1F);
+    CHECK(lum(45, 240) < 0.1F);
+    CHECK(lum(135, 240) < 0.1F);
+}
+
 TEST_CASE("a transcode keeps the size and changes only the codec", "[proxy][ingest]") {
     // Wider than the default proxy width on purpose: on a 320-pixel fixture,
     // "keep the source's size" and "shrink to 960" produce the same file and

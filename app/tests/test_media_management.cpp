@@ -5,15 +5,18 @@
 
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMimeData>
+#include <QThread>
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <system_error>
 
 #include <catch2/catch_test_macros.hpp>
@@ -25,6 +28,7 @@
 #include "MediaBrowser.h"
 #include "ProgramMonitor.h"
 #include "ProjectBin.h"
+#include "ThumbnailCache.h"
 #include "TimelineWidget.h"
 
 // The suite was written inside main(), which had this at file scope; the
@@ -1347,4 +1351,53 @@ TEST_CASE("Media pane rows show a frame of the file", "[gui]") {
     }
     QApplication::processEvents();
     zaro::app::testing::discard(posterRoot);
+}
+
+TEST_CASE("A proxy's thumbnails are the picture it stands in for", "[gui]") {
+    // A proxy of a phone's portrait clip made before proxies were made
+    // upright is the stored frame, on its side. The bin's poster and the
+    // filmstrip read the proxy when proxies are on, so without being told
+    // the picture they showed it sideways -- and as wide as the proxy is.
+    const std::string original = zaro::app::testing::mediaFixture("rotated_texture.mp4");
+    const std::string proxy = zaro::app::testing::mediaFixture("sideways_proxy.mp4");
+    if (!std::filesystem::exists(original) || !std::filesystem::exists(proxy)) {
+        SKIP("no rotation fixtures: run ./testdata/generate.sh");
+    }
+    auto probed = zaro::platform::ffmpeg::probe(original);
+    if (!probed || probed->primaryVideo() == nullptr) {
+        zaro::app::testing::failf("could not probe %s\n", original.c_str());
+    }
+    const media::PictureShape picture = probed->primaryVideo()->shape();
+
+    zaro::app::ThumbnailCache cache;
+    const time::RationalTime at{4, time::rates::fps25};
+    const auto thumbnail = [&](const std::string& path,
+                               const std::optional<media::PictureShape>& standIn) {
+        (void)cache.lookup(path, at, 64, standIn);
+        QElapsedTimer waited;
+        waited.start();
+        while (!cache.idle() && waited.elapsed() < 10000) {
+            QThread::msleep(5);
+        }
+        return cache.lookup(path, at, 64, standIn);
+    };
+
+    // The original, which carries its own turn, and the old proxy, told the
+    // picture it stands in for: the same 180x320 picture at 64 tall, bright at
+    // the top right.
+    for (const bool isProxy : {false, true}) {
+        const std::string& path = isProxy ? proxy : original;
+        const QImage image = thumbnail(path, isProxy ? std::optional{picture} : std::nullopt);
+        INFO(path);
+        REQUIRE_FALSE(image.isNull());
+        CHECK(image.width() == 36);
+        CHECK(image.height() == 64);
+        const auto lum = [&](int x, int y) { return qGray(image.pixel(x, y)); };
+        INFO("top left " << lum(9, 16) << ", top right " << lum(27, 16) << ", bottom left "
+                         << lum(9, 48) << ", bottom right " << lum(27, 48));
+        CHECK(lum(27, 16) > 150);
+        CHECK(lum(9, 16) < 100);
+        CHECK(lum(9, 48) < 100);
+        CHECK(lum(27, 48) < 100);
+    }
 }

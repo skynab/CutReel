@@ -9,9 +9,11 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
+#include "zaro/core/media/Rotation.h"
 #include "zaro/core/time/RationalTime.h"
 
 namespace zaro::app {
@@ -52,7 +54,13 @@ public:
     /// different times -- its proxy when proxies are on, its own path when they
     /// are not, a new path after a relink -- and keying on the reference would
     /// hand back the original's frames the moment somebody switched to proxies.
-    [[nodiscard]] QImage lookup(const std::string& path, const time::RationalTime& at, int height);
+    ///
+    /// `standIn` is the picture `path` stands in for when it is a proxy
+    /// (`Project::standInPicture`), which it is shown as -- at that picture's
+    /// shape, and the right way up even if the proxy was made on its side.
+    /// Nothing for the media's own file, which knows its own.
+    [[nodiscard]] QImage lookup(const std::string& path, const time::RationalTime& at, int height,
+                                const std::optional<media::PictureShape>& standIn);
 
     /// Give up on everything queued but not yet decoded.
     ///
@@ -95,6 +103,7 @@ private:
     struct Request {
         Key key;
         time::RationalTime at;
+        std::optional<media::PictureShape> standIn;
     };
 
     void run();

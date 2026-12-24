@@ -119,6 +119,14 @@ q -f lavfi -i "color=c=black:s=320x180:r=25:d=1" \
 q -display_rotation -90 -i "$out/.rotated_upright.mp4" -c copy "$out/rotated_texture.mp4"
 rm -f "$out/.rotated_upright.mp4"
 
+# What a proxy of that clip was before proxies were made upright: its stored
+# frame, smaller, with no display matrix -- so on its side, and nothing in the
+# file to say so.
+echo "  sideways_proxy.mp4  (160x90, an old proxy of rotated_texture.mp4)"
+q -f lavfi -i "color=c=black:s=160x90:r=25:d=1" \
+  -vf "geq=lum='if(lt(X\,W/2)*lt(Y\,H/2)\,220\,50)':cb=128:cr=128,format=yuv420p" \
+  -frames:v 25 -c:v libx264 -preset veryfast -crf 18 "$out/sideways_proxy.mp4"
+
 # --- Something with a beat in it ----------------------------------------------
 # A click every half second for twelve seconds. The tone fixture above is a
 # continuous sine, which has no onsets at all -- nothing starts, so there is

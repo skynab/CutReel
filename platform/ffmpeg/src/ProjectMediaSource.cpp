@@ -93,25 +93,22 @@ struct ProjectMediaSource::State {
     };
 
     std::map<std::uint64_t, std::string> paths;
-    struct Size {
-        std::int32_t width{0};
-        std::int32_t height{0};
-    };
-    /// The picture size of the clip each proxy being read stands in for, from
-    /// the project's probe of the original. A proxy has fewer pixels than its
+    /// The picture of the clip each proxy being read stands in for, from the
+    /// project's probe of the original. A proxy has fewer pixels than its
     /// original and the same picture, so everything downstream is handed the
     /// original's size: the GPU's frame told it, the CPU's image resized to
     /// it. Without this a 960-wide proxy of 1080p filled half the frame.
     ///
     /// The picture's size, not the storage's: a proxy of anamorphic footage
-    /// is drawn the shape the footage is seen at.
-    std::map<std::uint64_t, Size> standInSizes;
+    /// is drawn the shape the footage is seen at. And its turn, because a
+    /// proxy made before proxies were made upright is on its side.
+    std::map<std::uint64_t, media::PictureShape> standIns;
 
-    /// Tell a frame of a stand-in the size it stands for. Every other frame
-    /// already knows its own, from its pixel aspect.
-    void markDisplaySize(std::uint64_t media, media::VideoFrame& frame) const {
-        if (const auto standIn = standInSizes.find(media); standIn != standInSizes.end()) {
-            frame.setDisplaySize(standIn->second.width, standIn->second.height);
+    /// Show a frame of a stand-in as the picture it stands for. Every other
+    /// frame already knows its own size and turn, from its own file.
+    void showAsPicture(std::uint64_t media, media::VideoFrame& frame) const {
+        if (const auto standIn = standIns.find(media); standIn != standIns.end()) {
+            frame.standInFor(standIn->second);
         }
     }
     /// Set only where somebody has told us the container is wrong.
@@ -139,10 +136,8 @@ Result<std::unique_ptr<ProjectMediaSource>> ProjectMediaSource::open(const model
         // still be on the old files.
         const std::string& resolved = project.resolvedPath(ref);
         source->state_->paths[ref.id.value()] = resolved;
-        if (const media::VideoStreamInfo* video = ref.info.primaryVideo();
-            resolved != ref.path && video != nullptr && video->width > 0 && video->height > 0) {
-            source->state_->standInSizes[ref.id.value()] = {video->displayWidth(),
-                                                            video->displayHeight()};
+        if (const auto picture = project.standInPicture(ref)) {
+            source->state_->standIns[ref.id.value()] = *picture;
         }
         if (ref.info.isStill()) {
             source->state_->stills.insert(ref.id.value());
@@ -215,7 +210,7 @@ Result<const render::RgbaImage*> ProjectMediaSource::imageFor(
         return decoded.error();
     }
     applyOverride(media, *decoded);
-    state_->markDisplaySize(media.value(), *decoded);
+    state_->showAsPicture(media.value(), *decoded);
 
     render::RgbaImage image;
     if (Status status = render::toLinear(*decoded, image); !status) {
@@ -275,7 +270,7 @@ Result<const media::VideoFrame*> ProjectMediaSource::sourceFrameFor(
         return decoded.error();
     }
     applyOverride(media, *decoded);
-    state_->markDisplaySize(media.value(), *decoded);
+    state_->showAsPicture(media.value(), *decoded);
     // No working-space cache here: the GPU converts on upload, so the frame the
     // caller wants is the one the decoder just produced.
     return state_->storeSourceMemo(media.value(), sourceAt, std::move(*decoded));

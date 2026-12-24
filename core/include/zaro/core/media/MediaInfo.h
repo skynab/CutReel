@@ -87,6 +87,11 @@ struct VideoStreamInfo {
     [[nodiscard]] std::int32_t displayHeight() const {
         return isSideways(rotationDegrees) ? squarePixelWidth(width, pixelAspect) : height;
     }
+    /// The picture as it is seen and the turn that stands it up: what a proxy
+    /// of this stream is shown as.
+    [[nodiscard]] PictureShape shape() const {
+        return {displayWidth(), displayHeight(), quarterTurn(rotationDegrees)};
+    }
 };
 
 struct AudioStreamInfo {

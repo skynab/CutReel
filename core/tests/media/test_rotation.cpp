@@ -68,3 +68,54 @@ TEST_CASE("A frame knows which way up it is drawn", "[media][rotation]") {
     CHECK(frame.displayWidth() == 90);
     CHECK(frame.displayHeight() == 160);
 }
+
+TEST_CASE("A proxy made on its side owes its original's turn", "[media][rotation][proxy]") {
+    // A phone's portrait clip: stored 1920x1080, turned 90 to be seen.
+    const media::PictureShape portrait{1080, 1920, 90};
+
+    // Made before proxies were upright: the stored frame, smaller, no turn of
+    // its own -- landscape, where the picture is portrait.
+    CHECK(media::owedTurn(portrait, 960, 540) == 90);
+    CHECK(media::owedTurn(media::PictureShape{1080, 1920, 270}, 960, 540) == 270);
+    // A picture stored portrait and turned to be landscape, the other way about.
+    CHECK(media::owedTurn(media::PictureShape{1920, 1080, 90}, 540, 960) == 90);
+
+    // Made upright, or carrying the turn itself: already the picture's shape.
+    CHECK(media::owedTurn(portrait, 540, 960) == 0);
+
+    // What the shape cannot tell. A half turn leaves a proxy the same shape
+    // made either way, and so does a square picture.
+    CHECK(media::owedTurn(media::PictureShape{1920, 1080, 180}, 960, 540) == 0);
+    CHECK(media::owedTurn(media::PictureShape{1080, 1080, 90}, 540, 540) == 0);
+    // And a picture that is not turned owes nothing, whatever it is given.
+    CHECK(media::owedTurn(media::PictureShape{1920, 1080, 0}, 540, 960) == 0);
+}
+
+TEST_CASE("A frame of a proxy is shown as the picture it stands in for",
+          "[media][rotation][proxy]") {
+    media::VideoStreamInfo original;
+    original.width = 1920;
+    original.height = 1080;
+    original.rotationDegrees = 90;
+    const media::PictureShape picture = original.shape();
+    CHECK(picture.width == 1080);
+    CHECK(picture.height == 1920);
+    CHECK(picture.rotation == 90);
+
+    // An old proxy, on its side: turned, and drawn at the original's size.
+    media::VideoFrame old = media::VideoFrame::allocate(960, 540, media::PixelFormat::YUV420P);
+    old.standInFor(picture);
+    CHECK(old.rotation() == 90);
+    CHECK(old.displayWidth() == 1080);
+    CHECK(old.displayHeight() == 1920);
+    // A second ask must not turn it again.
+    old.standInFor(picture);
+    CHECK(old.rotation() == 90);
+
+    // A new one, upright: sized, not turned.
+    media::VideoFrame upright = media::VideoFrame::allocate(540, 960, media::PixelFormat::YUV420P);
+    upright.standInFor(picture);
+    CHECK(upright.rotation() == 0);
+    CHECK(upright.displayWidth() == 1080);
+    CHECK(upright.displayHeight() == 1920);
+}

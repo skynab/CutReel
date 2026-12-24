@@ -1763,7 +1763,7 @@ bool TimelineWidget::paintFilmstrip(QPainter& painter, const model::Clip& clip,
         // avoid, and it is paid on every clip in view.
         const QImage frame =
             thumbnails_->lookup(project_->resolvedPath(*media), clip.baseSourceTimeAt(at),
-                                static_cast<int>(field.height()));
+                                static_cast<int>(field.height()), project_->standInPicture(*media));
         if (frame.isNull()) {
             continue;
         }

@@ -85,6 +85,15 @@ public:
         displayHeight_ = height;
     }
 
+    /// Show this frame, decoded from a stand-in -- a proxy -- as the picture
+    /// it stands in for: at that picture's size, and turned as well if the
+    /// stand-in was made on its side (see owedTurn). Asking twice changes
+    /// nothing the second time.
+    void standInFor(const PictureShape& picture) noexcept {
+        setRotation(rotation_ + owedTurn(picture, displayWidth(), displayHeight()));
+        setDisplaySize(picture.width, picture.height);
+    }
+
     [[nodiscard]] const ColorInfo& color() const noexcept { return color_; }
     void setColor(const ColorInfo& value) { color_ = value; }
 

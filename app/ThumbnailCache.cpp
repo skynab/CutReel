@@ -45,7 +45,8 @@ ThumbnailCache::~ThumbnailCache() {
     }
 }
 
-QImage ThumbnailCache::lookup(const std::string& path, const time::RationalTime& at, int height) {
+QImage ThumbnailCache::lookup(const std::string& path, const time::RationalTime& at, int height,
+                              const std::optional<media::PictureShape>& standIn) {
     if (path.empty() || height <= 0) {
         return {};
     }
@@ -61,7 +62,7 @@ QImage ThumbnailCache::lookup(const std::string& path, const time::RationalTime&
         return {};
     }
     inFlight_.emplace(key, true);
-    queue_.push_back(Request{key, at});
+    queue_.push_back(Request{key, at, standIn});
     if (queue_.size() > kQueueLimit) {
         inFlight_.erase(queue_.front().key);
         queue_.pop_front();
@@ -152,6 +153,11 @@ void ThumbnailCache::run() {
             openPath.clear();
             emit ready();
             continue;
+        }
+        // The same as the monitor: a proxy is shown as the picture it stands
+        // for. Not keyed on, because a file only ever stands in for one.
+        if (request.standIn) {
+            frame->standInFor(*request.standIn);
         }
 
         render::RgbaImage linear;
