@@ -24,6 +24,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "zaro/core/edit/Operations.h"
+#include "zaro/ui/ClipDrag.h"
 
 #include "../FrameGrab.h"
 #include "../MediaDrag.h"
@@ -172,6 +173,15 @@ TEST_CASE("Trimming a clip's out point with the mouse, and undoing it", "[gui]")
         zaro::app::testing::failf("no out edge to grab within 6px of x=%d on row y=%d\n", outX, y);
     }
     const int wantedX = pressX - 120;
+    // What the widget was like going in, so a failure can say which of three
+    // things happened: no edit was tried, an edit was tried and refused, or the
+    // layout moved under the drag. This has failed about once in twenty-five
+    // full runs and never in a replayed order -- sixteen seeds on 2026-12-24 --
+    // so the next failure has to carry its own diagnosis.
+    const std::size_t depthBeforeDrag = window.commands().depth();
+    const std::size_t selectedBeforeDrag = timeline->selection().size();
+    const int toolBeforeDrag = static_cast<int>(timeline->tool());
+    const int viewportBeforeDrag = timeline->layout().viewportWidth();
     dragOnTimeline(timeline, pressX, wantedX, y);
     const zaro::model::Clip* trimmed =
         window.project().findSequence(sequence.id())->videoTracks().front().find(original.id);
@@ -182,14 +192,17 @@ TEST_CASE("Trimming a clip's out point with the mouse, and undoing it", "[gui]")
     std::printf("  after trimming out by 120px: %lld frames shorter\n",
                 static_cast<long long>(shortened));
     if (shortened <= 0) {
-        // With the geometry, because without it this says only that a drag did
-        // nothing. What it has been every time so far is the press landing on a
-        // layout the widget had already moved on from.
+        const int outXAfter =
+            static_cast<int>(timeline->layout().xForTime(original.endExclusive()));
         zaro::app::testing::failf(
             "the trim did not shorten the clip: pressed x=%d (out edge at %d), dragged to %d, "
-            "on a timeline %d wide; the clip is still %lld frames\n",
+            "on a timeline %d wide; the clip is still %lld frames. Going in: tool %d, %zu "
+            "selected, %zu undo steps, viewport %d. After: %zu undo steps, %zu selected, out "
+            "edge at %d, viewport %d\n",
             pressX, outX, wantedX, timeline->width(),
-            static_cast<long long>(trimmed->duration().frames()));
+            static_cast<long long>(trimmed->duration().frames()), toolBeforeDrag,
+            selectedBeforeDrag, depthBeforeDrag, viewportBeforeDrag, window.commands().depth(),
+            timeline->selection().size(), outXAfter, timeline->layout().viewportWidth());
     }
     // The clip's start must not have moved: that is what distinguishes a
     // trim from a move.
@@ -1634,6 +1647,92 @@ TEST_CASE("A clip drags to another row of its own kind", "[gui]") {
 // clip dragged across a busy row cut every clip the pointer travelled over and
 // only the last of those cuts was ever asked for. The gesture is a proposal
 // until it is let go of.
+TEST_CASE("A selection follows its clip through edits made around the timeline", "[gui]") {
+    // The selection names a row beside each clip, and a drag acts on that
+    // row. An undo straight through the stack -- not the timeline's own undo,
+    // which lets go of the selection -- moved a clip back to its old row and
+    // left the selection naming the new one; the next press found the clip
+    // selected by its id, kept the stale row, and its trim was refused
+    // without a word. Seen as "Trimming a clip's out point with the mouse"
+    // failing whenever "A clip being dragged cuts nothing until it is let go
+    // of" ran just before it, which the shuffled order did about once in
+    // twenty-five runs.
+    //
+    // Both moves here are made around the timeline, as that undo was: the
+    // selection has to follow the clip each way, not just let go of it.
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    auto* timeline = window.timeline();
+
+    auto built = zaro::edit::makeAddTrack(window.project(), window.sequence()->id(),
+                                          zaro::model::TrackKind::Video, "V2");
+    REQUIRE(built.hasValue());
+    window.commands().execute(window.project(), std::move(*built));
+    window.commands().breakMerge();
+    QApplication::processEvents();
+
+    const auto v1 = window.sequence()->videoTracks().front().id();
+    const auto v2 = window.sequence()->videoTracks().back().id();
+    const zaro::model::Clip original = window.sequence()->findTrack(v1)->clips().front();
+    timeline->selectOnly(v1, original.id);
+
+    const auto rowOf = [&timeline]() {
+        REQUIRE(timeline->selection().size() == 1);
+        return timeline->selection().front().track;
+    };
+
+    // Up a row, by a command the timeline did not make.
+    zaro::ui::MoveTarget up;
+    up.track = v2;
+    up.start = original.start();
+    auto moved = zaro::ui::moveEdit(window.project(), window.sequence()->id(),
+                                    timeline->selection(), {v1, original.id}, up);
+    REQUIRE(moved.hasValue());
+    window.commands().execute(window.project(), std::move(*moved));
+    window.commands().breakMerge();
+    QApplication::processEvents();
+    REQUIRE(window.sequence()->findTrack(v2)->find(original.id) != nullptr);
+    CHECK(rowOf() == v2);
+    // Where the timeline's own move would have left it, whatever the check
+    // above found, so the way back is tested on its own: this is the state the
+    // failing pair handed over.
+    timeline->selectOnly(v2, original.id);
+
+    // And back down, by an undo the timeline did not make either.
+    window.commands().undo(window.project());
+    QApplication::processEvents();
+    REQUIRE(window.sequence()->findTrack(v1)->find(original.id) != nullptr);
+    if (rowOf() != v1) {
+        zaro::app::testing::failf("the selection still names the row the clip left\n");
+    }
+
+    // So its out edge trims, where it is.
+    const auto& sequence = *window.sequence();
+    const auto row = timeline->rowFor(v1);
+    REQUIRE(row.has_value());
+    const int y = row->top + row->height / 2;
+    const int outX = static_cast<int>(timeline->layout().xForTime(original.endExclusive()));
+    int pressX = 0;
+    for (const int offset : {2, 3, 4, 5, 6}) {
+        const auto hit = timeline->layout().hitTest(sequence, outX - offset, y);
+        if (hit && hit->clip == original.id &&
+            hit->part == zaro::ui::TimelineLayout::Part::OutEdge) {
+            pressX = outX - offset;
+            break;
+        }
+    }
+    REQUIRE(pressX != 0);
+    dragOnTimeline(timeline, pressX, pressX - 120, y);
+    const zaro::model::Clip* trimmed = window.sequence()->findTrack(v1)->find(original.id);
+    REQUIRE(trimmed != nullptr);
+    std::printf(
+        "  stale row: the clip moved back by an undo trims %lld frames\n",
+        static_cast<long long>(original.duration().frames() - trimmed->duration().frames()));
+    if (trimmed->duration() >= original.duration()) {
+        zaro::app::testing::failf("the trim of a clip moved back by an undo was refused\n");
+    }
+}
+
 TEST_CASE("A clip being dragged cuts nothing until it is let go of", "[gui]") {
     auto& window = zaro::app::testing::gui();
     const zaro::app::testing::Rewind rewind;

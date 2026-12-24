@@ -491,16 +491,54 @@ void TimelineWidget::undo() {
 }
 
 void TimelineWidget::afterExternalEdit() {
-    const model::Sequence* seq = sequence();
-    std::erase_if(selection_, [seq](const edit::ClipRef& ref) {
-        const model::Track* track = seq != nullptr ? seq->findTrack(ref.track) : nullptr;
-        return track == nullptr || track->find(ref.clip) == nullptr;
-    });
+    relocateSelection();
     announceSelection();
     emit edited();
     // Tracks may have come or gone, which moves every row.
     emit viewChanged();
     update();
+}
+
+bool TimelineWidget::relocateSelection() {
+    const model::Sequence* seq = sequence();
+    bool changed = false;
+    std::vector<edit::ClipRef> kept;
+    kept.reserve(selection_.size());
+    for (const edit::ClipRef& ref : selection_) {
+        const model::Track* holding = nullptr;
+        if (seq != nullptr) {
+            for (const auto* tracks : {&seq->videoTracks(), &seq->audioTracks()}) {
+                for (const model::Track& track : *tracks) {
+                    if (track.find(ref.clip) != nullptr) {
+                        holding = &track;
+                        break;
+                    }
+                }
+                if (holding != nullptr) {
+                    break;
+                }
+            }
+        }
+        if (holding == nullptr) {
+            changed = true;
+            continue;
+        }
+        if (holding->id() != ref.track) {
+            changed = true;
+        }
+        kept.push_back(edit::ClipRef{holding->id(), ref.clip});
+    }
+    if (changed) {
+        selection_ = std::move(kept);
+    }
+    return changed;
+}
+
+void TimelineWidget::reconcileSelection() {
+    if (relocateSelection()) {
+        announceSelection();
+        update();
+    }
 }
 
 void TimelineWidget::redo() {

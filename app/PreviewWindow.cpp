@@ -1511,6 +1511,11 @@ void PreviewWindow::showEdit(const QObject* current) {
     bars_.scrubber->setRange(0, static_cast<int>(sequence->duration().frames()));
     refresh();
     monitor_->update();
+    // Whoever made the edit, the timeline's selection has to name where its
+    // clips are now: an undo straight through the stack moved a selected clip
+    // back to its old row and left the selection on the new one, and the next
+    // trim of that clip was refused without a word.
+    timeline_->reconcileSelection();
     timeline_->update();
     // The cache is not emptied here. Every cached frame carries the recipe it
     // was made from, so an edit makes stale exactly the frames it touches and

@@ -146,6 +146,21 @@ public:
     /// it. What undo does afterwards: let go of a selection that names clips
     /// that are gone, and say the cut changed so every panel re-reads.
     void afterExternalEdit();
+    /// Keep the selection naming where its clips are, after any edit.
+    ///
+    /// The selection holds a track beside each clip, and a drag acts on that
+    /// track. An edit made around the timeline -- an undo through the stack
+    /// rather than through `undo()` here, a script -- can move a selected clip
+    /// to another row and leave the selection naming the old one; pressing the
+    /// clip found it selected by its id and kept the stale row, and the trim
+    /// that followed was aimed at a row the clip was not on, refused, and
+    /// silently did nothing. So each entry is re-pointed at the row its clip is
+    /// on now, and dropped if the clip is gone. Repaired rather than dropped:
+    /// the timeline's own cross-row move runs its command before it updates
+    /// the selection, and dropping would lose the clip being moved.
+    ///
+    /// Says so, through the usual announcement, only when anything changed.
+    void reconcileSelection();
     void redo();
     void razorAtPlayhead();
     void addDissolveAtPlayhead();
@@ -572,6 +587,10 @@ private:
     /// a drag acts on. The set is unchanged; only which of them leads it.
     void makePrimary(const ui::TimelineLayout::Hit& hit);
     void toggleSelected(const ui::TimelineLayout::Hit& hit);
+
+    /// Re-point each selected clip at the row it is on, dropping the gone;
+    /// whether anything changed. See reconcileSelection.
+    bool relocateSelection();
     void announceSelection();
     void removeSelection(bool ripple);
 

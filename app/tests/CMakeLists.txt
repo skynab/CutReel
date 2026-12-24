@@ -12,10 +12,11 @@ add_executable(zaro_app_tests
     GuiFixture.cpp
     GuiFixture.h
     # Listed in the order the sections ran when this suite was a block inside
-    # main(). Catch2 runs tests in registration order, and while the Rewind
-    # guard means a test no longer depends on what ran before it, the two that
-    # add a track or a sequence still reallocate vectors the fixture holds
-    # references into -- so they stay last, where they were written to be.
+    # main(). That is not the order they run in: Catch2 3 shuffles test cases
+    # by default, so every run is a different order. The Rewind guard and the
+    # fixture's resets are what make each case independent of what ran before
+    # it. To replay an order a failure came from, pass --rng-seed with the seed
+    # the run printed; -d yes lists the cases as they finish.
     test_timeline_editing.cpp
     test_effects.cpp
     test_grading.cpp
