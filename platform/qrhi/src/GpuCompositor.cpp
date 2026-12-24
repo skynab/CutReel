@@ -25,6 +25,7 @@
 #define ZARO_HAS_VULKAN 0
 #endif
 
+#include "zaro/core/media/Rotation.h"
 #include "zaro/core/render/ColorCurveTable.h"
 #include "zaro/core/render/ColorPipeline.h"
 #include "zaro/core/render/Gamut.h"
@@ -1220,16 +1221,23 @@ Status GpuCompositor::drawSource(const media::VideoFrame& source, const model::T
     const bool deep = format.bitsPerComponent > 8;
     const bool semiPlanar = format.planeCount == 2;
     const QSize sourceSize(source.width(), source.height());
+    // The stored picture turned the right way up, which is what pass one
+    // converts into: everything after it -- the transform, the crop, the
+    // anchor -- then works on an upright picture, as the CPU path's does. A
+    // quarter turn moves pixels onto pixels, so turning here, before anything
+    // is filtered, is exact.
+    const std::int32_t turn = source.rotation();
+    const QSize uprightSize = media::isSideways(turn) ? sourceSize.transposed() : sourceSize;
 
     // --- The staging surface for this draw ---------------------------------
     if (state.intermediateIndex >= state.intermediates.size()) {
         state.intermediates.emplace_back();
     }
     State::Intermediate& staging = state.intermediates[state.intermediateIndex++];
-    if (!staging.texture || staging.size != sourceSize) {
-        staging.size = sourceSize;
+    if (!staging.texture || staging.size != uprightSize) {
+        staging.size = uprightSize;
         staging.texture.reset(
-            state.rhi->newTexture(QRhiTexture::RGBA32F, sourceSize, 1, QRhiTexture::RenderTarget));
+            state.rhi->newTexture(QRhiTexture::RGBA32F, uprightSize, 1, QRhiTexture::RenderTarget));
         if (!staging.texture->create()) {
             return Error{ErrorCode::Unsupported, "this GPU cannot render to a float target"};
         }
@@ -1337,10 +1345,11 @@ Status GpuCompositor::drawSource(const media::VideoFrame& source, const model::T
     const YuvParameters parameters = parametersFor(source);
 
     QMatrix4x4 identity;
-    identity.ortho(-0.5F * static_cast<float>(sourceSize.width()),
-                   0.5F * static_cast<float>(sourceSize.width()),
-                   0.5F * static_cast<float>(sourceSize.height()),
-                   -0.5F * static_cast<float>(sourceSize.height()), -1.0F, 1.0F);
+    identity.ortho(-0.5F * static_cast<float>(uprightSize.width()),
+                   0.5F * static_cast<float>(uprightSize.width()),
+                   0.5F * static_cast<float>(uprightSize.height()),
+                   -0.5F * static_cast<float>(uprightSize.height()), -1.0F, 1.0F);
+    identity.rotate(static_cast<float>(turn), 0.0F, 0.0F, 1.0F);
     identity.scale(0.5F * static_cast<float>(sourceSize.width()),
                    0.5F * static_cast<float>(sourceSize.height()));
 
@@ -1403,7 +1412,7 @@ Status GpuCompositor::drawSource(const media::VideoFrame& source, const model::T
     cb->beginPass(staging.target.get(), QColor::fromRgbF(0, 0, 0, 0), {1.0F, 0}, batch);
     cb->setGraphicsPipeline(state.yuvPipelines[0].get());
     cb->setViewport(
-        {0, 0, static_cast<float>(sourceSize.width()), static_cast<float>(sourceSize.height())});
+        {0, 0, static_cast<float>(uprightSize.width()), static_cast<float>(uprightSize.height())});
     cb->setShaderResources(convertBindings.get());
     cb->setVertexInput(0, 1, &vertexInput);
     cb->draw(6);

@@ -1,5 +1,6 @@
 #include "ThumbnailCache.h"
 
+#include <QTransform>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -173,8 +174,13 @@ void ThumbnailCache::run() {
         // Copied on the way into the QImage, because the vector is gone at the
         // end of this iteration, and scaled down straight away so the cache
         // holds thumbnails rather than frames. To the picture's shape rather
-        // than the storage's, so anamorphic footage is not shown squeezed.
-        const QImage full{rgb.data(), wide, tall, stride, QImage::Format_RGB888};
+        // than the storage's, and the right way up, so anamorphic footage is
+        // not shown squeezed nor a phone's portrait video on its side. Qt
+        // turns clockwise for a positive angle, as the frame counts.
+        QImage full{rgb.data(), wide, tall, stride, QImage::Format_RGB888};
+        if (frame->rotation() != 0) {
+            full = full.transformed(QTransform().rotate(frame->rotation()));
+        }
         const int thumbHeight = request.key.height;
         const int thumbWidth =
             std::max(1, static_cast<int>(std::lround(static_cast<double>(thumbHeight) *

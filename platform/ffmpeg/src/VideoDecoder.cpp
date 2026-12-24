@@ -384,6 +384,7 @@ Result<media::VideoFrame> FFmpegVideoDecoder::frameAtStreamPts(std::int64_t targ
     if (!frame) {
         return frame.error();
     }
+    frame->setRotation(info_.rotationDegrees);
     const std::int64_t heldPts = timestampOf(*hold);
     frame->setPts(time::RationalTime::fromSeconds(
         fromAv(timeBase_) * time::Rational::fromInt(heldPts), info_.frameRate));
@@ -404,6 +405,9 @@ Result<media::VideoFrame> FFmpegVideoDecoder::nextFrame() {
     if (!frame) {
         return frame.error();
     }
+    // The way up the file says, which is a property of the stream rather than
+    // of any one frame: the decoder's pixels are the sensor's way up.
+    frame->setRotation(info_.rotationDegrees);
     const std::int64_t pts = timestampOf(*working_);
     frame->setPts(time::RationalTime::fromSeconds(fromAv(timeBase_) * time::Rational::fromInt(pts),
                                                   info_.frameRate));
@@ -436,6 +440,9 @@ Result<media::VideoFrame> FFmpegVideoDecoder::stillPicture() {
     if (!frame) {
         return frame.error();
     }
+    // The way up the file says, which is a property of the stream rather than
+    // of any one frame: the decoder's pixels are the sensor's way up.
+    frame->setRotation(info_.rotationDegrees);
     // Time zero, whatever the container claimed. A still is the picture at
     // every instant it is on screen, and giving it the timestamp it happened to
     // carry would make the frame cache hold it under a key nothing asks for.

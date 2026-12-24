@@ -91,6 +91,7 @@ VideoFrame VideoFrame::clone() const {
     copy.pixelAspect_ = pixelAspect_;
     copy.displayWidth_ = displayWidth_;
     copy.displayHeight_ = displayHeight_;
+    copy.rotation_ = rotation_;
     copy.sourceIndex_ = sourceIndex_;
     copy.keyframe_ = keyframe_;
 

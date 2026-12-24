@@ -8,6 +8,7 @@
 #include "zaro/core/media/ColorInfo.h"
 #include "zaro/core/media/PixelAspect.h"
 #include "zaro/core/media/PixelFormat.h"
+#include "zaro/core/media/Rotation.h"
 #include "zaro/core/time/RationalTime.h"
 
 namespace zaro::media {
@@ -48,8 +49,9 @@ public:
 
     /// How big the picture is, as against how many pixels hold it: the size a
     /// compositor draws it at. Its pixel size stretched by its pixel aspect
-    /// unless somebody says otherwise -- so an anamorphic frame is drawn the
-    /// shape of its picture, not of its storage, wherever it came from.
+    /// and turned by its rotation, unless somebody says otherwise -- so an
+    /// anamorphic frame is drawn the shape of its picture and a phone's
+    /// sideways one the right way up, wherever they came from.
     ///
     /// A proxy is who says otherwise. It decodes at a fraction of the size of
     /// the clip it stands in for and has to be drawn at the clip's size, or a
@@ -58,10 +60,25 @@ public:
     /// the frame rather than worked out by the compositor because only the
     /// provider knows a frame is a stand-in.
     [[nodiscard]] std::int32_t displayWidth() const noexcept {
-        return displayWidth_ > 0 ? displayWidth_ : squarePixelWidth(width_, pixelAspect_);
+        if (displayWidth_ > 0) {
+            return displayWidth_;
+        }
+        return isSideways(rotation_) ? height_ : squarePixelWidth(width_, pixelAspect_);
     }
     [[nodiscard]] std::int32_t displayHeight() const noexcept {
-        return displayHeight_ > 0 ? displayHeight_ : height_;
+        if (displayHeight_ > 0) {
+            return displayHeight_;
+        }
+        return isSideways(rotation_) ? squarePixelWidth(width_, pixelAspect_) : height_;
+    }
+
+    /// How far clockwise the stored picture has to be turned to be the right
+    /// way up: 0, 90, 180 or 270, from the file's display matrix. A phone's
+    /// portrait video arrives stored sideways with 90 here. The pixels stay
+    /// as the decoder made them; whoever draws them turns them.
+    [[nodiscard]] std::int32_t rotation() const noexcept { return rotation_; }
+    void setRotation(std::int32_t clockwiseDegrees) noexcept {
+        rotation_ = quarterTurn(clockwiseDegrees);
     }
     void setDisplaySize(std::int32_t width, std::int32_t height) noexcept {
         displayWidth_ = width;
@@ -120,6 +137,7 @@ private:
     /// drawn as it always was.
     std::int32_t displayWidth_{0};
     std::int32_t displayHeight_{0};
+    std::int32_t rotation_{0};
     PixelFormat format_{PixelFormat::Unknown};
     ColorInfo color_{};
     time::RationalTime pts_{};

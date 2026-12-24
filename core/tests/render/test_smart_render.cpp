@@ -193,6 +193,16 @@ TEST_CASE("the export settings have to match the file", "[smartrender]") {
         CHECK_FALSE(plan.possible);
         CHECK(plan.reason.find("square") != std::string::npos);
     }
+    SECTION("a file stored on its side") {
+        // Its packets hold the sensor's way up and the export is the right
+        // way up, so they have to be turned and encoded, not copied.
+        Straight world;
+        world.project.mediaMutable().front().info.videoStreams.front().rotationDegrees = 180;
+        const auto plan =
+            render::smartRenderPlan(world.project, world.sequence(), 0, 100, world.target());
+        CHECK_FALSE(plan.possible);
+        CHECK(plan.reason.find("side") != std::string::npos);
+    }
     SECTION("audio that would have to be re-encoded") {
         Straight world;
         auto wanted = world.target();

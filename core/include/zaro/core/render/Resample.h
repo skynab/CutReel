@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include "zaro/core/render/RgbaImage.h"
 
 namespace zaro::render {
@@ -22,5 +24,14 @@ namespace zaro::render {
 /// nearest-neighbour blocks -- and it says so by falling back to bilinear when
 /// the destination is bigger.
 void resizeInto(const RgbaImage& from, RgbaImage& to);
+
+/// A picture turned clockwise by a quarter turn or more, the right way up for
+/// a file whose display matrix says so. See media::quarterTurn.
+///
+/// Exact: a quarter turn moves every pixel onto another, so nothing is
+/// resampled, and the GPU's turn -- made in the same place, before anything
+/// is filtered -- lands on the same values. A sideways turn swaps the width
+/// and the height.
+[[nodiscard]] RgbaImage rotatedClockwise(const RgbaImage& from, std::int32_t degrees);
 
 }  // namespace zaro::render

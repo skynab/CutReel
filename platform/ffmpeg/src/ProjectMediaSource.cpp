@@ -221,10 +221,15 @@ Result<const render::RgbaImage*> ProjectMediaSource::imageFor(
     if (Status status = render::toLinear(*decoded, image); !status) {
         return status.error();
     }
-    // Resized to the picture's size here rather than told it, as the GPU's
-    // frame is: what reads this image measures it in pixels -- the scopes, the
-    // trackers, a reframe -- and a point found on a proxy or on anamorphic
-    // storage has to land where it is in the picture.
+    // Turned the right way up and resized to the picture's size here rather
+    // than told them, as the GPU's frame is: what reads this image measures it
+    // in pixels -- the scopes, the trackers, a reframe -- and a point found on
+    // a proxy, on anamorphic storage or on a phone's sideways frame has to land
+    // where it is in the picture. Turned first, because the picture's size is
+    // the turned one.
+    if (decoded->rotation() != 0) {
+        image = render::rotatedClockwise(image, decoded->rotation());
+    }
     if (image.width() != decoded->displayWidth() || image.height() != decoded->displayHeight()) {
         render::RgbaImage full{decoded->displayWidth(), decoded->displayHeight()};
         render::resizeInto(image, full);

@@ -58,3 +58,52 @@ TEST_CASE("Enlarging keeps the picture where it was", "[resample]") {
     CHECK(to.at(2, 0).r == Approx(0.75F));
     CHECK(to.at(3, 0).r == Approx(1.0F));
 }
+
+TEST_CASE("A quarter turn moves every pixel exactly", "[resample][rotation]") {
+    // Three across, two down, every pixel different:
+    //   0 1 2
+    //   3 4 5
+    RgbaImage from{3, 2};
+    for (std::int32_t y = 0; y < 2; ++y) {
+        for (std::int32_t x = 0; x < 3; ++x) {
+            from.at(x, y) = Rgba{static_cast<float>((y * 3) + x), 0.0F, 0.0F, 1.0F};
+        }
+    }
+    const auto at = [](const RgbaImage& image, std::int32_t x, std::int32_t y) {
+        return static_cast<int>(image.at(x, y).r);
+    };
+
+    SECTION("clockwise: the left edge goes to the top") {
+        //   3 0
+        //   4 1
+        //   5 2
+        const RgbaImage turned = render::rotatedClockwise(from, 90);
+        REQUIRE(turned.width() == 2);
+        REQUIRE(turned.height() == 3);
+        CHECK(at(turned, 0, 0) == 3);
+        CHECK(at(turned, 1, 0) == 0);
+        CHECK(at(turned, 0, 2) == 5);
+        CHECK(at(turned, 1, 2) == 2);
+    }
+    SECTION("a half turn") {
+        const RgbaImage turned = render::rotatedClockwise(from, 180);
+        REQUIRE(turned.width() == 3);
+        CHECK(at(turned, 0, 0) == 5);
+        CHECK(at(turned, 2, 1) == 0);
+    }
+    SECTION("three quarters: the left edge goes to the bottom") {
+        //   2 5
+        //   1 4
+        //   0 3
+        const RgbaImage turned = render::rotatedClockwise(from, 270);
+        REQUIRE(turned.width() == 2);
+        REQUIRE(turned.height() == 3);
+        CHECK(at(turned, 0, 0) == 2);
+        CHECK(at(turned, 0, 2) == 0);
+        CHECK(at(turned, 1, 2) == 3);
+    }
+    SECTION("a full turn, or none, changes nothing") {
+        CHECK(at(render::rotatedClockwise(from, 360), 2, 1) == 5);
+        CHECK(at(render::rotatedClockwise(from, 0), 1, 0) == 1);
+    }
+}

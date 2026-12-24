@@ -824,6 +824,7 @@ Result<model::MediaRef> decodeMedia(const json& node) {
                     video.pixelAspect = *aspect;
                 }
             }
+            video.rotationDegrees = cached.value("rotationDegrees", 0);
             ref.info.videoStreams.push_back(std::move(video));
         }
     }

@@ -283,6 +283,75 @@ TEST_CASE("a proxy of anamorphic footage is made the shape of its picture", "[pr
     std::filesystem::remove(destination);
 }
 
+TEST_CASE("a clip stored on its side is read the right way up", "[rotation]") {
+    // What a phone's portrait video is: the sensor's landscape frame and a
+    // display matrix saying to turn it. Ignoring the matrix played every
+    // portrait clip on its side. The fixture's bright quadrant is at the
+    // stored top left, so the right way up it is at the top right.
+    ZARO_REQUIRE_FIXTURE("rotated_texture.mp4");
+    OneMedia one{fixture("rotated_texture.mp4")};
+    CHECK(one.video.width == 320);
+    CHECK(one.video.rotationDegrees == 90);
+    CHECK(one.video.displayWidth() == 180);
+    CHECK(one.video.displayHeight() == 320);
+
+    auto opened = platform::ffmpeg::ProjectMediaSource::open(one.project);
+    REQUIRE(opened);
+    const time::RationalTime at{4, time::rates::fps25};
+
+    // The GPU's frame: the stored pixels, and which way to turn them.
+    auto frame = (*opened)->sourceFrameFor(one.id, at);
+    REQUIRE(frame);
+    CHECK((*frame)->width() == 320);
+    CHECK((*frame)->rotation() == 90);
+    CHECK((*frame)->displayWidth() == 180);
+    CHECK((*frame)->displayHeight() == 320);
+
+    // The CPU's image: turned, so the bright quadrant is where it is seen.
+    auto image = (*opened)->imageFor(one.id, at);
+    REQUIRE(image);
+    REQUIRE((*image)->width() == 180);
+    REQUIRE((*image)->height() == 320);
+    const auto lum = [&](std::int32_t x, std::int32_t y) { return (*image)->at(x, y).g; };
+    INFO("top left " << lum(45, 80) << ", top right " << lum(135, 80) << ", bottom left "
+                     << lum(45, 240) << ", bottom right " << lum(135, 240));
+    CHECK(lum(135, 80) > 0.4F);
+    CHECK(lum(45, 80) < 0.1F);
+    CHECK(lum(45, 240) < 0.1F);
+    CHECK(lum(135, 240) < 0.1F);
+}
+
+TEST_CASE("a proxy of a clip on its side is made the right way up", "[proxy][rotation]") {
+    // The encoder writes no display matrix, so a proxy made from the stored
+    // frames would be a landscape picture of a portrait clip.
+    ZARO_REQUIRE_FIXTURE("rotated_texture.mp4");
+    const std::string source = fixture("rotated_texture.mp4");
+    const std::string destination = scratch("zaro-proxy-rotated.mov");
+
+    platform::ffmpeg::ProxySettings settings;
+    settings.source = source;
+    settings.destination = destination;
+    settings.width = 90;
+    auto made = platform::ffmpeg::makeProxy(settings);
+    REQUIRE(made);
+    CHECK(made->width == 90);
+    CHECK(made->height == 160);
+
+    {
+        OneMedia one{source, destination};
+        auto opened = platform::ffmpeg::ProjectMediaSource::open(one.project);
+        REQUIRE(opened);
+        auto frame = (*opened)->sourceFrameFor(one.id, time::RationalTime{4, time::rates::fps25});
+        REQUIRE(frame);
+        CHECK((*frame)->width() == 90);
+        CHECK((*frame)->rotation() == 0);
+        CHECK((*frame)->displayWidth() == 180);
+        CHECK((*frame)->displayHeight() == 320);
+    }
+
+    std::filesystem::remove(destination);
+}
+
 TEST_CASE("a transcode keeps the size and changes only the codec", "[proxy][ingest]") {
     // Wider than the default proxy width on purpose: on a 320-pixel fixture,
     // "keep the source's size" and "shrink to 960" produce the same file and

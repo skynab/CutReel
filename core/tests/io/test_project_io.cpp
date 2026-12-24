@@ -73,6 +73,19 @@ TEST_CASE("A media's pixel aspect survives a round trip, and square pixels write
         CHECK(loaded->project.media().back().info.primaryVideo()->pixelAspect ==
               time::Rational{1, 1});
     }
+    SECTION("and so does a rotation, which unturned writes nothing") {
+        CHECK(io::saveProjectToString(f.project)->find("rotationDegrees\":") == std::string::npos);
+        f.project.mediaMutable().front().info.videoStreams.front().rotationDegrees = 90;
+        const auto text = io::saveProjectToString(f.project);
+        REQUIRE(text);
+        const auto loaded = io::loadProjectFromString(*text);
+        REQUIRE(loaded);
+        const media::VideoStreamInfo* video = loaded->project.media().front().info.primaryVideo();
+        REQUIRE(video != nullptr);
+        CHECK(video->rotationDegrees == 90);
+        CHECK(video->displayWidth() == 1080);
+        CHECK(video->displayHeight() == 1920);
+    }
 }
 
 TEST_CASE("A crop survives a round trip, and no crop writes nothing", "[io]") {

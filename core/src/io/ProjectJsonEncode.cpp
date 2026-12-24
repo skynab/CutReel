@@ -707,6 +707,11 @@ json encode(const model::MediaRef& ref) {
         if (video->pixelAspect != time::Rational{1, 1}) {
             cached["pixelAspect"] = encode(video->pixelAspect);
         }
+        // And which way up it is, for the same reason: a phone's portrait
+        // video is stored sideways, and only this says it is portrait.
+        if (video->rotationDegrees != 0) {
+            cached["rotationDegrees"] = video->rotationDegrees;
+        }
     }
     if (const media::AudioStreamInfo* audio = ref.info.primaryAudio()) {
         cached["audioSampleRate"] = encode(audio->sampleRate);

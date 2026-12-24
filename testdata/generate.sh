@@ -105,6 +105,20 @@ q -f lavfi -i "color=c=black:s=240x180:r=25:d=1" \
   -vf "geq=lum='150+60*sin(X/7)*cos(Y/5)':cb=128:cr=128,setsar=4/3,format=yuv420p" \
   -frames:v 25 -c:v libx264 -preset veryfast -crf 18 "$out/anamorphic_texture.mov"
 
+# --- Stored on its side -------------------------------------------------------
+# What a phone's portrait video is: the sensor's landscape frame, with a display
+# matrix saying to turn it a quarter turn clockwise. Stored 320x180, seen as
+# 180x320. One bright quadrant, at the stored top left, which the right way up
+# is at the top right -- a turn the wrong way, a half turn or a mirror each put
+# it somewhere else. Encoded first and flagged on a copy, because the flag is an
+# input option. -display_rotation counts anticlockwise, hence the -90.
+echo "  rotated_texture.mp4 (320x180 stored, turned 90 clockwise: 180x320)"
+q -f lavfi -i "color=c=black:s=320x180:r=25:d=1" \
+  -vf "geq=lum='if(lt(X\,W/2)*lt(Y\,H/2)\,220\,50)':cb=128:cr=128,format=yuv420p" \
+  -frames:v 25 -c:v libx264 -preset veryfast -crf 18 "$out/.rotated_upright.mp4"
+q -display_rotation -90 -i "$out/.rotated_upright.mp4" -c copy "$out/rotated_texture.mp4"
+rm -f "$out/.rotated_upright.mp4"
+
 # --- Something with a beat in it ----------------------------------------------
 # A click every half second for twelve seconds. The tone fixture above is a
 # continuous sine, which has no onsets at all -- nothing starts, so there is

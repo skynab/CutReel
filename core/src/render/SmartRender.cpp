@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "zaro/core/media/Rotation.h"
+
 namespace zaro::render {
 namespace {
 
@@ -165,6 +167,12 @@ SmartRenderPlan smartRenderPlan(const model::Project& project, const model::Sequ
         // and a file that matched the export's size in storage would still be
         // a different picture.
         plan.reason = "the file's pixels are not square";
+        return plan;
+    }
+    if (media::quarterTurn(video->rotationDegrees) != 0) {
+        // Stored sideways, and the export is the right way up: the packets
+        // hold the sensor's way up, so they have to be turned and encoded.
+        plan.reason = "the file is stored on its side";
         return plan;
     }
     if (video->width != target.width || video->height != target.height) {

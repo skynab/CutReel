@@ -1,0 +1,70 @@
+#include <cstdint>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "zaro/core/media/MediaInfo.h"
+#include "zaro/core/media/Rotation.h"
+#include "zaro/core/media/VideoFrame.h"
+
+using namespace zaro;
+
+TEST_CASE("A display rotation is drawn as the nearest quarter turn clockwise",
+          "[media][rotation]") {
+    CHECK(media::quarterTurn(0) == 0);
+    CHECK(media::quarterTurn(90) == 90);
+    CHECK(media::quarterTurn(180) == 180);
+    CHECK(media::quarterTurn(270) == 270);
+    // Anticlockwise, and past a full turn, are the same turns.
+    CHECK(media::quarterTurn(-90) == 270);
+    CHECK(media::quarterTurn(450) == 90);
+    // Between quarter turns, the nearest one.
+    CHECK(media::quarterTurn(44) == 0);
+    CHECK(media::quarterTurn(46) == 90);
+    CHECK(media::quarterTurn(359) == 0);
+
+    CHECK(media::isSideways(90));
+    CHECK(media::isSideways(-90));
+    CHECK_FALSE(media::isSideways(180));
+    CHECK_FALSE(media::isSideways(0));
+}
+
+TEST_CASE("A stream stored on its side is a picture the other way round", "[media][rotation]") {
+    // A phone's portrait video: the sensor's 1920x1080, turned 90 clockwise to
+    // be seen, which makes it a 1080x1920 picture.
+    media::VideoStreamInfo video;
+    video.width = 1920;
+    video.height = 1080;
+    video.rotationDegrees = 90;
+    CHECK(video.displayWidth() == 1080);
+    CHECK(video.displayHeight() == 1920);
+
+    // Upside down is still landscape.
+    video.rotationDegrees = 180;
+    CHECK(video.displayWidth() == 1920);
+    CHECK(video.displayHeight() == 1080);
+
+    // Anamorphic and sideways: the pixels' shape stretches the stored width,
+    // which the turn makes the height.
+    video.width = 1440;
+    video.pixelAspect = time::Rational{4, 3};
+    video.rotationDegrees = 270;
+    CHECK(video.displayWidth() == 1080);
+    CHECK(video.displayHeight() == 1920);
+}
+
+TEST_CASE("A frame knows which way up it is drawn", "[media][rotation]") {
+    media::VideoFrame frame = media::VideoFrame::allocate(320, 180, media::PixelFormat::YUV420P);
+    CHECK(frame.rotation() == 0);
+
+    frame.setRotation(-90);
+    CHECK(frame.rotation() == 270);
+    CHECK(frame.displayWidth() == 180);
+    CHECK(frame.displayHeight() == 320);
+    CHECK(frame.clone().rotation() == 270);
+
+    // A provider's size wins over the turn, as it does over the aspect: a
+    // proxy is made the right way up and told its original's picture size.
+    frame.setDisplaySize(90, 160);
+    CHECK(frame.displayWidth() == 90);
+    CHECK(frame.displayHeight() == 160);
+}

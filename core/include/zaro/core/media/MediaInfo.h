@@ -8,6 +8,7 @@
 #include "zaro/core/media/ColorInfo.h"
 #include "zaro/core/media/PixelAspect.h"
 #include "zaro/core/media/PixelFormat.h"
+#include "zaro/core/media/Rotation.h"
 #include "zaro/core/time/RationalTime.h"
 #include "zaro/core/time/TimeRange.h"
 #include "zaro/core/time/Timecode.h"
@@ -74,12 +75,18 @@ struct VideoStreamInfo {
         return time::RationalTime::fromSeconds(duration, frameRate);
     }
 
-    /// The picture's size in square pixels: what it is drawn at, and what a
-    /// sequence made for it should be. `width` and `height` are what the file
-    /// stores, which for anamorphic footage is not the shape of the picture --
-    /// HDV's 1440x1080 is a 1920x1080 picture. See squarePixelWidth.
-    [[nodiscard]] std::int32_t displayWidth() const { return squarePixelWidth(width, pixelAspect); }
-    [[nodiscard]] std::int32_t displayHeight() const { return height; }
+    /// The picture's size in square pixels and the right way up: what it is
+    /// drawn at, and what a sequence made for it should be. `width` and
+    /// `height` are what the file stores, which is not the shape of the
+    /// picture for anamorphic footage -- HDV's 1440x1080 is a 1920x1080
+    /// picture -- nor for a phone's portrait video, stored sideways with
+    /// `rotationDegrees` saying so. See squarePixelWidth and quarterTurn.
+    [[nodiscard]] std::int32_t displayWidth() const {
+        return isSideways(rotationDegrees) ? height : squarePixelWidth(width, pixelAspect);
+    }
+    [[nodiscard]] std::int32_t displayHeight() const {
+        return isSideways(rotationDegrees) ? squarePixelWidth(width, pixelAspect) : height;
+    }
 };
 
 struct AudioStreamInfo {

@@ -1033,6 +1033,69 @@ TEST_CASE("A decoded frame is drawn at its display size, not its pixel size", "[
     CHECK(difference.mean < 0.02F);
 }
 
+TEST_CASE("A frame stored on its side is drawn the right way up", "[gpu][rotation]") {
+    // A phone's portrait video is stored sideways. The GPU turns it in the
+    // pass that converts it, before anything is filtered, and has to land on
+    // what the CPU path's exact turn makes -- bright quadrant and all.
+    auto compositor = gpu();
+    if (!compositor) {
+        SKIP("no GPU backend on this machine");
+    }
+    INFO("backend: " << compositor->backendName());
+
+    // 16 across, 8 down, bright only in the stored top-left quadrant.
+    media::VideoFrame frame = media::VideoFrame::allocate(16, 8, media::PixelFormat::YUV444P);
+    frame.setColor(media::ColorInfo{media::ColorPrimaries::BT709, media::TransferFunction::BT709,
+                                    media::ColorMatrix::BT709, media::ColorRange::Limited});
+    for (std::size_t plane = 0; plane < 3; ++plane) {
+        for (std::int32_t y = 0; y < 8; ++y) {
+            std::uint8_t* line =
+                frame.plane(plane) +
+                static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.stride(plane));
+            for (std::int32_t x = 0; x < 16; ++x) {
+                line[x] = plane != 0         ? std::uint8_t{128}
+                          : (x < 8 && y < 4) ? std::uint8_t{220}
+                                             : std::uint8_t{30};
+            }
+        }
+    }
+
+    for (const std::int32_t turn : {90, 180, 270}) {
+        INFO("turned " << turn);
+        frame.setRotation(turn);
+        const std::int32_t wide = frame.displayWidth();
+        const std::int32_t tall = frame.displayHeight();
+
+        RgbaImage converted;
+        ZARO_REQUIRE_OK(render::toLinear(frame, converted));
+        const RgbaImage upright = render::rotatedClockwise(converted, turn);
+        RgbaImage cpuOut{wide, tall};
+        render::drawTransformed(upright, cpuOut, Transform{}, BlendMode::Normal);
+
+        ZARO_REQUIRE_OK(compositor->beginFrame(wide, tall));
+        ZARO_REQUIRE_OK(compositor->drawSource(frame, Transform{}, render::GradeConstants{},
+                                               BlendMode::Normal));
+        RgbaImage gpuOut;
+        ZARO_REQUIRE_OK(compositor->endFrame(gpuOut));
+
+        const Difference difference = compare(cpuOut, gpuOut, 1);
+        INFO("worst " << difference.worst << " at " << difference.worstX << "," << difference.worstY
+                      << ", mean " << difference.mean);
+        CHECK(difference.worst < 0.01F);
+    }
+
+    // And where a clockwise quarter turn puts the bright quadrant: top right.
+    frame.setRotation(90);
+    ZARO_REQUIRE_OK(compositor->beginFrame(8, 16));
+    ZARO_REQUIRE_OK(
+        compositor->drawSource(frame, Transform{}, render::GradeConstants{}, BlendMode::Normal));
+    RgbaImage shown;
+    ZARO_REQUIRE_OK(compositor->endFrame(shown));
+    CHECK(shown.at(6, 2).g > 0.4F);
+    CHECK(shown.at(1, 2).g < 0.1F);
+    CHECK(shown.at(6, 13).g < 0.1F);
+}
+
 TEST_CASE("The GPU graph plays a pre-rendered frame instead of decoding", "[gpu][cache]") {
     // The regression this guards: the render cache was filled by the Render
     // menu and read only by the CPU fallback, so the monitor -- which is the
