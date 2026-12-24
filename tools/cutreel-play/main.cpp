@@ -88,6 +88,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cutreel-play: %s\n", loaded.error().toString().c_str());
         return 1;
     }
+    zaro::platform::ffmpeg::catchUpSavedProbes(loaded->project);
     const zaro::model::Project& project = loaded->project;
     const zaro::model::Sequence* sequence = project.findSequence(project.activeSequence());
     if (sequence == nullptr) {

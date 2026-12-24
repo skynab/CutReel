@@ -784,6 +784,9 @@ Result<model::MediaRef> decodeMedia(const json& node) {
     if (node.contains("cachedInfo")) {
         const json& cached = node.at("cachedInfo");
         ref.info.path = ref.path;
+        // Absent means a build from before the revision was written, which
+        // kept neither pixel aspect nor rotation.
+        ref.info.revision = cached.value("revision", 1);
         if (cached.contains("duration")) {
             // Written by encode(Rational) as "400/1", so it has to be read back
             // the same way. Reading it as a {frames, rate} object silently

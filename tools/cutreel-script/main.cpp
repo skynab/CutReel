@@ -142,6 +142,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         project = std::move(loaded->project);
+        zaro::platform::ffmpeg::catchUpSavedProbes(project);
         file.unknown = loaded->unknown;
     } else if (fresh && !path.empty() && std::filesystem::exists(path)) {
         // --new over an existing file would replace somebody's project with an

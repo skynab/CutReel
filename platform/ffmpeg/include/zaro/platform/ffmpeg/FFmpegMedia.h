@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -12,12 +13,35 @@
 #include "zaro/core/media/VideoFrame.h"
 #include "zaro/core/media/Waveform.h"
 
+namespace zaro::model {
+class Project;
+}
+
 /// The FFmpeg backend. This is the only part of the codebase that includes
 /// libav* headers; everything above it sees the interfaces in core/media.
 namespace zaro::platform::ffmpeg {
 
 /// Read a file's structure without decoding any of it.
 [[nodiscard]] Result<media::MediaInfo> probe(const std::string& path);
+
+/// Bring the probes a loaded project saved up to what this build records.
+///
+/// A project keeps what was learned about each file when it was imported and
+/// never probes it again on opening, so one saved before pixel aspect and
+/// rotation were kept says every clip is square and upright for good. A
+/// phone's portrait clip stands in it as landscape: its filmstrip cells are
+/// the wrong shape, an old proxy of it is drawn on its side, and smart render
+/// copies the file into an export whole -- a portrait video out of a landscape
+/// sequence, where the monitor showed the picture inside the sequence's frame.
+///
+/// Every file whose probe is older than kProbeRevision is probed again, and
+/// those two facts alone are taken -- and only when it is still the size it
+/// was, so it is the same file. Everything else stays as the project had it.
+/// A file that is not there, or not the same, is left as it is and tried again
+/// the next time the project is opened.
+///
+/// Call it straight after loading. Returns how many were brought up to date.
+std::size_t catchUpSavedProbes(model::Project& project);
 
 [[nodiscard]] Result<std::unique_ptr<media::VideoDecoder>> openVideoDecoder(
     const std::string& path, const media::DecoderOptions& options = {});

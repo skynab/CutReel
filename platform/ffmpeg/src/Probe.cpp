@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "zaro/core/model/Project.h"
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
 
 #include "Ffi.h"
@@ -216,6 +217,35 @@ Result<media::MediaInfo> probe(const std::string& path) {
         return Error{ErrorCode::Unsupported, path + " has no video or audio streams"};
     }
     return info;
+}
+
+std::size_t catchUpSavedProbes(model::Project& project) {
+    std::size_t caughtUp = 0;
+    for (model::MediaRef& ref : project.mediaMutable()) {
+        if (ref.info.revision >= media::kProbeRevision) {
+            continue;
+        }
+        if (ref.info.videoStreams.empty()) {
+            // Sound alone: what revision 2 added is all about pictures, so
+            // there is nothing to look up.
+            ref.info.revision = media::kProbeRevision;
+            continue;
+        }
+        auto probed = probe(ref.path);
+        if (!probed) {
+            continue;
+        }
+        media::VideoStreamInfo& saved = ref.info.videoStreams.front();
+        const media::VideoStreamInfo* found = probed->primaryVideo();
+        if (found == nullptr || found->width != saved.width || found->height != saved.height) {
+            continue;
+        }
+        saved.pixelAspect = found->pixelAspect;
+        saved.rotationDegrees = found->rotationDegrees;
+        ref.info.revision = media::kProbeRevision;
+        ++caughtUp;
+    }
+    return caughtUp;
 }
 
 }  // namespace zaro::platform::ffmpeg

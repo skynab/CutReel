@@ -88,6 +88,46 @@ TEST_CASE("A media's pixel aspect survives a round trip, and square pixels write
     }
 }
 
+TEST_CASE("A saved probe says what it records, so an older one can be told apart",
+          "[io][aspect][rotation]") {
+    // Pixel aspect and rotation are written only when they are not square and
+    // upright, so a project saved before they were kept looks exactly like one
+    // whose every clip is both. The revision is what tells them apart, and so
+    // what lets an opened project be probed again for what it never recorded.
+    Fixture f = populated();
+    const auto reload = [](const model::Project& project) {
+        const auto text = io::saveProjectToString(project);
+        REQUIRE(text);
+        auto loaded = io::loadProjectFromString(*text);
+        REQUIRE(loaded);
+        return loaded->project.media().front().info.revision;
+    };
+
+    SECTION("a probe made now is saved as recording everything") {
+        CHECK(f.project.media().front().info.revision == media::kProbeRevision);
+        CHECK(reload(f.project) == media::kProbeRevision);
+    }
+    SECTION("one from before the revision was written reads as the first") {
+        auto text = io::saveProjectToString(f.project);
+        REQUIRE(text);
+        // Keys are written in order, and the revision is never the last in its
+        // object, so taking it out up to its comma leaves the file a file.
+        for (auto at = text->find("\"revision\""); at != std::string::npos;
+             at = text->find("\"revision\"")) {
+            text->erase(at, text->find(',', at) - at + 1);
+        }
+        const auto loaded = io::loadProjectFromString(*text);
+        REQUIRE(loaded);
+        CHECK(loaded->project.media().front().info.revision == 1);
+    }
+    SECTION("and an old one is saved as old, until it is probed again") {
+        // Saving must not promote it: it would then be trusted for good to say
+        // its clip is square and upright, which nobody has checked.
+        f.project.mediaMutable().front().info.revision = 1;
+        CHECK(reload(f.project) == 1);
+    }
+}
+
 TEST_CASE("A crop survives a round trip, and no crop writes nothing", "[io]") {
     Fixture f = populated();
     const model::ClipId id = f.track(f.v1).clips()[0].id;

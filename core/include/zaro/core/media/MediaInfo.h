@@ -100,11 +100,22 @@ struct AudioStreamInfo {
     std::int64_t sampleCountHint{0};
 };
 
+/// Which facts a probe records, so that one saved by a build that recorded
+/// fewer can be told from one that had nothing more to record. Pixel aspect and
+/// rotation are written only when they are not square and upright, so without
+/// this a project saved before they were kept says every clip is both.
+///
+/// 1: before pixel aspect and rotation were kept. 2: with them.
+inline constexpr std::int32_t kProbeRevision = 2;
+
 struct MediaInfo {
     std::string path;
     std::string formatName;
     time::Rational duration{0, 1};
     std::int64_t bitRate{0};
+    /// What this probe records (see kProbeRevision). A probe made now records
+    /// everything; one read back from a project file says what it had.
+    std::int32_t revision{kProbeRevision};
 
     std::vector<VideoStreamInfo> videoStreams;
     std::vector<AudioStreamInfo> audioStreams;

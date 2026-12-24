@@ -713,6 +713,12 @@ json encode(const model::MediaRef& ref) {
             cached["rotationDegrees"] = video->rotationDegrees;
         }
     }
+    // What the two above being absent means. Without it, a project saved
+    // before they were kept reads as every clip square and upright -- a
+    // phone's portrait clip as landscape -- for as long as it is opened. As
+    // the probe has it rather than as this build would, so one brought back
+    // from an older build, and not yet probed again, still says so.
+    cached["revision"] = ref.info.revision;
     if (const media::AudioStreamInfo* audio = ref.info.primaryAudio()) {
         cached["audioSampleRate"] = encode(audio->sampleRate);
         cached["audioChannels"] = audio->channelCount;
