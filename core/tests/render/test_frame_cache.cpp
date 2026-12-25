@@ -154,3 +154,38 @@ TEST_CASE("A linear pass over more frames than fit stays within budget", "[rende
     CHECK(cache.misses() == 500);
     CHECK(cache.count() == 10);
 }
+
+TEST_CASE("The frame the cache lets go of is handed back to decode into", "[render][cache]") {
+    // A frame's memory, given back to the system and asked for again on the
+    // next frame, was most of what converting a frame to linear light cost.
+    FrameCache cache{kFrameBytes * 2};
+    const MediaRefId media{1};
+
+    // Nothing has been let go of yet.
+    CHECK_FALSE(cache.takeSpare(64, 64).isValid());
+
+    cache.insert(media, at(0), frame());
+    const render::Rgba* first = cache.find(media, at(0))->row(0);
+    cache.insert(media, at(1), frame());
+    cache.insert(media, at(2), frame());  // frame 0 goes
+    CHECK(cache.find(media, at(0)) == nullptr);
+    // Not counted against the budget: the cache holds what it held.
+    CHECK(cache.byteSize() == kFrameBytes * 2);
+
+    // A different size is not that frame.
+    CHECK_FALSE(cache.takeSpare(32, 64).isValid());
+    RgbaImage spare = cache.takeSpare(64, 64);
+    REQUIRE(spare.isValid());
+    CHECK(spare.width() == 64);
+    CHECK(spare.height() == 64);
+    CHECK(spare.byteSize() == kFrameBytes);
+    // The same memory, not a new allocation of the same size.
+    CHECK(spare.row(0) == first);
+    // And it is handed back once.
+    CHECK_FALSE(cache.takeSpare(64, 64).isValid());
+
+    // Clearing lets go of the spare as well: clearing is for giving memory back.
+    cache.insert(media, at(3), frame());  // frame 1 goes, and is the spare
+    cache.clear();
+    CHECK_FALSE(cache.takeSpare(64, 64).isValid());
+}

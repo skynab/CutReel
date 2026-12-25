@@ -212,7 +212,9 @@ Result<const render::RgbaImage*> ProjectMediaSource::imageFor(
     applyOverride(media, *decoded);
     state_->showAsPicture(media.value(), *decoded);
 
-    render::RgbaImage image;
+    // Into the frame the cache last let go of, when there is one: see
+    // FrameCache::takeSpare.
+    render::RgbaImage image = state_->cache.takeSpare(decoded->width(), decoded->height());
     if (Status status = render::toLinear(*decoded, image); !status) {
         return status.error();
     }

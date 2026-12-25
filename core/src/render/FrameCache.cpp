@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <utility>
 
 namespace zaro::render {
 
@@ -55,9 +56,10 @@ const RgbaImage* FrameCache::insert(model::MediaRefId media, const time::Rationa
 
 void FrameCache::evictUntilWithinBudget() {
     while (byteSize_ > budgetBytes_ && entries_.size() > 1) {
-        const Entry& oldest = entries_.back();
+        Entry& oldest = entries_.back();
         byteSize_ -= oldest.image.byteSize();
         index_.erase(oldest.key);
+        spare_ = std::move(oldest.image);
         entries_.pop_back();
     }
 }
@@ -71,6 +73,16 @@ void FrameCache::clear() {
     entries_.clear();
     index_.clear();
     byteSize_ = 0;
+    spare_ = RgbaImage{};
+}
+
+RgbaImage FrameCache::takeSpare(std::int32_t width, std::int32_t height) {
+    if (!spare_.isValid() || spare_.width() != width || spare_.height() != height) {
+        return {};
+    }
+    RgbaImage out = std::move(spare_);
+    spare_ = RgbaImage{};
+    return out;
 }
 
 void FrameCache::evict(model::MediaRefId media) {

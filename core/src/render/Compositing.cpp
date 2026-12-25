@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "zaro/core/Parallel.h"
 #include "zaro/core/render/ShapeRaster.h"
 
 namespace zaro::render {
@@ -108,45 +109,47 @@ void drawOver(const RgbaImage& source, RgbaImage& destination, double opacity, B
     const std::int32_t width = std::min(source.width(), destination.width());
     const std::int32_t height = std::min(source.height(), destination.height());
 
-    for (std::int32_t y = 0; y < height; ++y) {
-        const Rgba* in = source.row(y);
-        Rgba* out = destination.row(y);
-        for (std::int32_t x = 0; x < width; ++x) {
-            // Opacity scales a premultiplied pixel uniformly, colour and
-            // coverage together; that is what keeps a fade linear.
-            const Rgba corrected =
-                shading.grade != nullptr || shading.keying() ? shaded(in[x], shading) : in[x];
-            // Applied here rather than to the source: a mask is in output
-            // coordinates, because where a clip shows through is a fact about
-            // the screen and not about the picture being drawn.
-            // Brightness, not coverage: a vignette darkens the corners, it
-            // does not make them transparent, so what is underneath must not
-            // show through them.
-            Rgba shadedPixel = corrected;
-            if (shading.vignetting()) {
-                const float gain = vignetteGain(*shading.vignette, destination.width(),
-                                                destination.height(), x, y);
-                shadedPixel.r *= gain;
-                shadedPixel.g *= gain;
-                shadedPixel.b *= gain;
-            }
+    parallelRows(height, rowsWorthAPiece(width), [&](std::int32_t first, std::int32_t last) {
+        for (std::int32_t y = first; y < last; ++y) {
+            const Rgba* in = source.row(y);
+            Rgba* out = destination.row(y);
+            for (std::int32_t x = 0; x < width; ++x) {
+                // Opacity scales a premultiplied pixel uniformly, colour and
+                // coverage together; that is what keeps a fade linear.
+                const Rgba corrected =
+                    shading.grade != nullptr || shading.keying() ? shaded(in[x], shading) : in[x];
+                // Applied here rather than to the source: a mask is in output
+                // coordinates, because where a clip shows through is a fact about
+                // the screen and not about the picture being drawn.
+                // Brightness, not coverage: a vignette darkens the corners, it
+                // does not make them transparent, so what is underneath must not
+                // show through them.
+                Rgba shadedPixel = corrected;
+                if (shading.vignetting()) {
+                    const float gain = vignetteGain(*shading.vignette, destination.width(),
+                                                    destination.height(), x, y);
+                    shadedPixel.r *= gain;
+                    shadedPixel.g *= gain;
+                    shadedPixel.b *= gain;
+                }
 
-            float coverage = alpha;
-            if (shading.masking()) {
-                coverage *=
-                    maskCoverage(*shading.mask, destination.width(), destination.height(), x, y);
+                float coverage = alpha;
+                if (shading.masking()) {
+                    coverage *= maskCoverage(*shading.mask, destination.width(),
+                                             destination.height(), x, y);
+                }
+                if (shading.wiping()) {
+                    coverage *= maskCoverage(*shading.wipe, destination.width(),
+                                             destination.height(), x, y);
+                }
+                if (shading.pathMasking()) {
+                    coverage *= shading.pathAt(x, y);
+                }
+                out[x] = blendPixel(coverage == 1.0F ? shadedPixel : scaled(shadedPixel, coverage),
+                                    out[x], blend);
             }
-            if (shading.wiping()) {
-                coverage *=
-                    maskCoverage(*shading.wipe, destination.width(), destination.height(), x, y);
-            }
-            if (shading.pathMasking()) {
-                coverage *= shading.pathAt(x, y);
-            }
-            out[x] = blendPixel(coverage == 1.0F ? shadedPixel : scaled(shadedPixel, coverage),
-                                out[x], blend);
         }
-    }
+    });
 }
 
 void drawTransformed(const RgbaImage& source, RgbaImage& destination, const Transform& transform,
@@ -201,64 +204,71 @@ void drawTransformed(const RgbaImage& source, RgbaImage& destination, const Tran
     const double inverseScaleX = 1.0 / transform.scaleX;
     const double inverseScaleY = 1.0 / transform.scaleY;
 
-    for (std::int32_t y = 0; y < destination.height(); ++y) {
-        Rgba* out = destination.row(y);
-        for (std::int32_t x = 0; x < destination.width(); ++x) {
-            // Sample at pixel centres so a 1:1 transform is an exact copy
-            // rather than a half-pixel blur.
-            const double dx = (x + 0.5) - destinationCentreX - transform.positionX;
-            const double dy = (y + 0.5) - destinationCentreY - transform.positionY;
+    parallelRows(
+        destination.height(), rowsWorthAPiece(destination.width()),
+        [&](std::int32_t first, std::int32_t last) {
+            for (std::int32_t y = first; y < last; ++y) {
+                Rgba* out = destination.row(y);
+                for (std::int32_t x = 0; x < destination.width(); ++x) {
+                    // Sample at pixel centres so a 1:1 transform is an exact copy
+                    // rather than a half-pixel blur.
+                    const double dx = (x + 0.5) - destinationCentreX - transform.positionX;
+                    const double dy = (y + 0.5) - destinationCentreY - transform.positionY;
 
-            const double unrotatedX = dx * cosine + dy * sine;
-            const double unrotatedY = -dx * sine + dy * cosine;
+                    const double unrotatedX = dx * cosine + dy * sine;
+                    const double unrotatedY = -dx * sine + dy * cosine;
 
-            const double sourceX = unrotatedX * inverseScaleX + transform.anchorX + sourceCentreX;
-            const double sourceY = unrotatedY * inverseScaleY + transform.anchorY + sourceCentreY;
+                    const double sourceX =
+                        unrotatedX * inverseScaleX + transform.anchorX + sourceCentreX;
+                    const double sourceY =
+                        unrotatedY * inverseScaleY + transform.anchorY + sourceCentreY;
 
-            if (cropped && (sourceX < keepLeft || sourceX >= keepRight || sourceY < keepTop ||
-                            sourceY >= keepBottom)) {
-                continue;  // outside the crop is transparent, like outside the source
-            }
+                    if (cropped && (sourceX < keepLeft || sourceX >= keepRight ||
+                                    sourceY < keepTop || sourceY >= keepBottom)) {
+                        continue;  // outside the crop is transparent, like outside the source
+                    }
 
-            Rgba sample = source.sampleBilinear(static_cast<float>(sourceX - 0.5),
-                                                static_cast<float>(sourceY - 0.5));
-            if (sample.a <= 0.0F && sample.r == 0.0F && sample.g == 0.0F && sample.b == 0.0F) {
-                continue;
+                    Rgba sample = source.sampleBilinear(static_cast<float>(sourceX - 0.5),
+                                                        static_cast<float>(sourceY - 0.5));
+                    if (sample.a <= 0.0F && sample.r == 0.0F && sample.g == 0.0F &&
+                        sample.b == 0.0F) {
+                        continue;
+                    }
+                    if (shading.grade != nullptr || shading.keying()) {
+                        // Keyed after the sample rather than before it, which is what
+                        // the shader does -- it keys what comes back from the texture
+                        // unit. Keying first would mean a scaled clip was keyed at a
+                        // different resolution than it is drawn at, and the two paths
+                        // would disagree along every edge.
+                        sample = shaded(sample, shading);
+                    }
+                    if (shading.vignetting()) {
+                        const float gain = vignetteGain(*shading.vignette, destination.width(),
+                                                        destination.height(), x, y);
+                        sample.r *= gain;
+                        sample.g *= gain;
+                        sample.b *= gain;
+                    }
+                    float coverage = opacity;
+                    if (shading.masking()) {
+                        coverage *= maskCoverage(*shading.mask, destination.width(),
+                                                 destination.height(), x, y);
+                    }
+                    if (shading.wiping()) {
+                        coverage *= maskCoverage(*shading.wipe, destination.width(),
+                                                 destination.height(), x, y);
+                    }
+                    if (shading.pathMasking()) {
+                        coverage *= shading.pathAt(x, y);
+                    }
+                    if (coverage <= 0.0F) {
+                        continue;
+                    }
+                    out[x] = blendPixel(coverage == 1.0F ? sample : scaled(sample, coverage),
+                                        out[x], blend);
+                }
             }
-            if (shading.grade != nullptr || shading.keying()) {
-                // Keyed after the sample rather than before it, which is what
-                // the shader does -- it keys what comes back from the texture
-                // unit. Keying first would mean a scaled clip was keyed at a
-                // different resolution than it is drawn at, and the two paths
-                // would disagree along every edge.
-                sample = shaded(sample, shading);
-            }
-            if (shading.vignetting()) {
-                const float gain = vignetteGain(*shading.vignette, destination.width(),
-                                                destination.height(), x, y);
-                sample.r *= gain;
-                sample.g *= gain;
-                sample.b *= gain;
-            }
-            float coverage = opacity;
-            if (shading.masking()) {
-                coverage *=
-                    maskCoverage(*shading.mask, destination.width(), destination.height(), x, y);
-            }
-            if (shading.wiping()) {
-                coverage *=
-                    maskCoverage(*shading.wipe, destination.width(), destination.height(), x, y);
-            }
-            if (shading.pathMasking()) {
-                coverage *= shading.pathAt(x, y);
-            }
-            if (coverage <= 0.0F) {
-                continue;
-            }
-            out[x] =
-                blendPixel(coverage == 1.0F ? sample : scaled(sample, coverage), out[x], blend);
-        }
-    }
+        });
 }
 
 }  // namespace zaro::render

@@ -243,9 +243,9 @@ can play video, and keep the GIFs for READMEs and places that only take images.
 - **Rendering was slow here** (fixed after these captures): the last eight
   seconds of the cut took about 90 seconds, and the whole 32 seconds about four
   minutes (H.264 preset, four-core machine, with a screen recording running at
-  the same time). It was the Windows build, not the recording: the whole cut now
-  renders in 1 min 15 s where it took 4 min 20 s with nothing else running
-  (PLAN.md, Phase 8v).
+  the same time). It was the program, not the recording: the whole cut now
+  renders in 42 s where it took 4 min 20 s with nothing else running
+  (PLAN.md, Phases 8v and 8w).
 
 ## Re-capturing
 

@@ -85,6 +85,7 @@ add_executable(zaro_core_tests
     render/test_resample.cpp
     render/test_shapes.cpp
     render/test_text.cpp
+    render/test_parallel.cpp
     render/test_audio_graph.cpp
     render/test_audio_processing.cpp
     render/test_loudness.cpp

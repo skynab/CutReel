@@ -5862,3 +5862,68 @@ codes instead. A 16-bit one needs the interpolation.
 **Not measured: Linux and macOS.** The `/Ob2` change is Windows-only. The loop
 rewrite and the title layer apply everywhere, but how much they gain there has
 not been timed.
+
+### Phase 8w — the picture on every core, into memory it already has §7.7 ✅
+
+8v left the picture on one thread. Spreading its loops across the four cores
+was expected to be the next large gain, and on its own it was not: the
+showreel went from 75 s to 67 s. Converting a decoded frame to linear light
+took 22 ms on four cores where one had taken 29. The arithmetic had been split
+and the time had not, so the time was not in the arithmetic.
+
+**A decoded frame goes into the memory of the last one.** Each frame was
+converted into a new 33 MB image, which went into the frame cache, and the
+oldest frame went out of it. On Windows a block that size comes from the
+system when it is allocated and goes back when it is freed. So every frame
+paid for thousands of page faults on its first write, which the kernel serves
+largely one at a time, and every eviction paid to give the memory back.
+`FrameCache` now keeps the last frame it evicts, one frame beyond its budget,
+and `takeSpare` hands it to `ProjectMediaSource` to decode into. `clear`
+gives it back. On its own that took the showreel only to 68 s, because the
+work was still on one core. Together with the threading it took it to 42 s.
+
+**`parallelRows`, in `core/`.** The rows of a loop are handed out in pieces,
+four a thread, to a pool of one thread fewer than the machine has cores. The
+calling thread does pieces too. The pool is the first code in `core/` to start
+threads: it links `Threads::Threads` and is never destroyed, so a render
+thread still running as the program exits cannot reach a pool whose threads
+have gone. Work under about 16,000 pixels a piece stays on the calling thread,
+as does a call made from inside a piece, so a test's 64-pixel frame never
+meets the pool. Five loops use it: both input conversions, the 8-bit and
+16-bit output conversion, and both of the compositor's drawing loops. Each row
+is computed exactly as before, and none reads what another writes. So
+splitting cannot change a pixel. The showreel's 800 frames decode identical to
+the file made before 8v, and its sound to the same checksum.
+
+Per 1080p frame with x264 taken out of it, the conversion in went from 22 ms
+to 9, laying a clip over the frame from 11 to 5, and the cache's eviction
+from 3.4 to nothing. With H.264 the showreel renders in 42 s, against 75 s
+after 8v and 4 min 20 s before it. x264 alone takes 15 s to encode the same
+frames on this machine, so the encoder is now about a third of the time.
+
+The core tests hold the pool to its promises:
+- every row is done exactly once, for counts from 1 to 2161 and pieces of 1 to
+  100 rows;
+- small work stays on the calling thread;
+- a call from inside a piece runs in place;
+- six threads splitting work at once each get all of their own rows;
+- a throw on the calling thread comes back to the caller.
+
+A 1920-wide frame split into pieces matches the same rows done one at a time,
+both converted to 8 bits and transformed over a background. The frame cache's
+test checks that the spare is the evicted frame's own memory, given back once,
+and let go of by `clear`.
+
+**Not done: the encoder's conversion, the clear, and the drawing of titles.**
+The Y'CbCr scale (`sws_scale`, about 5 ms) runs on one thread, and so do the
+frame's clear (3 ms) and a title's colouring. They are next if a profile says
+so.
+
+**Not done: the other per-pixel loops.** These do not use the pool yet: the
+effect stack's filters, the highlight tone map, and the row loop in the GPU
+compositor. Nor do the scopes, which add into shared counts and would need a
+count per piece, summed afterwards.
+
+**Not measured: Linux and macOS.** Both allocators give large blocks back to
+the system as Windows does, so the spare should help there too. That is a
+reason to measure, not a measurement.

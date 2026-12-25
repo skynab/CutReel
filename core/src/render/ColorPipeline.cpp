@@ -9,6 +9,7 @@
 #include <map>
 #include <utility>
 
+#include "zaro/core/Parallel.h"
 #include "zaro/core/render/Gamut.h"
 
 namespace zaro::render {
@@ -394,28 +395,31 @@ Status toLinear(const media::VideoFrame& source, RgbaImage& out) {
         // limited-range RGB file is not a thing cameras or editors produce.
         constexpr float kInv255 = 1.0F / 255.0F;
 
-        for (std::int32_t y = 0; y < height; ++y) {
-            const std::uint8_t* row =
-                source.plane(0) +
-                static_cast<std::size_t>(y) * static_cast<std::size_t>(source.stride(0));
-            Rgba* destination = out.row(y);
-            for (std::int32_t x = 0; x < width; ++x) {
-                const std::int32_t at = x * components;
-                const float r = rgbLut(static_cast<float>(row[at]) * kInv255);
-                const float g = rgbLut(static_cast<float>(row[at + 1]) * kInv255);
-                const float b = rgbLut(static_cast<float>(row[at + 2]) * kInv255);
-                // Straight alpha, as every RGBA still stores it. The compositor
-                // premultiplies where it needs to; doing it here would be doing
-                // it twice.
-                const float a = format.hasAlpha ? static_cast<float>(row[at + 3]) * kInv255 : 1.0F;
-                if (convertRgbGamut) {
-                    const auto converted = rgbGamut.apply(r, g, b);
-                    destination[x] = Rgba{converted[0], converted[1], converted[2], a};
-                } else {
-                    destination[x] = Rgba{r, g, b, a};
+        parallelRows(height, rowsWorthAPiece(width), [&](std::int32_t first, std::int32_t last) {
+            for (std::int32_t y = first; y < last; ++y) {
+                const std::uint8_t* row =
+                    source.plane(0) +
+                    static_cast<std::size_t>(y) * static_cast<std::size_t>(source.stride(0));
+                Rgba* destination = out.row(y);
+                for (std::int32_t x = 0; x < width; ++x) {
+                    const std::int32_t at = x * components;
+                    const float r = rgbLut(static_cast<float>(row[at]) * kInv255);
+                    const float g = rgbLut(static_cast<float>(row[at + 1]) * kInv255);
+                    const float b = rgbLut(static_cast<float>(row[at + 2]) * kInv255);
+                    // Straight alpha, as every RGBA still stores it. The compositor
+                    // premultiplies where it needs to; doing it here would be doing
+                    // it twice.
+                    const float a =
+                        format.hasAlpha ? static_cast<float>(row[at + 3]) * kInv255 : 1.0F;
+                    if (convertRgbGamut) {
+                        const auto converted = rgbGamut.apply(r, g, b);
+                        destination[x] = Rgba{converted[0], converted[1], converted[2], a};
+                    } else {
+                        destination[x] = Rgba{r, g, b, a};
+                    }
                 }
             }
-        }
+        });
         return {};
     }
 
@@ -467,60 +471,62 @@ Status toLinear(const media::VideoFrame& source, RgbaImage& out) {
     // Row pointers rather than a per-pixel accessor. sampleAt() carries
     // always-on bounds checks, which are the right thing everywhere except the
     // one place they run six million times a frame.
-    for (std::int32_t y = 0; y < height; ++y) {
-        const std::int32_t chromaY = y >> format.chromaShiftY;
-        const std::uint8_t* lumaRow =
-            source.plane(0) +
-            static_cast<std::size_t>(y) * static_cast<std::size_t>(source.stride(0));
-        const std::uint8_t* cbRow =
-            source.plane(1) +
-            static_cast<std::size_t>(chromaY) * static_cast<std::size_t>(source.stride(1));
-        const std::uint8_t* crRow =
-            semiPlanar ? nullptr
-                       : source.plane(2) + static_cast<std::size_t>(chromaY) *
-                                               static_cast<std::size_t>(source.stride(2));
+    parallelRows(height, rowsWorthAPiece(width), [&](std::int32_t first, std::int32_t last) {
+        for (std::int32_t y = first; y < last; ++y) {
+            const std::int32_t chromaY = y >> format.chromaShiftY;
+            const std::uint8_t* lumaRow =
+                source.plane(0) +
+                static_cast<std::size_t>(y) * static_cast<std::size_t>(source.stride(0));
+            const std::uint8_t* cbRow =
+                source.plane(1) +
+                static_cast<std::size_t>(chromaY) * static_cast<std::size_t>(source.stride(1));
+            const std::uint8_t* crRow =
+                semiPlanar ? nullptr
+                           : source.plane(2) + static_cast<std::size_t>(chromaY) *
+                                                   static_cast<std::size_t>(source.stride(2));
 
-        Rgba* destination = out.row(y);
-        for (std::int32_t x = 0; x < width; ++x) {
-            const std::int32_t chromaX = x >> format.chromaShiftX;
+            Rgba* destination = out.row(y);
+            for (std::int32_t x = 0; x < width; ++x) {
+                const std::int32_t chromaX = x >> format.chromaShiftX;
 
-            float rawY = readSample(lumaRow, x);
-            float rawCb = 0.0F;
-            float rawCr = 0.0F;
-            if (semiPlanar) {
-                // NV12 and P010 interleave Cb and Cr in one plane.
-                rawCb = readSample(cbRow, chromaX * 2);
-                rawCr = readSample(cbRow, chromaX * 2 + 1);
-            } else {
-                rawCb = readSample(cbRow, chromaX);
-                rawCr = readSample(crRow, chromaX);
-            }
-            if (deep) {
-                rawY *= deepShift;
-                rawCb *= deepShift;
-                rawCr *= deepShift;
-            }
+                float rawY = readSample(lumaRow, x);
+                float rawCb = 0.0F;
+                float rawCr = 0.0F;
+                if (semiPlanar) {
+                    // NV12 and P010 interleave Cb and Cr in one plane.
+                    rawCb = readSample(cbRow, chromaX * 2);
+                    rawCr = readSample(cbRow, chromaX * 2 + 1);
+                } else {
+                    rawCb = readSample(cbRow, chromaX);
+                    rawCr = readSample(crRow, chromaX);
+                }
+                if (deep) {
+                    rawY *= deepShift;
+                    rawCb *= deepShift;
+                    rawCr *= deepShift;
+                }
 
-            const float yy = (rawY - scale.lumaOffset) * scale.lumaScale;
-            // Chroma is centred on the midpoint of its range, not on zero.
-            const float cbCentred = (rawCb - midpoint) * scale.chromaScale;
-            const float crCentred = (rawCr - midpoint) * scale.chromaScale;
+                const float yy = (rawY - scale.lumaOffset) * scale.lumaScale;
+                // Chroma is centred on the midpoint of its range, not on zero.
+                const float cbCentred = (rawCb - midpoint) * scale.chromaScale;
+                const float crCentred = (rawCr - midpoint) * scale.chromaScale;
 
-            const float rPrime = yy + crToR * crCentred;
-            const float gPrime = yy - crToG * crCentred - cbToG * cbCentred;
-            const float bPrime = yy + cbToB * cbCentred;
+                const float rPrime = yy + crToR * crCentred;
+                const float gPrime = yy - crToG * crCentred - cbToG * cbCentred;
+                const float bPrime = yy + cbToB * cbCentred;
 
-            const float r = lut(rPrime);
-            const float g = lut(gPrime);
-            const float b = lut(bPrime);
-            if (convertGamut) {
-                const auto converted = gamut.apply(r, g, b);
-                destination[x] = Rgba{converted[0], converted[1], converted[2], 1.0F};
-            } else {
-                destination[x] = Rgba{r, g, b, 1.0F};
+                const float r = lut(rPrime);
+                const float g = lut(gPrime);
+                const float b = lut(bPrime);
+                if (convertGamut) {
+                    const auto converted = gamut.apply(r, g, b);
+                    destination[x] = Rgba{converted[0], converted[1], converted[2], 1.0F};
+                } else {
+                    destination[x] = Rgba{r, g, b, 1.0F};
+                }
             }
         }
-    }
+    });
     return {};
 }
 
@@ -560,40 +566,44 @@ Status toDisplay(const RgbaImage& source, Sample* destination, std::int32_t stri
 
     const TransferLut& lut = lutFor(transfer, false);
 
-    for (std::int32_t y = 0; y < source.height(); ++y) {
-        const Rgba* pixels = source.row(y);
-        Sample* out = destination + static_cast<std::size_t>(y) * stride;
-        for (std::int32_t x = 0; x < source.width(); ++x) {
-            const Rgba& pixel = pixels[x];
-            // With alpha, the colour is un-premultiplied against it: straight,
-            // as every format with an alpha channel expects. Fully transparent
-            // pixels have no colour to recover, so they become black rather
-            // than a division by zero.
-            //
-            // Without, the colour stays as it is, which in a premultiplied
-            // working space is the picture over black -- the same pixels as the
-            // same graphic laid over a black solid. Dividing here too made a
-            // half-transparent title come out solid, and the soft edge of every
-            // letter over nothing come out at full strength.
-            const float alpha = pixel.a;
-            const float inverse = !withAlpha ? 1.0F : alpha > 1e-6F ? 1.0F / alpha : 0.0F;
+    parallelRows(
+        source.height(), rowsWorthAPiece(source.width()),
+        [&](std::int32_t first, std::int32_t last) {
+            for (std::int32_t y = first; y < last; ++y) {
+                const Rgba* pixels = source.row(y);
+                Sample* out = destination + static_cast<std::size_t>(y) * stride;
+                for (std::int32_t x = 0; x < source.width(); ++x) {
+                    const Rgba& pixel = pixels[x];
+                    // With alpha, the colour is un-premultiplied against it: straight,
+                    // as every format with an alpha channel expects. Fully transparent
+                    // pixels have no colour to recover, so they become black rather
+                    // than a division by zero.
+                    //
+                    // Without, the colour stays as it is, which in a premultiplied
+                    // working space is the picture over black -- the same pixels as the
+                    // same graphic laid over a black solid. Dividing here too made a
+                    // half-transparent title come out solid, and the soft edge of every
+                    // letter over nothing come out at full strength.
+                    const float alpha = pixel.a;
+                    const float inverse = !withAlpha ? 1.0F : alpha > 1e-6F ? 1.0F / alpha : 0.0F;
 
-            const auto encode = [&](float value) {
-                return toStep<Sample>(clamp01(lut(clamp01(value * inverse))) * kTop);
-            };
-            out[(x * components) + 0] = encode(pixel.r);
-            out[(x * components) + 1] = encode(pixel.g);
-            out[(x * components) + 2] = encode(pixel.b);
-            if (withAlpha) {
-                // Straight alpha, and linear: coverage is not a light level, so
-                // the transfer curve has no business on it. Every format that
-                // carries an alpha channel -- ProRes 4444, PNG, QuickTime RLE
-                // -- expects it straight, which is why the colour above is
-                // divided by it rather than left premultiplied.
-                out[(x * components) + 3] = toStep<Sample>(clamp01(alpha) * kTop);
+                    const auto encode = [&](float value) {
+                        return toStep<Sample>(clamp01(lut(clamp01(value * inverse))) * kTop);
+                    };
+                    out[(x * components) + 0] = encode(pixel.r);
+                    out[(x * components) + 1] = encode(pixel.g);
+                    out[(x * components) + 2] = encode(pixel.b);
+                    if (withAlpha) {
+                        // Straight alpha, and linear: coverage is not a light level, so
+                        // the transfer curve has no business on it. Every format that
+                        // carries an alpha channel -- ProRes 4444, PNG, QuickTime RLE
+                        // -- expects it straight, which is why the colour above is
+                        // divided by it rather than left premultiplied.
+                        out[(x * components) + 3] = toStep<Sample>(clamp01(alpha) * kTop);
+                    }
+                }
             }
-        }
-    }
+        });
     return {};
 }
 

@@ -1,3 +1,6 @@
+# parallelRows (Parallel.cpp) starts threads of its own.
+find_package(Threads REQUIRED)
+
 find_package(nlohmann_json 3.11 QUIET)
 if(NOT nlohmann_json_FOUND)
     include(FetchContent)
@@ -13,6 +16,7 @@ add_library(zaro_core
     src/Check.cpp
     src/Environment.cpp
     src/Error.cpp
+    src/Parallel.cpp
     src/edit/Command.cpp
     src/edit/CommandStack.cpp
     src/edit/OperationsAnnotation.cpp
@@ -121,7 +125,7 @@ target_include_directories(zaro_core
 # nlohmann_json is PRIVATE on purpose: the JSON library is an implementation
 # detail of core/io and must not become part of every consumer's include path.
 target_link_libraries(zaro_core
-    PRIVATE zaro::warnings nlohmann_json::nlohmann_json)
+    PRIVATE zaro::warnings nlohmann_json::nlohmann_json Threads::Threads)
 
 target_compile_features(zaro_core PUBLIC cxx_std_20)
 
