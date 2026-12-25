@@ -990,6 +990,81 @@ TEST_CASE("Relinking a file that really moved", "[gui]") {
     QApplication::processEvents();
 }
 
+// Relinking a file an old project could not find when it was opened.
+TEST_CASE("A file missing since an old project opened is caught up when relinked", "[gui]") {
+    // The catch-up on opening reads each file again for what its project's
+    // build did not record -- but only the files that are there. One found
+    // later by relinking has clips set up against the stored pixels, and a
+    // phone clip stood up by hand would show turned twice until the project
+    // was reopened.
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const std::filesystem::path relinkRoot =
+        std::filesystem::temp_directory_path() / "zaro-selftest-relink-old";
+    zaro::app::testing::discard(relinkRoot);
+    std::filesystem::create_directories(relinkRoot / "found");
+    const std::filesystem::path found = relinkRoot / "found" / "rotated_texture.mp4";
+    std::filesystem::copy_file(zaro::app::testing::mediaFixture("rotated_texture.mp4"), found);
+
+    auto probed = zaro::platform::ffmpeg::probe(found.string());
+    if (!probed) {
+        zaro::app::testing::failf("%s (run testdata/generate.sh)\n",
+                                  probed.error().toString().c_str());
+    }
+    // As 0.7.2 saved it: no turn recorded, and nowhere it can be found.
+    zaro::model::MediaRef old;
+    old.path = (relinkRoot / "gone" / "rotated_texture.mp4").string();
+    old.name = "rotated_texture";
+    old.info = *probed;
+    old.info.revision = 1;
+    old.info.videoStreams.front().rotationDegrees = 0;
+    auto imported = zaro::edit::makeImportMedia(window.project(), old);
+    REQUIRE(imported);
+    window.commands().execute(window.project(), std::move(*imported));
+    const auto oldId = window.project().media().back().id;
+
+    const auto sequenceId = window.sequence()->id();
+    const auto trackId = window.sequence()->videoTracks().front().id();
+    const zaro::time::Rational rate = window.sequence()->frameRate();
+    zaro::model::Clip clip;
+    clip.id = window.project().ids().next<zaro::model::ClipTag>();
+    clip.source = oldId;
+    clip.sourceRange = zaro::time::TimeRange{zaro::time::RationalTime{0, rate},
+                                             zaro::time::RationalTime{10, rate}};
+    clip.timelineRange = zaro::time::TimeRange{zaro::time::RationalTime{5000, rate},
+                                               zaro::time::RationalTime{10, rate}};
+    clip.transform.rotationDegrees = 90.0;  // stood up by hand
+    const auto clipId = clip.id;
+    auto overwrite = zaro::edit::makeOverwrite(window.project(), {sequenceId, trackId}, clip);
+    REQUIRE(overwrite);
+    window.commands().execute(window.project(), std::move(*overwrite));
+    const auto turnOf = [&] {
+        const auto* placed =
+            window.project().findSequence(sequenceId)->findTrack(trackId)->find(clipId);
+        REQUIRE(placed != nullptr);
+        return placed->transform.rotationDegrees;
+    };
+
+    auto report = window.relinkMedia(relinkRoot.string());
+    if (!report) {
+        zaro::app::testing::failf("%s\n", report.error().toString().c_str());
+    }
+    REQUIRE(report->matches.size() == 1);
+    CHECK(window.project().findMedia(oldId)->info.revision == zaro::media::kProbeRevision);
+    CHECK(window.project().findMedia(oldId)->info.primaryVideo()->rotationDegrees == 90);
+    CHECK(turnOf() == 0.0);
+    // One step with the relink, and undone with it.
+    window.commands().undo(window.project());
+    CHECK(window.project().findMedia(oldId)->path == old.path);
+    CHECK(turnOf() == 90.0);
+
+    while (window.commands().canUndo()) {
+        window.commands().undo(window.project());
+    }
+    static_cast<void>(window.reopenMedia());
+    zaro::app::testing::discard(relinkRoot);
+}
+
 // The media browser: look through a folder, take what is wanted.
 TEST_CASE("The media browser imports what is wanted", "[gui]") {
     auto& window = zaro::app::testing::gui();

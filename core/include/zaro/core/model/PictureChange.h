@@ -5,6 +5,10 @@
 
 #include "zaro/core/model/Ids.h"
 
+namespace zaro::media {
+struct MediaInfo;
+}
+
 namespace zaro::model {
 
 class Project;
@@ -46,5 +50,16 @@ struct PictureChange {
 /// loaded: the clips are moved to the picture as it now is, not edited.
 /// Returns how many clips were changed.
 std::size_t followPictureChange(Project& project, MediaRefId media, const PictureChange& change);
+
+/// Bring a media's saved probe up to what this build records, from `fresh` --
+/// a probe of its file just made -- and carry its clips over to the picture as
+/// it is drawn now (followPictureChange).
+///
+/// Only the facts a later revision added are taken: pixel aspect and rotation.
+/// And only from a file the size the project saved: one of another size is
+/// another file, and nothing is changed. A media with no picture has nothing
+/// here to catch up. Returns whether the probe was brought up to date; one
+/// already current is left as it is.
+bool catchUpSavedProbe(Project& project, MediaRefId media, const media::MediaInfo& fresh);
 
 }  // namespace zaro::model

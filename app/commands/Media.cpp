@@ -9,9 +9,12 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
+#include <utility>
 
 #include "zaro/core/io/ProjectIo.h"
 #include "zaro/core/io/Relink.h"
+#include "zaro/platform/ffmpeg/FFmpegMedia.h"
 #include "zaro/platform/ffmpeg/FFmpegRender.h"
 
 namespace zaro::app::commands {
@@ -27,13 +30,24 @@ Result<io::RelinkReport> relinkMedia(const Context& context, const std::string& 
         return report;
     }
     for (const io::RelinkMatch& match : report->matches) {
-        auto built = edit::makeRelinkMedia(context.project(), match.media, match.found);
+        // A file that was missing when an old project opened was never read
+        // again for what this build records, so its clips still stand as the
+        // build that saved them drew it. Read now, it is caught up with the
+        // relink, as one step to undo.
+        std::optional<media::MediaInfo> fresh;
+        const model::MediaRef* media = context.project().findMedia(match.media);
+        if (media != nullptr && media->info.revision < media::kProbeRevision &&
+            !media->info.videoStreams.empty()) {
+            if (auto probed = platform::ffmpeg::probe(match.found)) {
+                fresh = std::move(*probed);
+            }
+        }
+        auto built =
+            edit::makeRelinkMedia(context.project(), match.media, match.found, std::move(fresh));
         if (!built) {
             continue;  // it went missing again between looking and linking
         }
         context.commands().execute(context.project(), std::move(*built));
-    }
-    if (!report->matches.empty()) {
     }
     return report;
 }

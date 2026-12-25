@@ -38,7 +38,8 @@ namespace zaro::platform::ffmpeg {
 /// those two facts alone are taken -- and only when it is still the size it
 /// was, so it is the same file. Everything else stays as the project had it.
 /// A file that is not there, or not the same, is left as it is and tried again
-/// the next time the project is opened.
+/// the next time the project is opened, or when it is relinked (see
+/// edit::makeRelinkMedia).
 ///
 /// The build that saved such a project drew those files' stored pixels as they
 /// were, and its clips were set up against that picture. Each file's clips are

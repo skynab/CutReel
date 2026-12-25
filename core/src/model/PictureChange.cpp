@@ -6,6 +6,7 @@
 #include <optional>
 #include <utility>
 
+#include "zaro/core/media/MediaInfo.h"
 #include "zaro/core/media/Rotation.h"
 #include "zaro/core/model/Animation.h"
 #include "zaro/core/model/ClipKind.h"
@@ -211,6 +212,35 @@ std::size_t followPictureChange(Project& project, MediaRefId media, const Pictur
         }
     }
     return followed;
+}
+
+bool catchUpSavedProbe(Project& project, MediaRefId media, const media::MediaInfo& fresh) {
+    MediaRef* ref = nullptr;
+    for (MediaRef& candidate : project.mediaMutable()) {
+        if (candidate.id == media) {
+            ref = &candidate;
+        }
+    }
+    if (ref == nullptr || ref->info.revision >= media::kProbeRevision ||
+        ref->info.videoStreams.empty()) {
+        return false;
+    }
+    media::VideoStreamInfo& saved = ref->info.videoStreams.front();
+    const media::VideoStreamInfo* found = fresh.primaryVideo();
+    if (found == nullptr || found->width != saved.width || found->height != saved.height) {
+        return false;
+    }
+    // Drawn from these now, where the build that saved them drew the stored
+    // pixels as they were: the clips set up against that picture are carried
+    // over to this one.
+    const PictureChange change{
+        media::quarterTurn(found->rotationDegrees) - media::quarterTurn(saved.rotationDegrees),
+        found->pixelAspect.toDouble() / saved.pixelAspect.toDouble()};
+    saved.pixelAspect = found->pixelAspect;
+    saved.rotationDegrees = found->rotationDegrees;
+    ref->info.revision = media::kProbeRevision;
+    followPictureChange(project, media, change);
+    return true;
 }
 
 }  // namespace zaro::model

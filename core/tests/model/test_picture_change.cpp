@@ -1,11 +1,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include "zaro/core/edit/Operations.h"
+#include "zaro/core/media/MediaInfo.h"
 #include "zaro/core/model/PictureChange.h"
 #include "zaro/core/render/Compositing.h"
 #include "zaro/core/render/Resample.h"
@@ -334,4 +338,105 @@ TEST_CASE("Only clips that draw the file's picture follow it", "[model][rotation
         CHECK(model::followPictureChange(f.project, f.longMedia, {360, 1.0}) == 0);
         CHECK(f.track(f.v1).find(turnedId)->transform.rotationDegrees == 0.0);
     }
+}
+
+namespace {
+
+/// What a phone's portrait file says when it is read now: stored landscape,
+/// with the turn that stands it up.
+media::MediaInfo readNow(std::int32_t width = 1920, std::int32_t height = 1080) {
+    media::MediaInfo info;
+    media::VideoStreamInfo video;
+    video.width = width;
+    video.height = height;
+    video.rotationDegrees = 90;
+    info.videoStreams.push_back(video);
+    return info;
+}
+
+/// A media saved by a build that recorded no turn, with a clip on it somebody
+/// stood up by hand.
+model::ClipId savedLongAgo(Fixture& f) {
+    for (model::MediaRef& media : f.project.mediaMutable()) {
+        if (media.id == f.longMedia) {
+            media.info.revision = 1;
+        }
+    }
+    model::Clip clip = f.clip(0, 50);
+    clip.transform.rotationDegrees = 90.0;
+    return placed(f, clip, f.v1).id;
+}
+
+const model::MediaRef& longMedia(const Fixture& f) {
+    return *f.project.findMedia(f.longMedia);
+}
+
+}  // namespace
+
+TEST_CASE("A saved probe caught up from its file carries its clips over",
+          "[model][rotation][probe]") {
+    Fixture f;
+    const model::ClipId id = savedLongAgo(f);
+    const auto turn = [&] { return f.track(f.v1).find(id)->transform.rotationDegrees; };
+
+    SECTION("from the same file") {
+        CHECK(model::catchUpSavedProbe(f.project, f.longMedia, readNow()));
+        CHECK(longMedia(f).info.revision == media::kProbeRevision);
+        CHECK(longMedia(f).info.primaryVideo()->rotationDegrees == 90);
+        CHECK(turn() == 0.0);
+        // Once: a probe that is current is not caught up again, which would
+        // take the turn off a second time.
+        CHECK_FALSE(model::catchUpSavedProbe(f.project, f.longMedia, readNow()));
+        CHECK(turn() == 0.0);
+    }
+    SECTION("not from a file of another size, which is another file") {
+        CHECK_FALSE(model::catchUpSavedProbe(f.project, f.longMedia, readNow(1280, 720)));
+        CHECK(longMedia(f).info.revision == 1);
+        CHECK(turn() == 90.0);
+    }
+    SECTION("not from one with no picture") {
+        CHECK_FALSE(model::catchUpSavedProbe(f.project, f.longMedia, media::MediaInfo{}));
+        CHECK(turn() == 90.0);
+    }
+}
+
+TEST_CASE("A file found again by relinking is caught up in the same step",
+          "[model][rotation][relink]") {
+    // Missing when its project was opened, so never caught up: its clips stand
+    // as the build that saved them drew it until it is found.
+    Fixture f;
+    const model::ClipId id = savedLongAgo(f);
+    const auto turn = [&] { return f.track(f.v1).find(id)->transform.rotationDegrees; };
+    const std::filesystem::path found =
+        std::filesystem::temp_directory_path() / "zaro-picture-change-relink.mov";
+    {
+        std::ofstream{found, std::ios::binary} << "the picture";
+    }
+
+    SECTION("and undone with it") {
+        auto built = edit::makeRelinkMedia(f.project, f.longMedia, found.string(), readNow());
+        REQUIRE(built);
+        f.stack.execute(f.project, std::move(*built));
+        CHECK(longMedia(f).path == found.string());
+        CHECK(longMedia(f).info.revision == media::kProbeRevision);
+        CHECK(turn() == 0.0);
+
+        f.stack.undo(f.project);
+        CHECK(longMedia(f).path == "/media/long.mov");
+        CHECK(longMedia(f).info.revision == 1);
+        CHECK(turn() == 90.0);
+
+        f.stack.redo(f.project);
+        CHECK(turn() == 0.0);
+    }
+    SECTION("but only when the file was read") {
+        auto built = edit::makeRelinkMedia(f.project, f.longMedia, found.string());
+        REQUIRE(built);
+        f.stack.execute(f.project, std::move(*built));
+        CHECK(longMedia(f).info.revision == 1);
+        CHECK(turn() == 90.0);
+    }
+
+    std::error_code ignored;
+    std::filesystem::remove(found, ignored);
 }

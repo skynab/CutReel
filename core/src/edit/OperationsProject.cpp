@@ -17,6 +17,7 @@
 #include "zaro/core/Check.h"
 #include "zaro/core/edit/Operations.h"
 #include "zaro/core/media/Waveform.h"
+#include "zaro/core/model/PictureChange.h"
 
 #include "OperationsCommon.h"
 
@@ -97,11 +98,12 @@ private:
 class RelinkMediaCommand final : public ProjectCommand {
 public:
     RelinkMediaCommand(model::MediaRefId media, std::string path, std::string digest,
-                       std::string description)
+                       std::optional<media::MediaInfo> fresh, std::string description)
         : ProjectCommand{std::move(description)},
           media_{media},
           path_{std::move(path)},
-          digest_{std::move(digest)} {}
+          digest_{std::move(digest)},
+          fresh_{std::move(fresh)} {}
 
 protected:
     void mutate(Project& project) override {
@@ -115,12 +117,16 @@ protected:
                 media.contentHash.clear();
             }
         }
+        if (fresh_) {
+            model::catchUpSavedProbe(project, media_, *fresh_);
+        }
     }
 
 private:
     model::MediaRefId media_;
     std::string path_;
     std::string digest_;
+    std::optional<media::MediaInfo> fresh_;
 };
 
 class ImportMediaCommand final : public ProjectCommand {
@@ -299,7 +305,7 @@ Result<CommandPtr> makeSetMediaGrade(Project& project, model::MediaRefId mediaId
 }
 
 Result<CommandPtr> makeRelinkMedia(Project& project, model::MediaRefId mediaId,
-                                   const std::string& path) {
+                                   const std::string& path, std::optional<media::MediaInfo> fresh) {
     const model::MediaRef* media = project.findMedia(mediaId);
     if (media == nullptr) {
         return Error{ErrorCode::NotFound, "no such media in this project"};
@@ -314,7 +320,7 @@ Result<CommandPtr> makeRelinkMedia(Project& project, model::MediaRefId mediaId,
         return found.error();
     }
     return CommandPtr{std::make_unique<RelinkMediaCommand>(
-        mediaId, path, std::move(digest),
+        mediaId, path, std::move(digest), std::move(fresh),
         "Relink " + std::filesystem::path{path}.filename().string())};
 }
 
