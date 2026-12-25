@@ -1029,7 +1029,11 @@ private:
     ///
     /// Not while playing. Both of these are things somebody looks at when
     /// stopped, and a composite per displayed frame is the transport's budget
-    /// spent on a picture that is already on screen.
+    /// spent on a picture that is already on screen -- more than the budget,
+    /// in fact: a CPU composite of a 1080p frame took around half a second on
+    /// a four-core machine (2026-12-24). The thumbnail says it is holding a
+    /// frame while playback runs (`FrameThumb::setHeld`), and both are brought
+    /// up to date when it stops.
     void refreshInstruments();
 
     /// The composited frame, already rolled off, encoded on the delivery's

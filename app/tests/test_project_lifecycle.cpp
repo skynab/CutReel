@@ -2459,3 +2459,42 @@ TEST_CASE("Reset Panels gives the monitor row more room than the timeline", "[gu
                                   program->width(), bin->width(), effects->width());
     }
 }
+
+// The Audio workspace's thumbnail is not composited while playing -- a CPU
+// composite per frame is more than playback can spare -- and it sat there
+// looking live beside a running timecode, a picture of wherever playback began.
+TEST_CASE("The Audio thumbnail says it is holding a frame while playback runs", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    app::FrameThumb* thumb = window.frameThumb();
+    window.setWorkspace("Audio");
+    QApplication::processEvents();
+    REQUIRE(thumb->isVisible());
+    REQUIRE_FALSE(thumb->held());
+
+    REQUIRE(window.trigger("play-pause"));
+    QApplication::processEvents();
+    if (!window.playback().isPlaying()) {
+        window.setWorkspace("Edit");
+        zaro::app::testing::failf("the transport did not start\n");
+    }
+    const bool heldWhilePlaying = thumb->held();
+    // Emptied, so a picture after the stop can only be one composited for it.
+    thumb->clearFrame();
+    letLayoutSettle();
+    REQUIRE(window.trigger("play-pause"));
+    QApplication::processEvents();
+    const bool heldAfterStop = thumb->held();
+    const bool pictureAfterStop = thumb->hasFrame();
+    window.setWorkspace("Edit");
+
+    if (!heldWhilePlaying) {
+        zaro::app::testing::failf("the thumbnail did not say it was holding a frame\n");
+    }
+    if (heldAfterStop) {
+        zaro::app::testing::failf("the thumbnail still says it is holding after the stop\n");
+    }
+    if (!pictureAfterStop) {
+        zaro::app::testing::failf("stopping did not bring the thumbnail up to date\n");
+    }
+}

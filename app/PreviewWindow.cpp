@@ -758,6 +758,18 @@ void PreviewWindow::wireEditingSignals() {
         if (bars_.playButton != nullptr) {
             bars_.playButton->setText(playing ? kPauseGlyph : kPlayGlyph);
         }
+        // The thumbnail is not composited while playing (see
+        // refreshInstruments), so it says it is holding a frame rather than
+        // sitting still beside a running timecode as though it were live.
+        if (thumb_ != nullptr) {
+            thumb_->setHeld(playing);
+        }
+        if (!playing && !shuttingDown_.load(std::memory_order_relaxed)) {
+            // The playhead stops where it is, so nothing else will ask, and the
+            // scopes and the thumbnail would go on showing the frame playback
+            // started from until the next seek.
+            refreshInstruments();
+        }
         // Said at the moment somebody presses play and nothing happens, which
         // is when the question is being asked. Once per session: it is a fact
         // about the machine, and repeating it every press would be nagging

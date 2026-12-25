@@ -31,6 +31,12 @@ public:
     void clearFrame();
     /// What is under the playhead, and where the playhead is.
     void setCaption(const QString& name, const QString& timecode);
+    /// While playback runs the window does not composite for this (a CPU
+    /// composite per frame is more than playback can spare), so the picture is
+    /// the frame playback started from. Held, it is dimmed and says so, rather
+    /// than sitting beside a running timecode looking live.
+    void setHeld(bool held);
+    [[nodiscard]] bool held() const noexcept { return held_; }
 
     /// Whether anything has been given to it yet. Public so the window can skip
     /// compositing for a thumbnail nobody is looking at.
@@ -53,6 +59,7 @@ private:
     QImage frame_;
     QString name_;
     QString timecode_;
+    bool held_{false};
 };
 
 }  // namespace zaro::app
