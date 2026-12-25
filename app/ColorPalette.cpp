@@ -37,6 +37,15 @@ constexpr double kSlopeRange = 0.50;
 /// the colour of a knob without changing its level -- which is what makes a
 /// wheel feel like a wheel. The master is what changes the level, and it is
 /// added to all three equally.
+///
+/// **Red is up**, because that is where the wheel's ring draws it (and where a
+/// vectorscope puts it), then green to the lower left and blue to the lower
+/// right: a puck pushed towards a colour on the ring adds that colour. This
+/// once had red on the right, a quarter turn from the ring, so a puck dragged
+/// onto orange made the picture greener. Only where the puck is drawn changed
+/// when that was put right -- a grade is saved as its nine channel values, so a
+/// project graded before looks the same, with its pucks now over the colour the
+/// grade really is.
 struct Deviation {
     double r;
     double g;
@@ -45,8 +54,8 @@ struct Deviation {
 
 Deviation deviationOf(double x, double y, double master) {
     constexpr double kSin120 = 0.8660254037844386;
-    return Deviation{x + master, (-0.5 * x) + (kSin120 * y) + master,
-                     (-0.5 * x) - (kSin120 * y) + master};
+    return Deviation{y + master, (-kSin120 * x) - (0.5 * y) + master,
+                     (kSin120 * x) - (0.5 * y) + master};
 }
 
 /// The inverse: read a puck position back out of three channel values.
@@ -60,8 +69,8 @@ void balanceOf(const Deviation& deviation, double& x, double& y, double& master)
     const double r = deviation.r - master;
     const double g = deviation.g - master;
     const double b = deviation.b - master;
-    x = r;
-    y = (g - b) / kSqrt3;
+    x = (b - g) / kSqrt3;
+    y = r;
 }
 
 /// 0..1 across a range, and back. The sliders are all fractions; what the

@@ -5,9 +5,13 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QMouseEvent>
 #include <QToolButton>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #include <catch2/catch_test_macros.hpp>
@@ -17,6 +21,8 @@
 #include "../FrameGrab.h"
 #include "../ScopesPanel.h"
 #include "ColorManagement.h"
+#include "ColorPalette.h"
+#include "ColorWheel.h"
 #include "EffectControls.h"
 #include "GuiFixture.h"
 #include "ProgramMonitor.h"
@@ -280,6 +286,90 @@ TEST_CASE("The colour wheels lift the shadows", "[gui]") {
     }
     window.monitor()->update();
     QApplication::processEvents();
+}
+
+// A puck pressed onto a colour of the ring has to give that colour.
+//
+// The ring and the puck are drawn and worked out in two different files, and
+// for a while they were a quarter turn apart: orange on the ring made the
+// picture greener. Nothing else could see it -- every grade was internally
+// consistent, the pucks were read back where they had been put -- so this
+// reads the colour off the drawn ring, presses there, and asks the clip what
+// the grade became. It assumes nothing about where any colour is.
+TEST_CASE("A colour wheel's puck gives the colour of the ring under it", "[gui][color]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    window.setWorkspace("Color");
+    QApplication::processEvents();
+
+    const auto& sequence = *window.sequence();
+    const auto& videoTrack = sequence.videoTracks().front();
+    REQUIRE_FALSE(videoTrack.clips().empty());
+    const model::ClipId clipId = videoTrack.clips().front().id;
+    app::ColorPalette* palette = window.palette();
+    REQUIRE(palette != nullptr);
+    palette->setTarget(app::ColorPalette::GradeTarget::TimelineClip);
+    palette->setSelection(videoTrack.id(), clipId);
+    QApplication::processEvents();
+
+    auto* wheel = palette->findChild<app::ColorWheel*>("wheel-Gain");
+    REQUIRE(wheel != nullptr);
+    REQUIRE(wheel->isVisible());
+    const QImage drawn = wheel->grab().toImage();
+    const double ratio = drawn.devicePixelRatio();
+    const QRectF disc = wheel->discRect();
+    const QPointF centre = disc.center();
+    const double radius = disc.width() / 2.0;
+
+    const auto hueDistance = [](double a, double b) {
+        const double apart = std::fmod(std::abs(a - b), 360.0);
+        return std::min(apart, 360.0 - apart);
+    };
+    // Every 30 degrees, so the ring's in-between colours are held to it too,
+    // not only the six it names.
+    for (int step = 0; step < 12; ++step) {
+        const double angle = step * 30.0 * 3.14159265358979323846 / 180.0;
+        const QPointF outward{std::cos(angle), -std::sin(angle)};  // the screen's y is down
+
+        // The rim, inside its outline: the disc fades to the ground inwards.
+        const QPointF rim = centre + (outward * (radius * 0.95));
+        const QColor ring =
+            drawn.pixelColor(static_cast<int>(rim.x() * ratio), static_cast<int>(rim.y() * ratio));
+        REQUIRE(ring.hsvSaturationF() > 0.2);
+
+        // Half way out: a strong push, nowhere near a channel's floor.
+        const QPointF press = centre + (outward * (radius * 0.45));
+        QMouseEvent down(QEvent::MouseButtonPress, press, wheel->mapToGlobal(press), Qt::LeftButton,
+                         Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(wheel, &down);
+        QMouseEvent up(QEvent::MouseButtonRelease, press, wheel->mapToGlobal(press), Qt::LeftButton,
+                       Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(wheel, &up);
+        QApplication::processEvents();
+
+        const auto& wheels = window.project()
+                                 .findSequence(sequence.id())
+                                 ->findTrack(videoTrack.id())
+                                 ->find(clipId)
+                                 ->wheels;
+        // A gain above one in a channel is more of that channel: the push, as
+        // a colour, is grey plus how far each slope moved.
+        const QColor pushed = QColor::fromRgbF(static_cast<float>(0.5 + (wheels.slopeR - 1.0)),
+                                               static_cast<float>(0.5 + (wheels.slopeG - 1.0)),
+                                               static_cast<float>(0.5 + (wheels.slopeB - 1.0)));
+        REQUIRE(pushed.hsvSaturationF() > 0.2);
+        const double apart = hueDistance(ring.hsvHueF() * 360.0, pushed.hsvHueF() * 360.0);
+        std::printf("  wheel at %3d degrees: ring hue %3.0f, grade hue %3.0f\n", step * 30,
+                    ring.hsvHueF() * 360.0, pushed.hsvHueF() * 360.0);
+        // The design's ring is softened rather than pure -- its "yellow" is an
+        // amber, hue 41 -- so the two sit up to about 20 degrees apart even when
+        // they agree. A quarter turn is 90.
+        if (!(apart < 30.0)) {
+            zaro::app::testing::failf(
+                "at %d degrees the ring shows hue %.0f but the puck gave hue %.0f\n", step * 30,
+                ring.hsvHueF() * 360.0, pushed.hsvHueF() * 360.0);
+        }
+    }
 }
 
 // Shot matching, through the real window.

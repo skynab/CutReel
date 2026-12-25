@@ -118,7 +118,7 @@ void Vectorscope::plotFor(float r, float g, float b, std::int32_t size, float& x
     const float cr = ((kLumaG * (r - g)) + (kLumaB * (r - b))) * kCrScale;
     const float half = static_cast<float>(size) * 0.5F;
     // Cr upwards, so the plot matches every graticule ever printed: on a
-    // vectorscope red is up and to the right, not down.
+    // vectorscope red is up and a little to the left, not down.
     x = half + (cb * half);
     y = half - (cr * half);
 }
