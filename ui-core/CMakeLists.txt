@@ -9,6 +9,7 @@ add_library(zaro_ui_core
     src/ClipDrag.cpp
     src/DropPlacement.cpp
     src/Keymap.cpp
+    src/TimeLeft.cpp
     src/TimelineDrags.cpp
     src/TimelineLayout.cpp
 )

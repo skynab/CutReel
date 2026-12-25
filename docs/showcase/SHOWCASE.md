@@ -236,8 +236,10 @@ can play video, and keep the GIFs for READMEs and places that only take images.
   half a second a frame here, so it now dims and says "Updates when playback
   stops", and catches up on the stop. It also no longer runs off the bottom of a
   wide column. The mixer clip is still cropped to the mixer, which reads better.
-- **The render queue reads "1 min left" for the whole of a short render**, from 8%
-  to 100%.
+- **The render queue read "1 min left" for the whole of a short render**, from 8%
+  to 100% (fixed after these captures). The estimate was rounded to whole minutes
+  with a floor of one; under a minute it now counts in seconds, so the
+  `render-queue.png` tile, which shows a finished job, is still right.
 - **Rendering was slow here**: the last eight seconds of the cut took about 90
   seconds, and the whole 32 seconds about four minutes (H.264 preset, four-core
   machine, with a screen recording running at the same time).

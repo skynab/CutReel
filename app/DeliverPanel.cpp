@@ -32,6 +32,7 @@
 #include "zaro/core/render/AudioGraph.h"
 #include "zaro/core/time/Timecode.h"
 #include "zaro/platform/qtext/QtTextRasterizer.h"
+#include "zaro/ui/TimeLeft.h"
 
 #include "Theme.h"
 #include "chrome/Widgets.h"
@@ -1515,11 +1516,12 @@ void DeliverPanel::rebuildQueueView() {
                                 .arg(theme::textAt(0.40).name(QColor::HexRgb)));
         chrome::setElidedText(spec, job.spec);
         QString right = job.message;
-        if (job.state == Job::State::Rendering && job.elapsed > 0.5 && job.progress > 0.01) {
+        if (job.state == Job::State::Rendering) {
             // From what this render has actually done, not from a guess made
             // before it started: the only honest estimate available.
-            const double remaining = job.elapsed * (1.0 - job.progress) / job.progress;
-            right = QString("%1 min left").arg(std::max(1.0, remaining / 60.0), 0, 'f', 0);
+            if (const auto left = ui::timeLeft(job.elapsed, job.progress)) {
+                right = QString::fromStdString(*left);
+            }
         }
         auto* note = new QLabel(card);
         note->setStyleSheet(QString("font-size:10px;border:none;color:%1")
