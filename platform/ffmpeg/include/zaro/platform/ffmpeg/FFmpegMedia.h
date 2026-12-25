@@ -40,6 +40,11 @@ namespace zaro::platform::ffmpeg {
 /// A file that is not there, or not the same, is left as it is and tried again
 /// the next time the project is opened.
 ///
+/// The build that saved such a project drew those files' stored pixels as they
+/// were, and its clips were set up against that picture. Each file's clips are
+/// carried over to the picture as it is drawn now (model::followPictureChange),
+/// so a portrait clip somebody stood up by hand is not turned a second time.
+///
 /// Call it straight after loading. Returns how many were brought up to date.
 std::size_t catchUpSavedProbes(model::Project& project);
 

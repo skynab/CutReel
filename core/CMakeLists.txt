@@ -92,6 +92,7 @@ add_library(zaro_core
     src/model/Effect.cpp
     src/model/Graphic.cpp
     src/model/Mask.cpp
+    src/model/PictureChange.cpp
     src/model/ClipEffects.cpp
     src/model/Project.cpp
     src/model/Sequence.cpp

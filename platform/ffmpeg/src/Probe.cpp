@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "zaro/core/model/PictureChange.h"
 #include "zaro/core/model/Project.h"
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
 
@@ -240,9 +241,16 @@ std::size_t catchUpSavedProbes(model::Project& project) {
         if (found == nullptr || found->width != saved.width || found->height != saved.height) {
             continue;
         }
+        // Drawn from these now, where the build that saved them drew the
+        // stored pixels as they were: the clips set up against that picture
+        // are carried over to this one.
+        const model::PictureChange change{
+            media::quarterTurn(found->rotationDegrees) - media::quarterTurn(saved.rotationDegrees),
+            found->pixelAspect.toDouble() / saved.pixelAspect.toDouble()};
         saved.pixelAspect = found->pixelAspect;
         saved.rotationDegrees = found->rotationDegrees;
         ref.info.revision = media::kProbeRevision;
+        model::followPictureChange(project, ref.id, change);
         ++caughtUp;
     }
     return caughtUp;

@@ -9,6 +9,7 @@ add_executable(zaro_core_tests
     model/test_animation.cpp
     model/test_clip_kind.cpp
     model/test_media_search.cpp
+    model/test_picture_change.cpp
     model/test_pinning.cpp
     model/test_responsive.cpp
     model/test_track.cpp

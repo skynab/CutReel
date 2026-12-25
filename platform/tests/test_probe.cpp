@@ -188,3 +188,72 @@ TEST_CASE("An old project's probes are caught up with what its files say",
         CHECK(pictureOf(project, portrait).rotationDegrees == 0);
     }
 }
+
+TEST_CASE("An old project's clips stay on the picture they were set up against",
+          "[media][probe][rotation][aspect]") {
+    // The build that saved it drew the stored pixels, so a portrait clip
+    // somebody stood up by hand, and HDV they widened by hand, were right only
+    // with those corrections. Drawn right now, the corrections are given back
+    // rather than applied a second time.
+    ZARO_REQUIRE_FIXTURE("rotated_texture.mp4");
+    ZARO_REQUIRE_FIXTURE("anamorphic_texture.mov");
+    model::Project project;
+    const model::MediaRefId portrait = addAsSavedLongAgo(project, fixture("rotated_texture.mp4"));
+    const model::MediaRefId hdv = addAsSavedLongAgo(project, fixture("anamorphic_texture.mov"));
+
+    const time::Rational rate = time::rates::fps25;
+    model::Sequence sequence{project.ids().next<model::SequenceTag>(), "Sequence 01", rate};
+    const model::TrackId v1 = project.ids().next<model::TrackTag>();
+    sequence.addTrack(v1, model::TrackKind::Video, "V1");
+    const auto clipOf = [&](model::MediaRefId media, std::int64_t start) {
+        model::Clip clip;
+        clip.id = project.ids().next<model::ClipTag>();
+        clip.source = media;
+        clip.sourceRange =
+            time::TimeRange{time::RationalTime{0, rate}, time::RationalTime{10, rate}};
+        clip.timelineRange =
+            time::TimeRange{time::RationalTime{start, rate}, time::RationalTime{10, rate}};
+        return clip;
+    };
+    model::Clip stoodUp = clipOf(portrait, 0);
+    stoodUp.transform.rotationDegrees = 90.0;
+    stoodUp.transform.scaleX = 0.5625;
+    stoodUp.transform.scaleY = 0.5625;
+    model::Clip leftDown = clipOf(portrait, 10);
+    leftDown.transform.cropLeft = 10.0;
+    model::Clip widened = clipOf(hdv, 20);
+    widened.transform.scaleX = 1.3333;
+    const model::ClipId stoodUpId = stoodUp.id;
+    const model::ClipId leftDownId = leftDown.id;
+    const model::ClipId widenedId = widened.id;
+    model::Track& track = *sequence.findTrack(v1);
+    track.insert(stoodUp);
+    track.insert(leftDown);
+    track.insert(widened);
+    const model::SequenceId sequenceId = project.addSequence(std::move(sequence));
+    const auto clip = [&](model::ClipId id) -> const model::Clip& {
+        const model::Clip* found = project.findSequence(sequenceId)->findTrack(v1)->find(id);
+        REQUIRE(found != nullptr);
+        return *found;
+    };
+
+    SECTION("a file read again carries its clips over") {
+        CHECK(platform::ffmpeg::catchUpSavedProbes(project) == 2);
+        CHECK(clip(stoodUpId).transform.rotationDegrees == 0.0);
+        CHECK(clip(stoodUpId).transform.scaleX == 0.5625);
+        // Left on its side, it is stood up, and its crop goes with the edge.
+        CHECK(clip(leftDownId).transform.cropLeft == 0.0);
+        CHECK(clip(leftDownId).transform.cropTop == 10.0);
+        CHECK(clip(widenedId).transform.scaleX < 1.001);
+        CHECK(clip(widenedId).transform.scaleX > 0.999);
+        // Once: the project now says its probes are current.
+        CHECK(platform::ffmpeg::catchUpSavedProbes(project) == 0);
+        CHECK(clip(stoodUpId).transform.rotationDegrees == 0.0);
+    }
+    SECTION("a file not there leaves its clips as they were, for the next time") {
+        project.mediaMutable().front().path = fixture("rotated_texture.mp4") + ".gone";
+        CHECK(platform::ffmpeg::catchUpSavedProbes(project) == 1);
+        CHECK(clip(stoodUpId).transform.rotationDegrees == 90.0);
+        CHECK(clip(leftDownId).transform.cropLeft == 10.0);
+    }
+}
