@@ -335,7 +335,10 @@ TEST_CASE("A colour wheel's puck gives the colour of the ring under it", "[gui][
         const QPointF rim = centre + (outward * (radius * 0.95));
         const QColor ring =
             drawn.pixelColor(static_cast<int>(rim.x() * ratio), static_cast<int>(rim.y() * ratio));
-        REQUIRE(ring.hsvSaturationF() > 0.2);
+        // Qt answers in float; held as double from here, so nothing below mixes
+        // the two (GCC and Clang build this with -Wdouble-promotion as an error).
+        const double ringHue = static_cast<double>(ring.hsvHueF()) * 360.0;
+        REQUIRE(static_cast<double>(ring.hsvSaturationF()) > 0.2);
 
         // Half way out: a strong push, nowhere near a channel's floor.
         const QPointF press = centre + (outward * (radius * 0.45));
@@ -357,17 +360,18 @@ TEST_CASE("A colour wheel's puck gives the colour of the ring under it", "[gui][
         const QColor pushed = QColor::fromRgbF(static_cast<float>(0.5 + (wheels.slopeR - 1.0)),
                                                static_cast<float>(0.5 + (wheels.slopeG - 1.0)),
                                                static_cast<float>(0.5 + (wheels.slopeB - 1.0)));
-        REQUIRE(pushed.hsvSaturationF() > 0.2);
-        const double apart = hueDistance(ring.hsvHueF() * 360.0, pushed.hsvHueF() * 360.0);
-        std::printf("  wheel at %3d degrees: ring hue %3.0f, grade hue %3.0f\n", step * 30,
-                    ring.hsvHueF() * 360.0, pushed.hsvHueF() * 360.0);
+        REQUIRE(static_cast<double>(pushed.hsvSaturationF()) > 0.2);
+        const double pushedHue = static_cast<double>(pushed.hsvHueF()) * 360.0;
+        const double apart = hueDistance(ringHue, pushedHue);
+        std::printf("  wheel at %3d degrees: ring hue %3.0f, grade hue %3.0f\n", step * 30, ringHue,
+                    pushedHue);
         // The design's ring is softened rather than pure -- its "yellow" is an
         // amber, hue 41 -- so the two sit up to about 20 degrees apart even when
         // they agree. A quarter turn is 90.
         if (!(apart < 30.0)) {
             zaro::app::testing::failf(
                 "at %d degrees the ring shows hue %.0f but the puck gave hue %.0f\n", step * 30,
-                ring.hsvHueF() * 360.0, pushed.hsvHueF() * 360.0);
+                ringHue, pushedHue);
         }
     }
 }
