@@ -25,6 +25,20 @@ if(MSVC)
     add_compile_options(/utf-8)
 endif()
 
+# Inline in the release build on Windows as everywhere else.
+#
+# CMake's RelWithDebInfo for cl is /O2 /Ob1, and /Ob1 inlines only what is
+# marked inline: a one-line helper in an anonymous namespace stays a call. In a
+# per-pixel loop that is several calls a sample. Turning a 1080p frame into 8-bit
+# for the encoder cost 60 to 85 ms here against the few that GCC and Clang make
+# of it at -O2, and the shipped Windows build is this configuration.
+if(MSVC)
+    foreach(language C CXX)
+        string(REPLACE "/Ob1" "/Ob2" CMAKE_${language}_FLAGS_RELWITHDEBINFO
+               "${CMAKE_${language}_FLAGS_RELWITHDEBINFO}")
+    endforeach()
+endif()
+
 if(NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endif()

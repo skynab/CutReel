@@ -240,9 +240,12 @@ can play video, and keep the GIFs for READMEs and places that only take images.
   to 100% (fixed after these captures). The estimate was rounded to whole minutes
   with a floor of one; under a minute it now counts in seconds, so the
   `render-queue.png` tile, which shows a finished job, is still right.
-- **Rendering was slow here**: the last eight seconds of the cut took about 90
-  seconds, and the whole 32 seconds about four minutes (H.264 preset, four-core
-  machine, with a screen recording running at the same time).
+- **Rendering was slow here** (fixed after these captures): the last eight
+  seconds of the cut took about 90 seconds, and the whole 32 seconds about four
+  minutes (H.264 preset, four-core machine, with a screen recording running at
+  the same time). It was the Windows build, not the recording: the whole cut now
+  renders in 1 min 15 s where it took 4 min 20 s with nothing else running
+  (PLAN.md, Phase 8v).
 
 ## Re-capturing
 

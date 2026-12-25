@@ -5794,3 +5794,71 @@ facility wants DPX.
 at 10-bit Y'CbCr and 8-bit RGB, and anything else is converted on the way in.
 So a 16-bit PNG brought back in becomes 10-bit 4:2:0: still deeper than 8, but
 not what the file holds. That is a decoder change, not a delivery one.
+
+### Phase 8v — an export three and a half times faster on Windows §7.7 ✅
+
+The showcase captures in December found exports slow: the 32-second showreel
+(four 1080p clips, three titles, H.264) took four minutes, with a screen
+recording running. Timed again with nothing else running, `cutreel-render` took
+4 min 20 s on a four-core i7-7700, about 3 frames a second. Timing each stage
+of the export loop found that the encoder was not the problem. Converting the
+finished frame to 8 bits for it took 100 ms a frame on a plain clip and 260 ms
+under a title, against 5 ms for the scale to Y'CbCr. x264 kept up on its own
+threads. Now the same render takes 1 min 15 s, and every frame of it decodes
+bit-identical to the old file.
+
+**The release build inlines on Windows.** CMake's RelWithDebInfo for MSVC is
+`/O2 /Ob1`, and `/Ob1` inlines only what is marked `inline`. So a one-line
+helper in an anonymous namespace stayed a call, and the 8-bit conversion's
+loop made about ten calls a pixel. The Windows package is built this way, so
+every Windows user had it. The root CMakeLists now swaps `/Ob1` for `/Ob2`.
+GCC and Clang already inline at `-O2`, so Linux and macOS lose nothing they
+had.
+
+**The transfer table is looked up without a branch.** Inlining alone took the
+conversion only from about 60 ms to 50. The machine code showed why:
+- each `std::clamp` stored its value to memory, because it returns a reference;
+- the `size_t` index came from a branchy unsigned conversion;
+- a test at the top of the table mispredicted along the edges of a white title;
+- `std::lround` was a call into the C runtime, three times a pixel.
+
+The lookup now clamps with two selects that compile to SSE `max` and `min`,
+indexes with a 32-bit integer, and keeps a copy of the top entry one past the
+end so 1.0 needs no test. Rounding is a half added and truncated, which is the
+same as `lround` for values that cannot be negative. The same table turns every
+decoded frame into linear light on the way in, so compositing got faster too:
+from 75 ms to 52 ms a frame on a plain clip.
+
+**A title is drawn once while it stands still.** Every frame, each title had
+the font engine paint a frame-sized mask, which was then copied and coloured a
+pixel at a time. That was 38 ms of a title frame's 50, and a title stands
+still for nearly all of the time it is on screen. `render::TextLayer` keeps the
+drawn picture with what it was drawn from: the graphic, with the reveal
+already cut into its text, plus the frame size and the font engine. When the
+next frame asks for the same thing, it gets the same picture back. A
+typewriter reveal is drawn again only when it shows another character. The
+layer owns its buffer, so nothing else can write over a picture it is keeping.
+Both graphs use it, for each side of a transition and for the caption. So the
+monitor's playback over a still title skips the drawing as well, where 38 ms
+was most of a frame's 40 ms at 25 fps. The core tests check that an unchanged
+title is not drawn again, that any change to it is, that a failed draw is not
+kept, and that an edited title shows on the next frame.
+
+**Not done: more than one thread for the picture.** The export loop composites
+and converts on one thread while x264 uses the rest of the machine. A frame
+still spends about 57 ms compositing and 27 ms converting, and both are
+independent row by row. Splitting them across cores is the next large gain.
+It would be the first threading in `core/`, which is why it is a decision and
+not a tweak.
+
+**Not done: the conversion still depends on the picture.** A sunset frame takes
+about twice as long as a dark fractal one, 51 ms against 26. A flat frame and
+the same frame with each row sorted both take the short time, so it is the
+order of the values, not the values. The likeliest cause is the table: a
+sunset's values spread over all 16 KB of it, and the frame streaming past
+pushes it out of the L1 cache. An 8-bit output could use a table of output
+codes instead. A 16-bit one needs the interpolation.
+
+**Not measured: Linux and macOS.** The `/Ob2` change is Windows-only. The loop
+rewrite and the title layer apply everywhere, but how much they gain there has
+not been timed.

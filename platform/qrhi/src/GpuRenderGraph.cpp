@@ -69,21 +69,20 @@ render::RenderGraph* GpuRenderGraph::cpuGraph() {
 bool GpuRenderGraph::drawTransitionSide(const model::Clip& clip, const model::Sequence& sequence,
                                         const model::Transform& transform,
                                         const time::RationalTime& at, render::RgbaImage& scratch,
-                                        const model::Mask* wipe) {
+                                        render::TextLayer& title, const model::Mask* wipe) {
     if (clip.graphic.isSet()) {
+        if (clip.graphic.kind == model::GraphicKind::Text) {
+            const render::RgbaImage* drawn =
+                title.draw(clip.graphic, text_, sequence.width(), sequence.height(),
+                           clip.parameterAt(model::Param::TextReveal, at));
+            // No font engine, or it failed. A missing title is a visible,
+            // diagnosable gap; a failed render is a stalled edit.
+            return drawn != nullptr && drawClipImage(clip, *drawn, transform, at, wipe);
+        }
         if (scratch.width() != sequence.width() || scratch.height() != sequence.height()) {
             scratch = render::RgbaImage{sequence.width(), sequence.height()};
         }
-        if (clip.graphic.kind == model::GraphicKind::Text) {
-            if (!render::drawText(clip.graphic, text_, scratch,
-                                  clip.parameterAt(model::Param::TextReveal, at))) {
-                // No font engine, or it failed. A missing title is a visible,
-                // diagnosable gap; a failed render is a stalled edit.
-                return false;
-            }
-        } else {
-            render::drawShape(clip.graphic, scratch);
-        }
+        render::drawShape(clip.graphic, scratch);
         return drawClipImage(clip, scratch, transform, at, wipe);
     }
     if (clip.nested.isValid()) {
@@ -206,7 +205,8 @@ public:
         // so a generated picture needs a buffer per side. A nest does not --
         // `drawTransitionSide` composites one into a frame it owns.
         render::RgbaImage& scratch = side == 0 ? graph_.generated_ : graph_.generatedB_;
-        if (graph_.drawTransitionSide(clip, sequence_, transform, at, scratch, wipe)) {
+        render::TextLayer& title = side == 0 ? graph_.title_ : graph_.titleB_;
+        if (graph_.drawTransitionSide(clip, sequence_, transform, at, scratch, title, wipe)) {
             ++graph_.lastClipCount_;
         }
     }
@@ -224,13 +224,10 @@ public:
         if (graph_.text_ == nullptr) {
             return;
         }
-        if (graph_.generated_.width() != sequence_.width() ||
-            graph_.generated_.height() != sequence_.height()) {
-            graph_.generated_ = render::RgbaImage{sequence_.width(), sequence_.height()};
-        }
-        if (render::drawText(graphic, graph_.text_, graph_.generated_)) {
-            static_cast<void>(graph_.compositor_->draw(graph_.generated_, model::Transform{},
-                                                       model::BlendMode::Normal));
+        if (const render::RgbaImage* drawn = graph_.caption_.draw(
+                graphic, graph_.text_, sequence_.width(), sequence_.height())) {
+            static_cast<void>(
+                graph_.compositor_->draw(*drawn, model::Transform{}, model::BlendMode::Normal));
         }
     }
 

@@ -58,8 +58,15 @@ YuvScale scaleFor(ColorRange range, int bitDepth) {
     return {16.0F * scale, 1.0F / (219.0F * scale), 1.0F / (224.0F * scale)};
 }
 
+/// Written out rather than std::clamp, which returns a reference: in the
+/// per-pixel loops MSVC kept each value in memory to have something to refer
+/// to. Two selects, each exactly what one SSE max or min instruction does, so
+/// there is no branch for a picture's values to mispredict; nested, MSVC made
+/// branches of them. This form also sends NaN to 0, where std::clamp passes it
+/// through.
 float clamp01(float value) {
-    return std::clamp(value, 0.0F, 1.0F);
+    const float floored = value > 0.0F ? value : 0.0F;
+    return floored < 1.0F ? floored : 1.0F;
 }
 
 }  // namespace
@@ -276,30 +283,40 @@ namespace {
 /// smooth and bounded to [0,1], so a table with linear interpolation is
 /// accurate to far better than 8-bit quantisation at the price of an index and
 /// a multiply.
+///
+/// The lookup is written for the loop it sits in, three times a pixel: no
+/// branch, a 32-bit index, and the clamp in registers. MSVC turned the plainer
+/// form -- std::clamp, a size_t index, an early return at the top -- into a
+/// call with the value parked in memory, a branchy unsigned conversion, and a
+/// branch that the edges of a white title mispredicted; together they were most
+/// of the cost of an export's last step before the encoder.
 class TransferLut {
 public:
-    static constexpr std::size_t kSteps = 4096;
+    static constexpr std::int32_t kSteps = 4096;
 
     TransferLut(TransferFunction transfer, bool toLinearDirection) {
-        for (std::size_t i = 0; i <= kSteps; ++i) {
+        for (std::int32_t i = 0; i <= kSteps; ++i) {
             const auto value = static_cast<float>(i) / static_cast<float>(kSteps);
-            table_[i] = toLinearDirection ? toLinearScalar(value, transfer)
-                                          : fromLinearScalar(value, transfer);
+            table_[static_cast<std::size_t>(i)] = toLinearDirection
+                                                      ? toLinearScalar(value, transfer)
+                                                      : fromLinearScalar(value, transfer);
         }
+        // The top again, one past it: 1.0 reads a pair like every other value,
+        // with nothing to add, instead of needing a test of its own.
+        constexpr auto kTop = static_cast<std::size_t>(kSteps);
+        table_[kTop + 1] = table_[kTop];
     }
 
     [[nodiscard]] float operator()(float value) const noexcept {
-        const float scaled = std::clamp(value, 0.0F, 1.0F) * static_cast<float>(kSteps);
-        const auto index = static_cast<std::size_t>(scaled);
-        if (index >= kSteps) {
-            return table_[kSteps];
-        }
+        const float scaled = clamp01(value) * static_cast<float>(kSteps);
+        const auto index = static_cast<std::int32_t>(scaled);
         const float fraction = scaled - static_cast<float>(index);
-        return table_[index] + (table_[index + 1] - table_[index]) * fraction;
+        const float below = table_[static_cast<std::size_t>(index)];
+        return below + ((table_[static_cast<std::size_t>(index) + 1] - below) * fraction);
     }
 
 private:
-    std::array<float, kSteps + 1> table_{};
+    std::array<float, kSteps + 2> table_{};
 };
 
 /// One table per curve per direction, built once. There are a handful of curves
@@ -509,6 +526,17 @@ Status toLinear(const media::VideoFrame& source, RgbaImage& out) {
 
 namespace {
 
+/// The nearest whole step to a value already clamped to [0, top].
+///
+/// Not std::lround, which MSVC makes a call into the C runtime: three of them
+/// a pixel, six million a 1080p frame, were most of the time an export spent
+/// on its own side of the encoder. Adding a half and truncating is the same
+/// rounding for anything that cannot be negative.
+template <typename Sample>
+Sample toStep(float scaled) {
+    return static_cast<Sample>(static_cast<std::int32_t>(scaled + 0.5F));
+}
+
 /// The one encode every public form uses, so the pixels they write cannot drift
 /// apart -- an export with alpha and one without have to agree about colour
 /// wherever the picture is solid, or a graphic delivered both ways comes back
@@ -551,8 +579,7 @@ Status toDisplay(const RgbaImage& source, Sample* destination, std::int32_t stri
             const float inverse = !withAlpha ? 1.0F : alpha > 1e-6F ? 1.0F / alpha : 0.0F;
 
             const auto encode = [&](float value) {
-                return static_cast<Sample>(
-                    std::lround(clamp01(lut(clamp01(value * inverse))) * kTop));
+                return toStep<Sample>(clamp01(lut(clamp01(value * inverse))) * kTop);
             };
             out[(x * components) + 0] = encode(pixel.r);
             out[(x * components) + 1] = encode(pixel.g);
@@ -563,7 +590,7 @@ Status toDisplay(const RgbaImage& source, Sample* destination, std::int32_t stri
                 // carries an alpha channel -- ProRes 4444, PNG, QuickTime RLE
                 // -- expects it straight, which is why the colour above is
                 // divided by it rather than left premultiplied.
-                out[(x * components) + 3] = static_cast<Sample>(std::lround(clamp01(alpha) * kTop));
+                out[(x * components) + 3] = toStep<Sample>(clamp01(alpha) * kTop);
             }
         }
     }

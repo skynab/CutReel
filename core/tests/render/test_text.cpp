@@ -287,6 +287,106 @@ TEST_CASE("A revealed title draws less of itself", "[render][text]") {
     CHECK(all == title.text.size());
 }
 
+TEST_CASE("A title that has not changed is not drawn again", "[render][text]") {
+    BlockRasterizer engine;
+    render::TextLayer layer;
+    model::Graphic title = textGraphic();
+    title.red = 1.0;
+
+    const render::RgbaImage* first = layer.draw(title, &engine, 64, 32);
+    REQUIRE(first != nullptr);
+    CHECK(engine.calls == 1);
+    const render::Rgba middle = first->at(32, 16);
+    CHECK(middle.a == Approx(1.0F));
+
+    // The same title on the next frame is the picture already drawn.
+    const render::RgbaImage* again = layer.draw(title, &engine, 64, 32);
+    CHECK(again == first);
+    CHECK(engine.calls == 1);
+    CHECK(again->at(32, 16).r == middle.r);
+
+    // Anything the picture depends on draws it again: the colour, which is
+    // applied after the engine, as much as the words.
+    title.red = 0.25;
+    REQUIRE(layer.draw(title, &engine, 64, 32) != nullptr);
+    CHECK(engine.calls == 2);
+    CHECK(layer.draw(title, &engine, 64, 32)->at(32, 16).r == Approx(0.25F));
+    CHECK(engine.calls == 2);
+
+    // The frame size, which the box is laid out against.
+    REQUIRE(layer.draw(title, &engine, 80, 32) != nullptr);
+    CHECK(engine.calls == 3);
+
+    // A different font engine.
+    BlockRasterizer other;
+    REQUIRE(layer.draw(title, &other, 80, 32) != nullptr);
+    CHECK(other.calls == 1);
+
+    // A reveal, by what it shows: four characters, so a half and 0.6 both show
+    // two of them and are one picture; three quarters shows a third.
+    REQUIRE(layer.draw(title, &engine, 80, 32, 0.5) != nullptr);
+    CHECK(engine.calls == 4);
+    REQUIRE(layer.draw(title, &engine, 80, 32, 0.6) != nullptr);
+    CHECK(engine.calls == 4);
+    REQUIRE(layer.draw(title, &engine, 80, 32, 0.75) != nullptr);
+    CHECK(engine.calls == 5);
+}
+
+TEST_CASE("A title that failed to draw is not kept as drawn", "[render][text]") {
+    BlockRasterizer engine;
+    render::TextLayer layer;
+    const model::Graphic title = textGraphic();
+
+    engine.fail = true;
+    CHECK(layer.draw(title, &engine, 64, 32) == nullptr);
+    CHECK(engine.calls == 1);
+    // Asked again once the engine works, it is drawn, not handed back blank.
+    engine.fail = false;
+    const render::RgbaImage* drawn = layer.draw(title, &engine, 64, 32);
+    REQUIRE(drawn != nullptr);
+    CHECK(engine.calls == 2);
+    CHECK(drawn->at(32, 16).a == Approx(1.0F));
+
+    // And a failure after a good draw does not leave the good one standing.
+    engine.fail = true;
+    model::Graphic retyped = title;
+    retyped.text = "Bay";
+    CHECK(layer.draw(retyped, &engine, 64, 32) == nullptr);
+    engine.fail = false;
+    REQUIRE(layer.draw(title, &engine, 64, 32) != nullptr);
+    CHECK(engine.calls == 4);
+}
+
+TEST_CASE("A still title is drawn once for the frames it stands on", "[render][graph][text]") {
+    Fixture f;
+    f.sequence().setSize(64, 32);
+    SolidFrameSource source{64, 32};
+    render::RenderGraph graph{source};
+    BlockRasterizer engine;
+    graph.setTextRasterizer(&engine);
+    model::Graphic title = textGraphic();
+    title.red = 1.0;
+    REQUIRE(f.run(
+        edit::makeAddGraphic(f.project, f.on(f.v1), title, time::TimeRange{f.at(0), f.at(50)})));
+    const model::ClipId id = f.track(f.v1).clips().front().id;
+
+    const auto first = graph.composite(f.sequence(), f.at(10));
+    REQUIRE(first);
+    const auto later = graph.composite(f.sequence(), f.at(30));
+    REQUIRE(later);
+    CHECK(engine.calls == 1);
+    CHECK(later->at(32, 16).r == first->at(32, 16).r);
+    CHECK(later->at(32, 16).r == Approx(1.0F));
+
+    // Edited, and the next frame shows the edit.
+    title.red = 0.5;
+    REQUIRE(f.run(edit::makeSetGraphic(f.project, f.on(f.v1), id, title)));
+    const auto edited = graph.composite(f.sequence(), f.at(30));
+    REQUIRE(edited);
+    CHECK(engine.calls == 2);
+    CHECK(edited->at(32, 16).r == Approx(0.5F));
+}
+
 TEST_CASE("The reveal survives a trip through a project file", "[render][text][io]") {
     // A parameter that cannot be saved is a parameter somebody loses when they
     // close the project. The name is the only thing the file carries, so the

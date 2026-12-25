@@ -110,6 +110,11 @@ private:
     render::RgbaImage generated_;
     /// A second buffer, so both halves of a transition can be generated.
     render::RgbaImage generatedB_;
+    /// Titles for the same two sides, and the caption, kept between frames:
+    /// a title that has not changed is not drawn again.
+    render::TextLayer title_;
+    render::TextLayer titleB_;
+    render::TextLayer caption_;
 
     /// Draw one side of a transition, whether its picture is read or made.
     ///
@@ -118,7 +123,8 @@ private:
     /// clip whose media cannot be read is treated as a gap.
     bool drawTransitionSide(const model::Clip& clip, const model::Sequence& sequence,
                             const model::Transform& transform, const time::RationalTime& at,
-                            render::RgbaImage& scratch, const model::Mask* wipe);
+                            render::RgbaImage& scratch, render::TextLayer& title,
+                            const model::Mask* wipe);
     const model::Project* project_{nullptr};
     render::FrameSource* nestedSource_{nullptr};
     std::unique_ptr<render::RenderGraph> nested_;
