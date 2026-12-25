@@ -219,6 +219,42 @@ TEST_CASE("the export settings have to match the file", "[smartrender]") {
         CHECK(plan.possible);
         CHECK_FALSE(plan.copyAudio);
     }
+    SECTION("a depth asked for has to be the file's") {
+        // An export asked for at 10 bits is a promise about the picture, and a
+        // copy of an 8-bit file would break it while looking like it kept it.
+        Straight world;
+        auto& video = world.project.mediaMutable().front().info.videoStreams.front();
+        auto wanted = world.target();
+        wanted.bitDepth = 10;
+
+        video.pixelFormat = media::PixelFormat::YUV422P;
+        auto plan = render::smartRenderPlan(world.project, world.sequence(), 0, 100, wanted);
+        CHECK_FALSE(plan.possible);
+        CHECK(plan.reason == "the file is 8-bit and the export asks for 10");
+
+        video.pixelFormat = media::PixelFormat::YUV422P10;
+        CHECK(render::smartRenderPlan(world.project, world.sequence(), 0, 100, wanted).possible);
+    }
+    SECTION("a depth asked for, of a file whose depth is not known") {
+        // A project does not keep a file's pixel format, so a file opened from
+        // a saved project says nothing about its depth -- not the same thing
+        // as having the depth asked for.
+        Straight world;
+        auto wanted = world.target();
+        wanted.bitDepth = 10;
+        const auto plan = render::smartRenderPlan(world.project, world.sequence(), 0, 100, wanted);
+        CHECK_FALSE(plan.possible);
+        CHECK(plan.reason.find("not known") != std::string::npos);
+    }
+    SECTION("no depth asked for is not compared") {
+        // The codec's own depth, which is what every copy was before there was
+        // a choice: an existing project's smart render is unchanged.
+        Straight world;
+        world.project.mediaMutable().front().info.videoStreams.front().pixelFormat =
+            media::PixelFormat::YUV422P;
+        CHECK(render::smartRenderPlan(world.project, world.sequence(), 0, 100, world.target())
+                  .possible);
+    }
 }
 
 TEST_CASE("anything else on screen stops a copy", "[smartrender]") {

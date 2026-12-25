@@ -78,6 +78,128 @@ std::string defaultEncoderName(const AVOutputFormat* format, const std::string& 
     return codec != nullptr ? std::string{codec->name} : std::string{};
 }
 
+/// The encoder a file is written with when nobody named one. MOV and MP4 keep
+/// the choices they always had; anything else takes what FFmpeg pairs with the
+/// container -- PNG for .png, TIFF for .tif.
+std::string standardVideoEncoder(const std::string& path, OutputKind kind) {
+    if (kind == OutputKind::Movie) {
+        return endsWith(path, ".mov") ? "prores_ks" : "libx264";
+    }
+    if (kind == OutputKind::Pictures) {
+        return defaultEncoderName(av_guess_format("image2", nullptr, nullptr), path,
+                                  AVMEDIA_TYPE_VIDEO);
+    }
+    return {};
+}
+
+/// Bits per channel of a pixel format: its first component's, which for every
+/// format chosen here is all of them.
+std::int32_t depthOf(AVPixelFormat format) {
+    const AVPixFmtDescriptor* descriptor = av_pix_fmt_desc_get(format);
+    return descriptor != nullptr ? descriptor->comp[0].depth : 0;
+}
+
+/// The pixel format a picture is written in: for this encoder, this kind of
+/// file, with or without its coverage, at `bitDepth` bits a channel -- zero
+/// for the format's own, which is what every caller got before there was a
+/// choice.
+///
+/// One function, so that the format the encoder opens with and the depths
+/// `pictureDepthsFor` offers are the same answer: a depth offered is a depth
+/// that opens. A depth the file cannot hold is refused, never padded out or
+/// quietly lowered -- an 8-bit picture in a 16-bit file looks like it worked.
+Result<AVPixelFormat> pictureFormatFor(const AVCodec* codec, const std::string& name, bool pictures,
+                                       bool alpha, std::int32_t bitDepth) {
+    const bool prores = name.find("prores") != std::string::npos;
+    const std::string depthText = std::to_string(bitDepth);
+    // A picture sequence is asked below whether its format holds one.
+    if (alpha && !prores && !pictures) {
+        return Error{ErrorCode::Unsupported,
+                     "only ProRes 4444 and picture sequences carry an alpha channel here; "
+                     "asking for one from '" +
+                         name + "' would composite the picture onto black and look like it worked"};
+    }
+    const std::vector<AVPixelFormat> formats = supportedPixelFormats(codec);
+    const auto takes = [&](AVPixelFormat format) {
+        return std::find(formats.begin(), formats.end(), format) != formats.end();
+    };
+
+    if (!pictures) {
+        if (prores) {
+            // 4444 when the coverage is wanted: prores_ks picks its profile
+            // from the pixel format. ProRes is a 10-bit codec, and is written
+            // at 10 bits whatever else is asked.
+            if (bitDepth != 0 && bitDepth != 10) {
+                return Error{ErrorCode::Unsupported,
+                             "ProRes is written at 10 bits, not " + depthText};
+            }
+            return alpha ? AV_PIX_FMT_YUVA444P10LE : AV_PIX_FMT_YUV422P10LE;
+        }
+        if (bitDepth == 0 || bitDepth == 8) {
+            return AV_PIX_FMT_YUV420P;
+        }
+        // 4:2:0 still, at the depth asked: what H.264 High 10 and HEVC Main 10
+        // are. Whether this build's encoder can is its own business -- x264 and
+        // x265 are each built for one depth or several -- so it is asked.
+        const AVPixelFormat wanted = bitDepth == 10   ? AV_PIX_FMT_YUV420P10
+                                     : bitDepth == 12 ? AV_PIX_FMT_YUV420P12
+                                                      : AV_PIX_FMT_NONE;
+        if (wanted == AV_PIX_FMT_NONE || !takes(wanted)) {
+            return Error{ErrorCode::Unsupported, "'" + name +
+                                                     "' in this build of FFmpeg cannot write " +
+                                                     depthText + "-bit pictures"};
+        }
+        return wanted;
+    }
+
+    // A picture file is RGB, or full-range Y'CbCr for a JPEG: whichever of the
+    // encoder's formats loses least from the RGB it is handed -- or from the
+    // RGBA, when the coverage is kept, and from 16 bits of either when that
+    // many are asked for.
+    if (bitDepth != 0 && bitDepth != 8 && bitDepth != 16) {
+        return Error{ErrorCode::Unsupported,
+                     "a picture sequence is written at 8 or 16 bits a channel, not " + depthText};
+    }
+    const bool deep = bitDepth == 16;
+    const AVPixelFormat given = deep ? (alpha ? AV_PIX_FMT_RGBA64 : AV_PIX_FMT_RGB48)
+                                     : (alpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24);
+    AVPixelFormat chosen =
+        avcodec_find_best_pix_fmt_of_list(formats.data(), given, alpha ? 1 : 0, nullptr);
+    if (chosen == AV_PIX_FMT_NONE) {
+        return Error{ErrorCode::Unsupported,
+                     "'" + name + "' takes no picture format this program can give it"};
+    }
+    // The best a format without alpha can do with RGBA is to drop it, which is
+    // the plausible-looking file this refuses to write.
+    if (alpha && (av_pix_fmt_desc_get(chosen)->flags & AV_PIX_FMT_FLAG_ALPHA) == 0) {
+        return Error{ErrorCode::Unsupported,
+                     "'" + name +
+                         "' pictures cannot hold an alpha channel; a PNG or TIFF "
+                         "sequence can"};
+    }
+    // The same for depth: the best a JPEG can do with 16 bits is 8 of them.
+    if (deep && depthOf(chosen) < 16) {
+        return Error{ErrorCode::Unsupported,
+                     "'" + name +
+                         "' pictures cannot hold 16 bits a channel; a PNG or TIFF "
+                         "sequence can"};
+    }
+    // The "J" formats are full-range Y'CbCr under an old name FFmpeg now warns
+    // about; the same layout told it is full range is what it wants instead,
+    // where the encoder takes it.
+    const std::pair<AVPixelFormat, AVPixelFormat> renamed[] = {
+        {AV_PIX_FMT_YUVJ420P, AV_PIX_FMT_YUV420P},
+        {AV_PIX_FMT_YUVJ422P, AV_PIX_FMT_YUV422P},
+        {AV_PIX_FMT_YUVJ444P, AV_PIX_FMT_YUV444P},
+    };
+    for (const auto& [old, current] : renamed) {
+        if (chosen == old && takes(current)) {
+            chosen = current;
+        }
+    }
+    return chosen;
+}
+
 }  // namespace
 
 Result<OutputKind> outputKindFor(const std::string& path) {
@@ -118,6 +240,29 @@ std::string pictureFramePath(const std::string& pattern, std::int64_t number) {
     return std::string{buffer.data()};
 }
 
+PictureDepths pictureDepthsFor(const std::string& path, const std::string& videoCodec, bool alpha) {
+    PictureDepths out;
+    const auto kind = outputKindFor(path);
+    if (!kind || *kind == OutputKind::Sound) {
+        return out;
+    }
+    const std::string name = !videoCodec.empty() ? videoCodec : standardVideoEncoder(path, *kind);
+    const AVCodec* codec = avcodec_find_encoder_by_name(name.c_str());
+    if (codec == nullptr) {
+        return out;
+    }
+    const bool pictures = *kind == OutputKind::Pictures;
+    if (const auto standard = pictureFormatFor(codec, name, pictures, alpha, 0)) {
+        out.standard = depthOf(*standard);
+    }
+    for (const std::int32_t depth : {8, 10, 12, 16}) {
+        if (pictureFormatFor(codec, name, pictures, alpha, depth)) {
+            out.available.push_back(depth);
+        }
+    }
+    return out;
+}
+
 struct Encoder::State {
     AVFormatContext* format{nullptr};
     CodecContextPtr videoCodec;
@@ -132,6 +277,8 @@ struct Encoder::State {
     SwrContextPtr resampler;
 
     std::vector<std::uint8_t> rgb;
+    /// The same at 16 bits a channel, for a file that holds more than 8.
+    std::vector<std::uint16_t> deepRgb;
     /// Scratch for the rolloff, kept between frames: a tone-mapped copy is
     /// frame-sized and an export allocating one per frame would spend more time
     /// in the allocator than in the encoder.
@@ -198,10 +345,7 @@ Result<std::unique_ptr<Encoder>> Encoder::open(const EncodeSettings& settings) {
     const bool isMovie = *kind == OutputKind::Movie;
     std::string videoName = settings.videoCodec;
     if (videoName.empty() && picture) {
-        videoName = isMov     ? "prores_ks"
-                    : isMovie ? "libx264"
-                              : defaultEncoderName(state.format->oformat, settings.path,
-                                                   AVMEDIA_TYPE_VIDEO);
+        videoName = standardVideoEncoder(settings.path, *kind);
     }
     // PCM by default in MOV: it has no encoder delay and no padding, so the
     // sample count out equals the sample count in and drift is measurable
@@ -235,21 +379,15 @@ Result<std::unique_ptr<Encoder>> Encoder::open(const EncodeSettings& settings) {
                                      static_cast<int>(settings.frameRate.num())};
         video.framerate = toAv(settings.frameRate);
         const bool prores = videoName.find("prores") != std::string::npos;
-        // A picture sequence is asked below whether its format holds one.
-        if (settings.alpha && !prores && !pictures) {
-            return Error{ErrorCode::Unsupported,
-                         "only ProRes 4444 and picture sequences carry an alpha channel here; "
-                         "asking for one from '" +
-                             videoName +
-                             "' would composite the picture onto black and look like it worked"};
+        const auto format =
+            pictureFormatFor(videoCodec, videoName, pictures, settings.alpha, settings.bitDepth);
+        if (!format) {
+            return format.error();
         }
-        // 4444 when the coverage is wanted, and its own profile with it: prores_ks
-        // picks a profile from the pixel format, and being explicit is the
-        // difference between a file that carries alpha and one that quietly does
-        // not.
-        video.pix_fmt = settings.alpha ? AV_PIX_FMT_YUVA444P10LE
-                        : prores       ? AV_PIX_FMT_YUV422P10LE
-                                       : AV_PIX_FMT_YUV420P;
+        video.pix_fmt = *format;
+        // Its own profile with the coverage, besides the pixel format: being
+        // explicit is the difference between a file that carries alpha and one
+        // that quietly does not.
         if (settings.alpha && prores) {
             video.profile = 4;  // FF_PROFILE_PRORES_4444
         }
@@ -258,41 +396,6 @@ Result<std::unique_ptr<Encoder>> Encoder::open(const EncodeSettings& settings) {
         video.color_trc = AVCOL_TRC_BT709;
         video.color_range = AVCOL_RANGE_MPEG;
         if (pictures) {
-            // A picture file is RGB, or full-range Y'CbCr for a JPEG: whichever
-            // of the encoder's formats loses least from the RGB it is handed --
-            // or from the RGBA, when the coverage is kept.
-            const std::vector<AVPixelFormat> formats = supportedPixelFormats(videoCodec);
-            video.pix_fmt = avcodec_find_best_pix_fmt_of_list(
-                formats.data(), settings.alpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24,
-                settings.alpha ? 1 : 0, nullptr);
-            if (video.pix_fmt == AV_PIX_FMT_NONE) {
-                return Error{
-                    ErrorCode::Unsupported,
-                    "'" + videoName + "' takes no picture format this program can give it"};
-            }
-            // The best a format without alpha can do with RGBA is to drop it,
-            // which is the plausible-looking file this refuses to write.
-            if (settings.alpha &&
-                (av_pix_fmt_desc_get(video.pix_fmt)->flags & AV_PIX_FMT_FLAG_ALPHA) == 0) {
-                return Error{ErrorCode::Unsupported,
-                             "'" + videoName +
-                                 "' pictures cannot hold an alpha channel; a PNG or TIFF "
-                                 "sequence can"};
-            }
-            // The "J" formats are full-range Y'CbCr under an old name FFmpeg now
-            // warns about; the same layout told it is full range is what it
-            // wants instead, where the encoder takes it.
-            const std::pair<AVPixelFormat, AVPixelFormat> renamed[] = {
-                {AV_PIX_FMT_YUVJ420P, AV_PIX_FMT_YUV420P},
-                {AV_PIX_FMT_YUVJ422P, AV_PIX_FMT_YUV422P},
-                {AV_PIX_FMT_YUVJ444P, AV_PIX_FMT_YUV444P},
-            };
-            for (const auto& [old, current] : renamed) {
-                if (video.pix_fmt == old &&
-                    std::find(formats.begin(), formats.end(), current) != formats.end()) {
-                    video.pix_fmt = current;
-                }
-            }
             video.color_range = AVCOL_RANGE_JPEG;
             if ((av_pix_fmt_desc_get(video.pix_fmt)->flags & AV_PIX_FMT_FLAG_RGB) != 0) {
                 video.colorspace = AVCOL_SPC_RGB;
@@ -403,8 +506,16 @@ Result<std::unique_ptr<Encoder>> Encoder::open(const EncodeSettings& settings) {
     // Four components when the coverage is kept, three otherwise. Sized from
     // the same flag the writer reads, so the buffer cannot be a component
     // narrower than what is about to be written into it.
-    state.rgb.resize(static_cast<std::size_t>(settings.width) * (settings.alpha ? 4U : 3U) *
-                     static_cast<std::size_t>(settings.height));
+    // Sixteen bits a channel when the file holds more than eight, so that what
+    // the working space has is what reaches the encoder's conversion.
+    const std::size_t samples = static_cast<std::size_t>(settings.width) *
+                                (settings.alpha ? 4U : 3U) *
+                                static_cast<std::size_t>(settings.height);
+    if (depthOf(state.videoCodec->pix_fmt) > 8) {
+        state.deepRgb.resize(samples);
+    } else {
+        state.rgb.resize(samples);
+    }
     return encoder;
 }
 
@@ -469,20 +580,29 @@ Status Encoder::writeVideo(const render::RgbaImage& frame) {
         toEncode = &state.toneMapped;
     }
 
+    // At 16 bits a channel when the file holds more than 8. Handing a 10-bit
+    // ProRes or a 16-bit PNG 8 bits padded out is a file that says it is deep
+    // and bands like one that is not -- which is what every ProRes this program
+    // wrote was, until the conversion was given what the working space has.
     const bool keepAlpha = state.settings.alpha;
+    const bool deep = !state.deepRgb.empty();
     const std::int32_t components = keepAlpha ? 4 : 3;
-    const std::int32_t stride = frame.width() * components;
-    if (Status status = keepAlpha ? render::toDisplayRgba32(*toEncode, state.rgb.data(), stride,
-                                                            state.settings.transfer)
-                                  : render::toDisplayRgb24(*toEncode, state.rgb.data(), stride,
-                                                           state.settings.transfer);
-        !status) {
-        return status;
+    const std::int32_t stride = frame.width() * components * (deep ? 2 : 1);
+    const auto transfer = state.settings.transfer;
+    Status converted =
+        deep ? (keepAlpha
+                    ? render::toDisplayRgba64(*toEncode, state.deepRgb.data(), stride, transfer)
+                    : render::toDisplayRgb48(*toEncode, state.deepRgb.data(), stride, transfer))
+             : (keepAlpha ? render::toDisplayRgba32(*toEncode, state.rgb.data(), stride, transfer)
+                          : render::toDisplayRgb24(*toEncode, state.rgb.data(), stride, transfer));
+    if (!converted) {
+        return converted;
     }
+    const AVPixelFormat given = deep ? (keepAlpha ? AV_PIX_FMT_RGBA64 : AV_PIX_FMT_RGB48)
+                                     : (keepAlpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24);
 
     state.scaler.reset(sws_getCachedContext(
-        state.scaler.release(), frame.width(), frame.height(),
-        keepAlpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24, frame.width(), frame.height(),
+        state.scaler.release(), frame.width(), frame.height(), given, frame.width(), frame.height(),
         state.videoCodec->pix_fmt, SWS_BICUBIC, nullptr, nullptr, nullptr));
     if (!state.scaler) {
         return Error{ErrorCode::Unsupported, "no conversion to the encoder's pixel format"};
@@ -497,7 +617,8 @@ Status Encoder::writeVideo(const render::RgbaImage& frame) {
     if (const int rc = av_frame_make_writable(state.videoFrame.get()); rc < 0) {
         return toError(rc, "preparing an encoder frame");
     }
-    const std::uint8_t* sourcePlanes[1] = {state.rgb.data()};
+    const std::uint8_t* sourcePlanes[1] = {
+        deep ? reinterpret_cast<const std::uint8_t*>(state.deepRgb.data()) : state.rgb.data()};
     const int sourceStrides[1] = {stride};
     if (const int rc = sws_scale(state.scaler.get(), sourcePlanes, sourceStrides, 0, frame.height(),
                                  state.videoFrame->data, state.videoFrame->linesize);

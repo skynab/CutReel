@@ -17,6 +17,11 @@ struct SmartRenderTarget {
     /// decided, which is not something to guess about: a copy that changed the
     /// codec is not a copy.
     std::string videoCodec;
+    /// Bits a channel the export asked for. Zero is the codec's own depth and
+    /// is not compared, which is what a copy was before there was a choice.
+    /// Anything else is a promise about the picture, so a copy has to keep it:
+    /// the file must be known to be that deep.
+    std::int32_t bitDepth{0};
     bool includeAudio{true};
     time::Rational audioSampleRate;
     std::int32_t audioChannels{0};

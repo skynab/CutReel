@@ -10,6 +10,7 @@
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QLabel>
 #include <QList>
 #include <QMainWindow>
 #include <QMenu>
@@ -17,6 +18,7 @@
 #include <QMimeData>
 #include <QPoint>
 #include <QPushButton>
+#include <QStringList>
 #include <QThread>
 #include <QUrl>
 #include <algorithm>
@@ -235,6 +237,82 @@ TEST_CASE("The Deliver panel renders a picture sequence and the sound alone", "[
     }
     std::printf("  deliver: %lld PNG frames and a %.2fs WAV\n", static_cast<long long>(written),
                 mix->duration.toDouble());
+    zaro::app::testing::discard(deliverRoot);
+}
+
+// The depth a file is written at, as the Deliver panel offers it.
+//
+// The menu is the encoder's own answer for the file and codec chosen, so it
+// cannot offer a depth that will not open: PNG offers 8 and 16, ProRes says
+// 10 and offers nothing, because ProRes is 10. And what is chosen is what the
+// file holds -- a 16-bit PNG read back is 16 bits a channel.
+TEST_CASE("The Deliver panel offers the depths a file can hold, and delivers the one chosen",
+          "[gui][depth]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const std::filesystem::path deliverRoot =
+        std::filesystem::temp_directory_path() / "zaro-selftest-deliver-depth";
+    zaro::app::testing::discard(deliverRoot);
+    std::filesystem::create_directories(deliverRoot);
+
+    app::DeliverPanel* deliver = window.deliver();
+    auto* clearFinished = deliver->findChild<QPushButton*>("deliver-clear");
+    auto* choice = deliver->findChild<QComboBox*>("deliver-depth");
+    auto* fact = deliver->findChild<QLabel*>("deliver-depth-fact");
+    REQUIRE(clearFinished != nullptr);
+    REQUIRE(choice != nullptr);
+    REQUIRE(fact != nullptr);
+    clearFinished->click();
+    window.setWorkspace("Deliver");
+    QApplication::processEvents();
+
+    REQUIRE(deliver->choosePreset("ProRes · MOV"));
+    CHECK(choice->isHidden());
+    CHECK(fact->text() == "10-bit");
+    REQUIRE(deliver->choosePreset("ProRes 4444 · MOV"));
+    CHECK(fact->text() == "10-bit + alpha");
+
+    REQUIRE(deliver->choosePreset("PNG · sequence"));
+    REQUIRE_FALSE(choice->isHidden());
+    QStringList offered;
+    for (int i = 0; i < choice->count(); ++i) {
+        offered << choice->itemText(i);
+    }
+    CHECK(offered == QStringList{"8-bit", "16-bit"});
+    CHECK(choice->currentText() == "8-bit");  // the file's own, until asked
+    choice->setCurrentIndex(choice->findData(16));
+    QApplication::processEvents();
+
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "deep");
+    deliver->queueCurrent();
+    // Back to the first preset before anything can fail, so the next test
+    // finds the panel as a fresh one is.
+    deliver->choosePreset("H.264 · MP4");
+    deliver->toggleRendering();
+    QElapsedTimer clock;
+    clock.start();
+    while (deliver->rendering() && clock.elapsed() < 180000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    QApplication::processEvents();
+    const int finished = deliver->finishedCount();
+    const QString said = deliver->lastMessage();
+    clearFinished->click();
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    if (finished != 1) {
+        zaro::app::testing::failf("the 16-bit sequence did not finish (%s)\n",
+                                  said.toStdString().c_str());
+    }
+
+    const QImage first{QString::fromStdString((deliverRoot / "deep" / "deep_000000.png").string())};
+    std::printf("  deliver: a %d-bit-a-pixel PNG, %dx%d\n", first.depth(), first.width(),
+                first.height());
+    if (first.isNull() || first.depth() != 64) {
+        zaro::app::testing::failf("the PNG asked for at 16 bits came back %d bits a pixel\n",
+                                  first.depth());
+    }
     zaro::app::testing::discard(deliverRoot);
 }
 

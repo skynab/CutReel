@@ -42,6 +42,9 @@ void printUsage() {
     std::puts("  --video-codec <n> FFmpeg encoder name (default: the container's)");
     std::puts("  --audio-codec <n> FFmpeg encoder name (default: the container's)");
     std::puts("  --bit-rate <n>    picture bits per second (default: the encoder's)");
+    std::puts("  --bit-depth <n>   bits a channel: 8 or 16 for a PNG or TIFF sequence, 8 or");
+    std::puts("                    10 for H.264 or H.265 where the encoder was built for it");
+    std::puts("                    (default: the file's own; ProRes is always 10)");
     std::puts("  --width <n>       write this wide, scaled down from the finished frame");
     std::puts("  --height <n>      write this tall (either alone keeps the sequence's shape)");
     std::puts("  --no-copy         re-encode even where the export is a piece of one file");
@@ -78,6 +81,7 @@ int main(int argc, char** argv) {
     std::string videoCodec;
     std::string audioCodec;
     std::int64_t videoBitRate = 0;
+    std::int32_t bitDepth = 0;
     std::int32_t width = 0;
     std::int32_t height = 0;
 
@@ -109,6 +113,8 @@ int main(int argc, char** argv) {
             audioCodec = argv[++i];
         } else if (arg == "--bit-rate" && i + 1 < argc) {
             videoBitRate = std::atoll(argv[++i]);
+        } else if (arg == "--bit-depth" && i + 1 < argc) {
+            bitDepth = static_cast<std::int32_t>(std::atoll(argv[++i]));
         } else if (arg == "--width" && i + 1 < argc) {
             width = static_cast<std::int32_t>(std::atoll(argv[++i]));
         } else if (arg == "--height" && i + 1 < argc) {
@@ -160,6 +166,7 @@ int main(int argc, char** argv) {
     request.videoCodec = videoCodec;
     request.audioCodec = audioCodec;
     request.videoBitRate = videoBitRate;
+    request.bitDepth = bitDepth;
     request.width = width;
     request.height = height;
 

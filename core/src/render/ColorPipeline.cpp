@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <utility>
 
@@ -508,27 +509,32 @@ Status toLinear(const media::VideoFrame& source, RgbaImage& out) {
 
 namespace {
 
-/// The one encode both public forms use, so the pixels they write cannot drift
+/// The one encode every public form uses, so the pixels they write cannot drift
 /// apart -- an export with alpha and one without have to agree about colour
 /// wherever the picture is solid, or a graphic delivered both ways comes back
 /// two different pictures. Where it is not solid they differ on purpose: one is
-/// straight, the other is over black.
-Status toDisplay(const RgbaImage& source, std::uint8_t* destination, std::int32_t strideBytes,
+/// straight, the other is over black. The same holds between depths: a 16-bit
+/// value is the same light as the 8-bit one, measured on a finer rule.
+template <typename Sample>
+Status toDisplay(const RgbaImage& source, Sample* destination, std::int32_t strideBytes,
                  TransferFunction transfer, bool withAlpha) {
+    constexpr float kTop = static_cast<float>(std::numeric_limits<Sample>::max());
     const std::int32_t components = withAlpha ? 4 : 3;
     if (!source.isValid()) {
         return Error{ErrorCode::InvalidData, "cannot encode an invalid image"};
     }
-    if (destination == nullptr || strideBytes < source.width() * components) {
+    if (destination == nullptr ||
+        strideBytes < source.width() * components * static_cast<std::int32_t>(sizeof(Sample)) ||
+        strideBytes % static_cast<std::int32_t>(sizeof(Sample)) != 0) {
         return Error{ErrorCode::InvalidData, "destination buffer is too small"};
     }
+    const std::size_t stride = static_cast<std::size_t>(strideBytes) / sizeof(Sample);
 
     const TransferLut& lut = lutFor(transfer, false);
 
     for (std::int32_t y = 0; y < source.height(); ++y) {
         const Rgba* pixels = source.row(y);
-        std::uint8_t* out =
-            destination + static_cast<std::size_t>(y) * static_cast<std::size_t>(strideBytes);
+        Sample* out = destination + static_cast<std::size_t>(y) * stride;
         for (std::int32_t x = 0; x < source.width(); ++x) {
             const Rgba& pixel = pixels[x];
             // With alpha, the colour is un-premultiplied against it: straight,
@@ -545,8 +551,8 @@ Status toDisplay(const RgbaImage& source, std::uint8_t* destination, std::int32_
             const float inverse = !withAlpha ? 1.0F : alpha > 1e-6F ? 1.0F / alpha : 0.0F;
 
             const auto encode = [&](float value) {
-                return static_cast<std::uint8_t>(
-                    std::lround(clamp01(lut(clamp01(value * inverse))) * 255.0F));
+                return static_cast<Sample>(
+                    std::lround(clamp01(lut(clamp01(value * inverse))) * kTop));
             };
             out[(x * components) + 0] = encode(pixel.r);
             out[(x * components) + 1] = encode(pixel.g);
@@ -557,8 +563,7 @@ Status toDisplay(const RgbaImage& source, std::uint8_t* destination, std::int32_
                 // carries an alpha channel -- ProRes 4444, PNG, QuickTime RLE
                 // -- expects it straight, which is why the colour above is
                 // divided by it rather than left premultiplied.
-                out[(x * components) + 3] =
-                    static_cast<std::uint8_t>(std::lround(clamp01(alpha) * 255.0F));
+                out[(x * components) + 3] = static_cast<Sample>(std::lround(clamp01(alpha) * kTop));
             }
         }
     }
@@ -574,6 +579,16 @@ Status toDisplayRgb24(const RgbaImage& source, std::uint8_t* destination, std::i
 
 Status toDisplayRgba32(const RgbaImage& source, std::uint8_t* destination, std::int32_t strideBytes,
                        TransferFunction transfer) {
+    return toDisplay(source, destination, strideBytes, transfer, true);
+}
+
+Status toDisplayRgb48(const RgbaImage& source, std::uint16_t* destination, std::int32_t strideBytes,
+                      TransferFunction transfer) {
+    return toDisplay(source, destination, strideBytes, transfer, false);
+}
+
+Status toDisplayRgba64(const RgbaImage& source, std::uint16_t* destination,
+                       std::int32_t strideBytes, TransferFunction transfer) {
     return toDisplay(source, destination, strideBytes, transfer, true);
 }
 

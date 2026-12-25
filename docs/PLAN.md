@@ -5722,3 +5722,75 @@ linear-0.5 grey. That is 0.4375 after the rolloff, which the file holds as
 so that each way of getting it wrong lands somewhere of its own: 199 without
 the rolloff, 168 on BT.709, and 180, what both showed before, with neither.
 Each of the three steps taken out on its own was caught.
+
+### Phase 8u — more than 8 bits, from the working space to the file §7.7 ✅
+
+8n left this open: the encoder was handed 8-bit RGB, so a 16-bit PNG or a
+10-bit DPX would have been 8 bits padded out. Looking at it found the gap was
+wider than that note said. The compositor works in float on both paths, and
+the GPU's target and its readback are RGBA32F, so the working space reaches
+the encoder whole. The only 8-bit step was the encoder's own conversion. So
+every ProRes this program wrote said 10 bits and held 8 of picture, and the
+Deliver panel's "10-bit" for ProRes was a description of the container rather
+than of the picture. Its "10-bit" for H.265 was not true at all: H.265 went
+out as 4:2:0 at 8 bits, like H.264.
+
+**One encode at two depths.** `render::toDisplayRgb48` and `toDisplayRgba64`
+are the 8-bit forms at 16 bits a channel, from the same template, so a 16-bit
+value is the 8-bit one measured on a finer rule. They agree to the nearest
+8-bit step, and the core tests hold them to it with and without coverage. On
+a slow ramp, a hundredth of the range in linear light, 8 bits gives 4 steps
+and 16 bits gives 776.
+
+**Deep whenever the file is.** The encoder feeds its conversion 16 bits
+whenever the pixel format it opened holds more than 8, whatever was asked.
+So ProRes is now 10 bits of picture without anybody choosing it: on a slow
+grey ramp its luma has 95 steps where it had 28.
+
+**A depth is asked for, and refused when the file cannot hold it.**
+`RenderRequest::bitDepth` (zero for the file's own) reaches
+`EncodeSettings::bitDepth`. PNG and TIFF take 8 or 16; H.264 and H.265 take 8,
+or 10 or 12 where x264 or x265 was built for it; ProRes is 10 and only 10.
+Anything else is refused when the encoder opens, never padded out or quietly
+lowered. That is the same rule as for alpha: a 16-bit file of an 8-bit picture
+looks like it worked. One function, `pictureFormatFor`, decides both the
+format the encoder opens with and what `pictureDepthsFor` says can be had. So
+a depth offered is a depth that opens. On this machine x264 is built for 8 and
+10 bits and x265 for 8 only, which the media tests print rather than require.
+
+**A copy keeps the promise or does not happen.** A depth asked for is a
+promise about the picture, so `SmartRenderTarget::bitDepth` must match the
+file's for a copy to go ahead. A project does not keep a file's pixel format,
+so after it is opened again the depth is not known, and not known is refused.
+No depth asked for is not compared, so an existing project's smart render is
+unchanged. The Deliver panel asks for zero whenever the depth chosen is the
+file's own, for the same reason.
+
+**The panel says what the encoder says.** The Bit depth field is the
+encoder's answer for the file, codec and coverage now chosen, rather than a
+word in the preset. It is a menu where there is more than one depth: 8 or 16
+for PNG and TIFF, 8 or 10 for an H.264 here. Elsewhere it states the one
+depth, such as "10-bit + alpha" for ProRes 4444. The H.265 preset starts at
+10 bits where x265 can write them, and says 8 where it cannot. H.264's 10-bit
+entry says, in its tooltip, that few phones and no web browser play High 10.
+`cutreel-render` takes `--bit-depth`.
+
+The media tests read the files back rather than trusting the encoder's word.
+Qt reads the 16-bit PNG as 16 bits a channel, with values off the 8-bit rule
+(not multiples of 257). The TIFF's header says 16 bits a sample. ProRes
+decodes to 10-bit luma with the steps above. With the 16-bit feed turned off,
+the PNG and ProRes tests fail at 28 steps each.
+
+**Not done: a script cannot ask for a depth.** `render.start` would need a
+`bitDepth` parameter, which is a catalogue change with its own `since`, as
+`role` and `alpha` were in 1.4.
+
+**Not done: DPX, and 10 or 12 bits in a picture file.** A picture sequence is
+8 or 16 bits. A 10-bit DPX is a planar 10-bit RGB format, which the best-format
+search never picks from a 16-bit source. It is the next thing to ask for if a
+facility wants DPX.
+
+**Not done: importing deep pictures deeply.** The decoder's pixel formats stop
+at 10-bit Y'CbCr and 8-bit RGB, and anything else is converted on the way in.
+So a 16-bit PNG brought back in becomes 10-bit 4:2:0: still deeper than 8, but
+not what the file holds. That is a decoder change, not a delivery one.

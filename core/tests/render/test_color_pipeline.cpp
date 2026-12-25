@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <set>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -527,6 +528,83 @@ TEST_CASE("An RGBA encode refuses a buffer sized for three components", "[render
     render::RgbaImage image{4, 1};
     std::vector<std::uint8_t> tooSmall(4 * 3, 0);
     CHECK_FALSE(render::toDisplayRgba32(image, tooSmall.data(), 4 * 3));
+}
+
+TEST_CASE("A 16-bit encode is the 8-bit one on a finer rule", "[render][color][depth]") {
+    // The same light, measured finer: a file delivered at 16 bits and one at 8
+    // have to be the same picture, or choosing a depth would be choosing a
+    // grade. They share one implementation; this says they still agree.
+    render::RgbaImage image{64, 1};
+    render::Rgba* row = image.row(0);
+    for (std::int32_t x = 0; x < 64; ++x) {
+        const float v = static_cast<float>(x) / 63.0F;
+        // Half covered on the odd pixels, so the straight alpha form is held to
+        // it too, not only the solid case.
+        const float a = (x % 2) == 0 ? 1.0F : 0.5F;
+        row[x] = render::Rgba{v * a, v * 0.5F * a, (1.0F - v) * a, a};
+    }
+
+    std::vector<std::uint8_t> narrow(64 * 3, 0);
+    std::vector<std::uint16_t> wide(64 * 3, 0);
+    REQUIRE(render::toDisplayRgb24(image, narrow.data(), 64 * 3));
+    REQUIRE(render::toDisplayRgb48(image, wide.data(), 64 * 3 * 2));
+    std::vector<std::uint8_t> narrowAlpha(64 * 4, 0);
+    std::vector<std::uint16_t> wideAlpha(64 * 4, 0);
+    REQUIRE(render::toDisplayRgba32(image, narrowAlpha.data(), 64 * 4));
+    REQUIRE(render::toDisplayRgba64(image, wideAlpha.data(), 64 * 4 * 2));
+
+    // Each is rounded on its own rule, so they can sit up to half an 8-bit step
+    // apart, plus the half 16-bit step the finer one was rounded by.
+    const auto agree = [](std::uint16_t fine, std::uint8_t coarse) {
+        return std::abs((static_cast<double>(fine) / 257.0) - coarse) <= 0.5 + (0.5 / 257.0);
+    };
+    for (std::size_t i = 0; i < narrow.size(); ++i) {
+        INFO("sample " << i << ": " << wide[i] << " against " << int{narrow[i]});
+        CHECK(agree(wide[i], narrow[i]));
+    }
+    for (std::size_t i = 0; i < narrowAlpha.size(); ++i) {
+        INFO("sample " << i << ": " << wideAlpha[i] << " against " << int{narrowAlpha[i]});
+        CHECK(agree(wideAlpha[i], narrowAlpha[i]));
+    }
+    CHECK(wideAlpha[63 * 4] == 65535);  // white, straight, is the top of the rule
+    CHECK(wideAlpha[3] == 65535);       // and so is full coverage
+    CHECK(wideAlpha[7] == 32768);       // half is half, linear, as at 8 bits
+}
+
+TEST_CASE("A 16-bit encode keeps the steps an 8-bit one rounds away", "[render][color][depth]") {
+    // A slow ramp -- a sky, a grey wall, a vignette's edge -- is where 8 bits
+    // band. Across a hundredth of the range, 8 bits has a handful of values to
+    // give it; 16 bits has hundreds. The whole point of the wider path is this
+    // difference, so it is measured rather than assumed.
+    constexpr std::int32_t kWidth = 1000;
+    render::RgbaImage image{kWidth, 1};
+    for (std::int32_t x = 0; x < kWidth; ++x) {
+        const float v = 0.20F + (0.01F * static_cast<float>(x) / static_cast<float>(kWidth - 1));
+        image.row(0)[x] = render::Rgba{v, v, v, 1.0F};
+    }
+    std::vector<std::uint8_t> narrow(kWidth * 3, 0);
+    std::vector<std::uint16_t> wide(kWidth * 3, 0);
+    REQUIRE(render::toDisplayRgb24(image, narrow.data(), kWidth * 3));
+    REQUIRE(render::toDisplayRgb48(image, wide.data(), kWidth * 3 * 2));
+
+    std::set<int> narrowSteps;
+    std::set<int> wideSteps;
+    for (std::int32_t x = 0; x < kWidth; ++x) {
+        narrowSteps.insert(narrow[static_cast<std::size_t>(x) * 3]);
+        wideSteps.insert(wide[static_cast<std::size_t>(x) * 3]);
+    }
+    INFO(narrowSteps.size() << " steps at 8 bits, " << wideSteps.size() << " at 16");
+    CHECK(narrowSteps.size() < 10);
+    CHECK(wideSteps.size() > 300);
+}
+
+TEST_CASE("A 16-bit encode refuses a buffer measured for 8 bits", "[render][color][depth]") {
+    render::RgbaImage image{4, 1};
+    std::vector<std::uint16_t> buffer(4 * 4, 0);
+    // A stride counted in samples rather than bytes is half what is needed.
+    CHECK_FALSE(render::toDisplayRgb48(image, buffer.data(), 4 * 3));
+    CHECK_FALSE(render::toDisplayRgba64(image, buffer.data(), 4 * 4));
+    CHECK(render::toDisplayRgba64(image, buffer.data(), 4 * 4 * 2));
 }
 
 // Packed RGB, which is how a still arrives.

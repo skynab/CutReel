@@ -50,6 +50,19 @@ namespace zaro::render {
     const RgbaImage& source, std::uint8_t* destination, std::int32_t strideBytes,
     media::TransferFunction transfer = media::TransferFunction::BT709);
 
+/// The same two at 16 bits a channel, in the machine's own byte order: for a
+/// file that holds more than 8 bits -- ProRes, a 10-bit movie, a 16-bit PNG
+/// or TIFF -- which the working space has always had and the 8-bit forms throw
+/// away. Each value is the 8-bit one measured on a finer rule: 0 to 65535 for
+/// 0 to 255, so the two agree to the nearest 8-bit step. `strideBytes` is in
+/// bytes, as for the others.
+[[nodiscard]] Status toDisplayRgb48(
+    const RgbaImage& source, std::uint16_t* destination, std::int32_t strideBytes,
+    media::TransferFunction transfer = media::TransferFunction::BT709);
+[[nodiscard]] Status toDisplayRgba64(
+    const RgbaImage& source, std::uint16_t* destination, std::int32_t strideBytes,
+    media::TransferFunction transfer = media::TransferFunction::BT709);
+
 /// The scalar conversions, exposed for testing and for the shader ports to
 /// check themselves against.
 [[nodiscard]] float toLinearScalar(float encoded, media::TransferFunction transfer);

@@ -1,7 +1,9 @@
 #include "zaro/core/render/SmartRender.h"
 
 #include <cstdint>
+#include <string>
 
+#include "zaro/core/media/PixelFormat.h"
 #include "zaro/core/media/Rotation.h"
 
 namespace zaro::render {
@@ -190,6 +192,24 @@ SmartRenderPlan smartRenderPlan(const model::Project& project, const model::Sequ
     if (video->codecName.empty() || video->codecName != target.videoCodec) {
         plan.reason = "the export is in a different codec from the file";
         return plan;
+    }
+    if (target.bitDepth != 0) {
+        // A project does not keep a file's pixel format, so after it is opened
+        // again the depth is not known -- and not known is not "the same".
+        const std::int32_t fileDepth =
+            video->pixelFormat == media::PixelFormat::Unknown
+                ? 0
+                : static_cast<std::int32_t>(media::info(video->pixelFormat).bitsPerComponent);
+        if (fileDepth == 0) {
+            plan.reason = "the export asks for " + std::to_string(target.bitDepth) +
+                          " bits and the file's depth is not known";
+            return plan;
+        }
+        if (fileDepth != target.bitDepth) {
+            plan.reason = "the file is " + std::to_string(fileDepth) +
+                          "-bit and the export asks for " + std::to_string(target.bitDepth);
+            return plan;
+        }
     }
 
     if (target.includeAudio) {

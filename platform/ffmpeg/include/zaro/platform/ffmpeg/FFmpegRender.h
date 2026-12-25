@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "zaro/core/Error.h"
 #include "zaro/core/model/AudioRole.h"
@@ -83,6 +84,24 @@ enum class OutputKind {
 /// written into its frame number.
 [[nodiscard]] std::string pictureFramePath(const std::string& pattern, std::int64_t number);
 
+/// The depths a picture can be written at, in bits a channel.
+struct PictureDepths {
+    /// What the file is written at when nobody asks: 8 for H.264, H.265, PNG
+    /// and TIFF, 10 for ProRes. Zero when the file has no picture.
+    std::int32_t standard{0};
+    /// Every depth this build of FFmpeg can write it at, fewest bits first:
+    /// 8 and 16 for PNG and TIFF, 10 alone for ProRes, and for H.264 and H.265
+    /// whatever x264 and x265 were built for. Empty when the file has no
+    /// picture or there is no such encoder.
+    std::vector<std::int32_t> available;
+};
+
+/// What `path`, written with `videoCodec` (empty for the container's own) and
+/// with or without its coverage, can hold. The encoder's own answer -- the
+/// same function decides both -- so a depth offered is a depth that opens.
+[[nodiscard]] PictureDepths pictureDepthsFor(const std::string& path, const std::string& videoCodec,
+                                             bool alpha);
+
 /// Everything a render needs beyond the project itself.
 struct RenderRequest {
     /// Where, and as what: see `OutputKind`. A picture sequence's frames are
@@ -128,6 +147,16 @@ struct RenderRequest {
     /// codecs that do not take a rate -- ProRes picks its own from the profile
     /// -- ignore it.
     std::int64_t videoBitRate{0};
+
+    /// Bits a channel to write the picture at. Zero is the file's own -- see
+    /// `PictureDepths::standard` -- which is what every caller got before there
+    /// was a choice. A depth the file cannot hold is refused when the encoder
+    /// opens, never padded out: see `pictureDepthsFor` for what can be.
+    ///
+    /// Whatever the depth, the working space reaches the encoder at 16 bits
+    /// whenever the file holds more than 8, so a ProRes is 10 bits of picture,
+    /// not 8 bits stored in 10.
+    std::int32_t bitDepth{0};
 
     /// What size to write, when it should not be the sequence's own. Zero --
     /// both of them -- keeps the sequence's frame size, which is what every
@@ -315,6 +344,9 @@ struct EncodeSettings {
 
     /// The number a picture sequence's first frame is written under.
     std::int64_t firstFrameNumber{0};
+
+    /// Bits a channel; zero for the file's own. See `RenderRequest::bitDepth`.
+    std::int32_t bitDepth{0};
 };
 
 /// Writes a rendered sequence to a file.

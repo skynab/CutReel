@@ -118,6 +118,14 @@ private:
     [[nodiscard]] bool deliversStems() const;
     /// The roles the chosen range has sound of: one stem each.
     [[nodiscard]] std::vector<model::AudioRole> stemRoles() const;
+    /// What the current file, codec and coverage can be written at: the
+    /// encoder's own answer, so the menu cannot offer a depth that will not
+    /// open. Nothing for sound alone.
+    [[nodiscard]] platform::ffmpeg::PictureDepths pictureDepths() const;
+    /// The depth the next job asks for: zero when it is the file's own, so an
+    /// export at the depth it always had takes exactly the path it always took,
+    /// the smart-render copy included.
+    [[nodiscard]] std::int32_t chosenDepth() const;
     /// Where one role's stem goes: beside the mix, named for its role.
     [[nodiscard]] std::string stemPath(model::AudioRole role) const;
     /// Whether the current settings make a file that can hold transparency:
@@ -165,6 +173,10 @@ private:
     std::int32_t builtForHeight_{0};
     QLabel* frameRate_{nullptr};
     QLabel* depth_{nullptr};
+    /// In place of `depth_` when the file can be written at more than one
+    /// depth: 8 or 16 bits for PNG and TIFF, 8 or 10 for an H.264 or H.265
+    /// whose encoder was built for both.
+    QComboBox* depthChoice_{nullptr};
     PillSwitch* alphaOn_{nullptr};
     QSlider* quality_{nullptr};
     QLabel* qualityName_{nullptr};

@@ -109,11 +109,16 @@ struct DeliverPanel::Preset {
     /// ProRes and PCM pick their own rate from the profile, so the quality
     /// control is meaningless for them and is disabled rather than ignored.
     bool takesBitRate{true};
+    /// What a sound file holds, as the panel shows it. A picture's depth is
+    /// the encoder's to say, not the preset's: see `pictureDepths`.
     QString depth;
     /// A file per role rather than one mix. See `deliversStems`.
     bool stems{false};
     /// Clear where nothing covers the frame. See `keepsAlpha`.
     bool alpha{false};
+    /// The depth to start at where the encoder can write it, rather than the
+    /// file's own. Zero for the file's own.
+    std::int32_t preferredDepth{0};
 };
 
 /// One queued render.
@@ -172,6 +177,14 @@ QLabel* factField(const QString& text, QWidget* parent) {
     return label;
 }
 
+/// The encoder name a codec menu entry carries in brackets, so the words in
+/// front of it can say what a person calls the codec.
+QString encoderName(const QString& entry) {
+    const qsizetype open = entry.indexOf('(');
+    const qsizetype close = entry.indexOf(')');
+    return open >= 0 && close > open ? entry.mid(open + 1, close - open - 1) : entry;
+}
+
 }  // namespace
 
 DeliverPanel::DeliverPanel(QWidget* parent) : QWidget{parent} {
@@ -179,34 +192,34 @@ DeliverPanel::DeliverPanel(QWidget* parent) : QWidget{parent} {
         Preset{"Web", "H.264 · MP4", "libx264 · AAC",
                "One-pass H.264 in MP4, the format everything plays. The quality "
                "control sets the picture's bit rate.",
-               "mp4", "libx264", "aac", 0.55, true, "8-bit"},
+               "mp4", "libx264", "aac", 0.55, true, ""},
         Preset{"Web", "H.265 · MP4", "libx265 · AAC",
                "Half the bit rate of H.264 for the same picture, and slower to "
                "encode. Needs an FFmpeg built with libx265.",
-               "mp4", "libx265", "aac", 0.45, true, "10-bit"},
+               "mp4", "libx265", "aac", 0.45, true, "", false, false, 10},
         Preset{"Web", "Draft · MP4", "libx264 · AAC · low rate",
                "Something to look at, quickly. Small and soft on purpose — not "
                "a file to send anybody.",
-               "mp4", "libx264", "aac", 0.12, true, "8-bit"},
+               "mp4", "libx264", "aac", 0.12, true, ""},
         Preset{"Master", "ProRes · MOV", "prores_ks · PCM 24-bit",
                "Archive-grade intermediate with uncompressed sound. ProRes picks "
                "its own rate from the profile, so the quality control does "
                "nothing here.",
-               "mov", "prores_ks", "pcm_s24le", 1.0, false, "10-bit"},
+               "mov", "prores_ks", "pcm_s24le", 1.0, false, ""},
         Preset{"Master", "ProRes 4444 · MOV", "prores_ks 4444 · alpha · PCM 24-bit",
                "A graphic over nothing — a title, a lower third or a logo — with its "
                "transparency kept, for another editor to lay over their own picture. Where "
                "nothing covers the frame the file is clear, not black.",
-               "mov", "prores_ks", "pcm_s24le", 1.0, false, "10-bit", false, true},
+               "mov", "prores_ks", "pcm_s24le", 1.0, false, "", false, true},
         Preset{"Frames", "PNG · sequence", "png · RGB, lossless",
                "A lossless picture per frame, in a folder of its own and numbered by where each "
                "frame sits on the timeline — for a grade, a VFX pull or a stills check. A "
                "picture has nowhere to put sound: deliver the mix beside it as WAV.",
-               "png", "png", "", 1.0, false, "8-bit"},
+               "png", "png", "", 1.0, false, ""},
         Preset{"Frames", "TIFF · sequence", "tiff · RGB, uncompressed",
                "The same pictures as TIFF, for the tools that take nothing else. Larger than "
                "PNG, and no better for it.",
-               "tiff", "tiff", "", 1.0, false, "8-bit"},
+               "tiff", "tiff", "", 1.0, false, ""},
         Preset{"Sound", "WAV · PCM 24-bit", "pcm_s24le · no picture",
                "The mix alone, uncompressed, for a dub stage, a podcast or the sound of a "
                "deliverable. No picture is drawn, so it takes as long as mixing does.",
@@ -492,7 +505,17 @@ void DeliverPanel::buildSettings(QVBoxLayout* into) {
 
     video->addWidget(fieldLabel("Bit depth", content), 4, 0);
     video->addWidget(fieldLabel("Sound", content), 4, 1);
-    depth_ = factField("—", content);
+    auto* depthHolder = new QWidget(content);
+    auto* depthRow = new QHBoxLayout(depthHolder);
+    depthRow->setContentsMargins(0, 0, 0, 0);
+    depth_ = factField("—", depthHolder);
+    depth_->setObjectName("deliver-depth-fact");
+    depthChoice_ = new QComboBox(depthHolder);
+    depthChoice_->setObjectName("deliver-depth");
+    depthChoice_->hide();
+    depthRow->addWidget(depth_);
+    depthRow->addWidget(depthChoice_);
+    connect(depthChoice_, &QComboBox::currentIndexChanged, this, [this] { updateDerived(); });
     auto* audioSwitchHolder = new QWidget(content);
     auto* audioSwitchRow = new QHBoxLayout(audioSwitchHolder);
     audioSwitchRow->setContentsMargins(0, 4, 0, 0);
@@ -500,7 +523,7 @@ void DeliverPanel::buildSettings(QVBoxLayout* into) {
     audioOn_->setChecked(true);
     connect(audioOn_, &QAbstractButton::toggled, this, [this] { updateDerived(); });
     audioSwitchRow->addWidget(audioOn_);
-    video->addWidget(depth_, 5, 0);
+    video->addWidget(depthHolder, 5, 0);
     video->addWidget(audioSwitchHolder, 5, 1);
 
     video->addWidget(fieldLabel("Alpha", content), 6, 0);
@@ -776,6 +799,12 @@ void DeliverPanel::applyPreset(int index) {
     quality_->setValue(static_cast<int>(preset.quality * 1000));
     stemsOn_->setChecked(preset.stems);
     alphaOn_->setChecked(preset.alpha);
+    // Emptied, so the depth below is chosen afresh -- the preset's, or the
+    // file's own -- rather than kept from the preset before.
+    {
+        const QSignalBlocker quiet{depthChoice_};
+        depthChoice_->clear();
+    }
 
     for (QListWidget* list : presetLists_) {
         bool mine = false;
@@ -985,6 +1014,21 @@ bool DeliverPanel::keepsAlpha() const {
     return alphaOn_->isChecked() && canKeepAlpha();
 }
 
+platform::ffmpeg::PictureDepths DeliverPanel::pictureDepths() const {
+    return platform::ffmpeg::pictureDepthsFor(
+        outputPath(), encoderName(codec_->currentText()).toStdString(), keepsAlpha());
+}
+
+std::int32_t DeliverPanel::chosenDepth() const {
+    const platform::ffmpeg::PictureDepths depths = pictureDepths();
+    // isHidden rather than isVisible: the panel can be off screen, in another
+    // workspace, while a script or a test queues a job.
+    const std::int32_t chosen = !depthChoice_->isHidden() && depthChoice_->count() > 0
+                                    ? depthChoice_->currentData().toInt()
+                                    : depths.standard;
+    return chosen == depths.standard ? 0 : chosen;
+}
+
 bool DeliverPanel::choosePreset(const QString& name) {
     for (std::size_t i = 0; i < presets_.size(); ++i) {
         if (presets_[i].name == name) {
@@ -1069,9 +1113,48 @@ void DeliverPanel::updateDerived() {
                                      ? QString("Rec.709")
                                      : QString("Rec.709 · rolled off"));
     }
-    depth_->setText(soundAlone && audioCodec_->currentText().contains("16") ? QString("16-bit")
-                    : keepsAlpha() ? preset.depth + " + alpha"
-                                   : preset.depth);
+    // A sound file's depth is its PCM's; a picture's is whatever the encoder
+    // says this file can hold, a menu when it can hold more than one.
+    const QString alphaNote = keepsAlpha() ? QString(" + alpha") : QString{};
+    const platform::ffmpeg::PictureDepths depths =
+        soundAlone ? platform::ffmpeg::PictureDepths{} : pictureDepths();
+    const auto offers = [&](std::int32_t depth) {
+        return std::find(depths.available.begin(), depths.available.end(), depth) !=
+               depths.available.end();
+    };
+    if (soundAlone) {
+        depth_->setText(audioCodec_->currentText().contains("16") ? QString("16-bit")
+                                                                  : preset.depth);
+        depthChoice_->hide();
+        depth_->show();
+    } else if (depths.available.size() > 1) {
+        const std::int32_t was =
+            depthChoice_->count() > 0 ? depthChoice_->currentData().toInt() : 0;
+        const std::int32_t keep = offers(was)                     ? was
+                                  : offers(preset.preferredDepth) ? preset.preferredDepth
+                                                                  : depths.standard;
+        const bool h264 = codec_->currentText().contains("libx264");
+        const QSignalBlocker quiet{depthChoice_};
+        depthChoice_->clear();
+        for (const std::int32_t depth : depths.available) {
+            depthChoice_->addItem(QString("%1-bit").arg(depth) + alphaNote, depth);
+            if (h264 && depth > 8) {
+                // High 10 is a real H.264 profile and a rare one to find a
+                // player for: worth saying before somebody sends one.
+                depthChoice_->setItemData(depthChoice_->count() - 1,
+                                          "H.264 High 10: few phones and no web browser play it",
+                                          Qt::ToolTipRole);
+            }
+        }
+        depthChoice_->setCurrentIndex(std::max(0, depthChoice_->findData(keep)));
+        depth_->hide();
+        depthChoice_->show();
+    } else {
+        depth_->setText(depths.standard > 0 ? QString("%1-bit").arg(depths.standard) + alphaNote
+                                            : QString("—"));
+        depthChoice_->hide();
+        depth_->show();
+    }
 
     const std::int64_t rate = bitRate();
     const bool variable = preset.takesBitRate;
@@ -1204,14 +1287,6 @@ void DeliverPanel::queueCurrent() {
     }
     const Preset& preset = presets_[static_cast<std::size_t>(preset_)];
 
-    // The encoder name lives in brackets in the menu entry, so the words in
-    // front of it can say what a person calls the codec.
-    const auto encoderName = [](const QString& entry) {
-        const qsizetype open = entry.indexOf('(');
-        const qsizetype close = entry.indexOf(')');
-        return open >= 0 && close > open ? entry.mid(open + 1, close - open - 1) : entry;
-    };
-
     auto job = std::make_unique<Job>();
     job->path = outputPath();
     const platform::ffmpeg::OutputKind kind = outputKind();
@@ -1247,6 +1322,10 @@ void DeliverPanel::queueCurrent() {
                                   ? encoderName(audioCodec_->currentText()).toLower().toStdString()
                                   : std::string{};
     job->request.videoBitRate = preset.takesBitRate ? bitRate() : 0;
+    job->request.bitDepth = soundAlone ? 0 : chosenDepth();
+    if (job->request.bitDepth != 0) {
+        job->spec += QString(" · %1-bit").arg(job->request.bitDepth);
+    }
     // Left at zero when the delivery is the sequence's own size, so an export
     // that is not being scaled takes exactly the path it always took --
     // including the smart-render copy, which a resize necessarily rules out.

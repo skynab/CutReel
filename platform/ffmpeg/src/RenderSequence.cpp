@@ -143,6 +143,7 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
     settings.videoCodec = request.videoCodec;
     settings.audioCodec = request.audioCodec;
     settings.videoBitRate = request.videoBitRate;
+    settings.bitDepth = request.bitDepth;
     // What the deliverable is encoded through, taken from the sequence rather
     // than from the request: the scopes and the curve editor were drawn against
     // this, and an export that used a different curve would be judged against a
@@ -170,6 +171,7 @@ Status renderSequence(const model::Project& project, const RenderRequest& reques
         wanted.height = settings.height;
         wanted.frameRate = settings.frameRate;
         wanted.videoCodec = decoderNameFor(settings);
+        wanted.bitDepth = settings.bitDepth;
         wanted.includeAudio = settings.includeAudio;
         wanted.audioSampleRate = settings.audioSampleRate;
         wanted.audioChannels = settings.audioChannels;
