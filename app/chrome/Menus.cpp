@@ -179,9 +179,10 @@ QMenuBar* buildMenuBar(QWidget* parent, ActionRouter& router, const QStringList&
     view->addSeparator();
     addItem(router, view, "safe-guides");
 
-    // The four arrangements of the panes, the same as the tabs along the top:
-    // choosing one puts its panes back in their default places. A menu of its
-    // own, beside Panes (added by the caller, just below).
+    // The same four workspaces as the tabs along the top, but where a tab
+    // brings a workspace back as it was left, choosing one here puts its panes
+    // back in their default places. A menu of its own, beside Panes (added by
+    // the caller, just below).
     QMenu* layoutMenu = bar->addMenu("Layout");
     for (const QString& name : workspaces) {
         QAction* action = layoutMenu->addAction(name);

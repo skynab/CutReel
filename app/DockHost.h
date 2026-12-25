@@ -19,6 +19,8 @@
 // This keeps each workspace's arrangement and gives it back when asked.
 #pragma once
 
+#include <QBasicTimer>
+#include <QByteArray>
 #include <QMainWindow>
 #include <QString>
 #include <array>
@@ -89,11 +91,25 @@ public:
     /// docks is `kDockStateVersion`'s job (DockHost.cpp), not this string's.
     static QString settingsKey(const QString& workspace);
     void saveLayout(QSettings& settings, const QString& workspace) const;
-    /// Nothing happens when that workspace has nothing saved, so a first run
-    /// keeps the default arrangement rather than getting an empty one.
+    /// Put that workspace's saved arrangement back (see restoreArrangement).
+    /// One with nothing saved keeps the panes where they are.
+    ///
+    /// Before the window has been shown this only remembers what to restore:
+    /// the arrangement is fitted to the host's size, which is not the real one
+    /// until then. showEvent takes it up.
     void restoreLayout(const QSettings& settings, const QString& workspace);
 
+protected:
+    void showEvent(QShowEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void timerEvent(QTimerEvent* event) override;
+
 private:
+    /// Every pane out of the layout, then `state` restored in its place.
+    void restoreArrangement(const QByteArray& state);
+    /// Apply a restore that was waiting for the window's size, and go on
+    /// re-applying it for a moment while that size settles.
+    void takePending();
     /// Hide the per-dock header on any dock sharing a tab strip with another
     /// shown one -- the strip is that group's header -- and show it again on a
     /// dock alone in its group, or floating.
@@ -106,6 +122,15 @@ private:
     void trackFocus(QWidget* now);
 
     std::array<QDockWidget*, kPaneCount> docks_{};
+
+    /// Waiting: a restore was asked for before the first show. Settling: it has
+    /// been applied, and is applied again on each resize until `settle_` fires.
+    enum class Pending : std::uint8_t { None, Waiting, Settling };
+    Pending pending_{Pending::None};
+    QByteArray pendingState_;
+    QBasicTimer settle_;
+    bool shownOnce_{false};
+    bool applying_{false};
 };
 
 }  // namespace zaro::app

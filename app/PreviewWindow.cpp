@@ -2962,7 +2962,9 @@ void PreviewWindow::buildDockMenuActions() {
 
 chrome::Hooks PreviewWindow::chromeHooks() {
     chrome::Hooks hooks;
-    hooks.chooseWorkspace = [this](const QString& name) { chooseLayout(name); };
+    // A tab brings the workspace back as it was left; the Layout menu is the
+    // way to put its panes back in their default places (chooseLayout).
+    hooks.chooseWorkspace = [this](const QString& name) { setWorkspace(name); };
     hooks.chooseTool = [this](app::TimelineWidget::Tool tool) { timeline_->setTool(tool); };
     hooks.showSource = [this](bool on) { setSourceShown(on); };
     hooks.showProgram = [this](bool on) { setProgramShown(on); };
@@ -3227,7 +3229,8 @@ void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
          entry != bars_.workspaceActions.constEnd(); ++entry) {
         entry.value()->setChecked(entry.key() == name);
     }
-    if (switchingWorkspace && restoreLayout) {
+    // Deliver is a page with no panes on it, so there is nothing to put back.
+    if (switchingWorkspace && restoreLayout && !deliver) {
         dockHost_->restoreLayout(makeSettings(), name);
     }
     dockHost_->syncHeadersLater();
@@ -3414,6 +3417,11 @@ void PreviewWindow::restoreWorkspace() {
     if (const auto geometry = settings.value("window/geometry").toByteArray();
         !geometry.isEmpty()) {
         restoreGeometry(geometry);
+    } else {
+        // A first run's size. It used to be set by main after this, which
+        // undid the restore for anybody who did not keep the window maximised:
+        // it came back 960 by 620 whatever size they had left it.
+        resize(960, 620);
     }
     const QString wanted = settings.value("workspace/current", "Edit").toString();
     // Always through setWorkspace, so the panels, the tabs and the dock

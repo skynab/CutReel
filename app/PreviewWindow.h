@@ -844,15 +844,17 @@ public:
     /// half of the window: the panels a colourist needs are dead weight while
     /// somebody is assembling, and the reverse.
     ///
+    /// What the workspace tabs do: each workspace comes back arranged as it
+    /// was left, the one launched into included.
+    ///
     /// `restoreLayout` false goes there without restoring the arrangement it
     /// was last left in, for a caller that is about to replace it anyway.
     void setWorkspace(const QString& name, bool restoreLayout = true);
 
-    /// What the workspace tabs and File > Layout do: go to the workspace and
-    /// put its panes back in the default arrangement, wherever a drag had
-    /// left them -- picking the workspace already showing included, which is
-    /// how a scrambled one is put right. `setWorkspace` on its own only goes
-    /// there, restoring whatever arrangement it was last left in.
+    /// What the Layout menu does: go to the workspace and put its panes back
+    /// in the default arrangement, wherever a drag had left them -- picking
+    /// the workspace already showing included, which is how a scrambled one
+    /// is put right.
     void chooseLayout(const QString& name);
 
 private:

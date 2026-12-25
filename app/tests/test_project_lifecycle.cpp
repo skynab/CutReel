@@ -4,12 +4,14 @@
 // for what is shared and why.
 
 #include <QComboBox>
+#include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QList>
+#include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
@@ -2325,4 +2327,135 @@ TEST_CASE("Insert from the source monitor marks the project modified", "[gui]") 
     }
     window.sourceMonitor()->clear();
     std::printf("  Insert from the source monitor marks the title modified\n");
+}
+
+namespace {
+
+QDockWidget* dockNamed(PreviewWindow& window, const char* name) {
+    auto* dock = window.findChild<QDockWidget*>(name);
+    REQUIRE(dock != nullptr);
+    return dock;
+}
+
+void letLayoutSettle() {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 250) {
+        QApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+}
+
+/// Through the header's tab, the way a click goes, rather than setWorkspace:
+/// the tabs and the Layout menu once went somewhere setWorkspace does not.
+void clickWorkspaceTab(PreviewWindow& window, const QString& name) {
+    for (auto* button : window.findChildren<QPushButton*>()) {
+        if (button->toolTip() == name + " workspace") {
+            button->click();
+            letLayoutSettle();
+            return;
+        }
+    }
+    zaro::app::testing::failf("there is no tab for the %s workspace\n", qPrintable(name));
+}
+
+}  // namespace
+
+// The workspace tabs rebuilt the default arrangement on every click, while
+// launch restored the one saved at the last close: Edit had one layout when the
+// program opened and another after any trip to Color and back, and a pane
+// dragged somewhere was put back the moment somebody looked at another
+// workspace. Vertical positions only: the test window grows to Color's minimum
+// width on the way and does not shrink back, which moves every width.
+TEST_CASE("A workspace tab brings the workspace back arranged as it was left", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    auto* host = window.findChild<QMainWindow*>();
+    REQUIRE(host != nullptr);
+    QDockWidget* timeline = dockNamed(window, "dock-timeline");
+    QDockWidget* program = dockNamed(window, "dock-program");
+
+    // What a drag on the separator above the timeline does. Taller, because
+    // the default already has the timeline at its minimum in a window this size.
+    const int defaultHeight = timeline->height();
+    host->resizeDocks({timeline}, {defaultHeight + 90}, Qt::Vertical);
+    letLayoutSettle();
+    const QRect timelineBefore = timeline->geometry();
+    const int programBefore = program->height();
+    REQUIRE(timelineBefore.height() > defaultHeight + 20);
+
+    for (const char* other : {"Color", "Audio", "Deliver"}) {
+        clickWorkspaceTab(window, other);
+        clickWorkspaceTab(window, "Edit");
+        const QRect now = timeline->geometry();
+        std::printf("  after %s and back: timeline at y %d, %d tall (was %d, %d)\n", other, now.y(),
+                    now.height(), timelineBefore.y(), timelineBefore.height());
+        if (std::abs(now.y() - timelineBefore.y()) > 2 ||
+            std::abs(now.height() - timelineBefore.height()) > 2 ||
+            std::abs(program->height() - programBefore) > 2) {
+            zaro::app::testing::failf(
+                "after %s and back, the timeline is at y %d, %d tall, and the monitor row %d "
+                "tall, where they were %d, %d and %d\n",
+                other, now.y(), now.height(), program->height(), timelineBefore.y(),
+                timelineBefore.height(), programBefore);
+        }
+    }
+}
+
+// Restoring an arrangement onto one with the panes grouped differently is what
+// crashed inside QMainWindow::restoreState in September, which is why the tabs
+// had stopped restoring at all. Each restore now starts from the panes taken
+// out of the layout altogether.
+TEST_CASE("Panes docked together in one workspace are still together after another", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    auto* host = window.findChild<QMainWindow*>();
+    REQUIRE(host != nullptr);
+    QDockWidget* timeline = dockNamed(window, "dock-timeline");
+    QDockWidget* bin = dockNamed(window, "dock-bin");
+
+    // The media beside the cut: the arrangement docking was built for.
+    host->tabifyDockWidget(timeline, bin);
+    letLayoutSettle();
+    REQUIRE(host->tabifiedDockWidgets(timeline).contains(bin));
+
+    for (const char* other : {"Color", "Audio"}) {
+        clickWorkspaceTab(window, other);
+        clickWorkspaceTab(window, "Edit");
+        if (!host->tabifiedDockWidgets(timeline).contains(bin)) {
+            zaro::app::testing::failf(
+                "after %s and back, the bin is no longer tabbed with the "
+                "timeline\n",
+                other);
+        }
+    }
+    // Put back for the tests after this one, which restore Edit from the settings.
+    window.trigger("reset-panels");
+}
+
+// The default arrangement was meant to give the monitor row three fifths of
+// the height and the viewer three fifths of the width, but `resizeDocks` was
+// given the ratios as pixel sizes: it came out with a timeline taller than the
+// row above it and a viewer no wider than the bin. Not the exact fifths here:
+// the docks' minimums decide the split in a window this small.
+TEST_CASE("Reset Panels gives the monitor row more room than the timeline", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    REQUIRE(window.trigger("reset-panels"));
+    letLayoutSettle();
+    QDockWidget* timeline = dockNamed(window, "dock-timeline");
+    QDockWidget* program = dockNamed(window, "dock-program");
+    QDockWidget* bin = dockNamed(window, "dock-bin");
+    QDockWidget* effects = dockNamed(window, "dock-effects");
+    std::printf(
+        "  default: monitor row %d tall over a timeline %d tall; bin %d, viewer %d, "
+        "inspector %d wide\n",
+        program->height(), timeline->height(), bin->width(), program->width(), effects->width());
+    if (program->height() <= timeline->height()) {
+        zaro::app::testing::failf("the monitor row is %d tall over a timeline %d tall\n",
+                                  program->height(), timeline->height());
+    }
+    if (program->width() <= bin->width() || program->width() <= effects->width()) {
+        zaro::app::testing::failf("the viewer is %d wide between a bin %d and an inspector %d\n",
+                                  program->width(), bin->width(), effects->width());
+    }
 }

@@ -288,6 +288,12 @@ void restoreFixtureProject() {
     // resets below exist to prevent, just for panels instead of the
     // timeline.
     window.trigger("reset-panels");
+    // The viewer is chrome in the same way. Anything that opens a file in the
+    // source monitor leaves it up beside the programme, and the next test to
+    // measure the program monitor found it a third of the width it expected:
+    // "Chroma keying, through the real compositor" failed in one order of
+    // several, behind a test that had loaded the source.
+    window.setSourceShown(false);
     // The tool and the snapping switch are chrome, not project state, so undo
     // and a reload both leave them exactly where the last test put them. A
     // razor test that ends with the blade selected makes the next test's drag

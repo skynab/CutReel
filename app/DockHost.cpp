@@ -1,14 +1,17 @@
 #include "DockHost.h"
 
 #include <QApplication>
+#include <QBasicTimer>
 #include <QContextMenuEvent>
 #include <QDockWidget>
 #include <QFrame>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QResizeEvent>
 #include <QSet>
 #include <QSettings>
+#include <QShowEvent>
 #include <QStyle>
 #include <QTabBar>
 #include <QTabWidget>
@@ -399,8 +402,16 @@ void DockHost::applyDefaultLayout() {
     // dock in the split named, not just the one that differs, or the sizes
     // it does not mention are left to whatever Qt's own even split gives
     // them.
-    resizeDocks({bin, program, gradeChain}, {1, 3, 1}, Qt::Horizontal);
-    resizeDocks({program, timeline}, {3, 2}, Qt::Vertical);
+    //
+    // In pixels, worked out from the host's size. `resizeDocks` takes pixels,
+    // not ratios: given {3, 2} it asked for a monitor row three pixels tall,
+    // was clamped up to the docks' minimums, and left the split to Qt -- a
+    // timeline taller than the monitor row above it, and a viewer no wider
+    // than the bin.
+    const int wide = std::max(1, width());
+    const int tall = std::max(1, height());
+    resizeDocks({bin, program, gradeChain}, {wide / 5, (wide * 3) / 5, wide / 5}, Qt::Horizontal);
+    resizeDocks({program, timeline}, {(tall * 3) / 5, (tall * 2) / 5}, Qt::Vertical);
     // Built incrementally above, a nested split can be left reporting sane,
     // in-bounds geometry for a dock that still does not actually paint --
     // measured directly, on a column produced by a split-inside-a-split
@@ -433,13 +444,105 @@ QString DockHost::settingsKey(const QString& workspace) {
 }
 
 void DockHost::saveLayout(QSettings& settings, const QString& workspace) const {
+    // A restore still waiting for the window's real size has not been put on
+    // screen yet, so what is on screen is the default built in its place.
+    // Saving that would replace somebody's arrangement with it -- which is
+    // what a project opened and closed again before the window settled (a
+    // self-test, a crash on open) would otherwise do.
+    if (pending_ == Pending::Waiting) {
+        if (!pendingState_.isEmpty()) {
+            settings.setValue(settingsKey(workspace), pendingState_);
+        }
+        return;
+    }
     settings.setValue(settingsKey(workspace), saveState(kDockStateVersion));
 }
 
 void DockHost::restoreLayout(const QSettings& settings, const QString& workspace) {
-    if (const auto state = settings.value(settingsKey(workspace)).toByteArray(); !state.isEmpty()) {
-        restoreState(state, kDockStateVersion);
+    const QByteArray state = settings.value(settingsKey(workspace)).toByteArray();
+    if (!shownOnce_) {
+        // Not yet: the host is a hundred pixels by thirty until the window is
+        // shown, and QMainWindow fits a restored arrangement to whatever size
+        // it has at the time. Restored now, a timeline saved 490 pixels tall
+        // came back 230 once the window was maximised, with the difference
+        // handed to the monitor -- so the Edit somebody launched into was not
+        // the Edit the tabs brought back. Taken up in showEvent instead.
+        pendingState_ = state;
+        pending_ = Pending::Waiting;
+        return;
     }
+    // A workspace never left before has nothing saved, and keeps the panes
+    // where they are with the workspace's own shown. Building the default for
+    // it instead grew a window that was not maximised: Audio's default wants
+    // more height than an ordinary window has, and the window grew to give it
+    // (998 pixels to 1257, measured).
+    if (!state.isEmpty()) {
+        restoreArrangement(state);
+    }
+}
+
+void DockHost::restoreArrangement(const QByteArray& state) {
+    // Out of the layout first, so the state is restored onto no arrangement
+    // at all rather than onto the one the last workspace left: restoring onto
+    // panes grouped differently crashed inside QMainWindow::restoreState
+    // (September 2026, after panes had been docked together). restoreState
+    // finds the docks by name among the host's children and puts back which
+    // are shown, so nothing is lost by taking them out.
+    for (QDockWidget* dock : docks_) {
+        removeDockWidget(dock);
+    }
+    // Twice. The first puts every pane in its place but lands the sizes as
+    // they fall out of the arrangement it replaced -- measured: a timeline
+    // saved 470 tall came back 396 -- and the second, onto an arrangement that
+    // now matches the state, lands them as saved.
+    restoreState(state, kDockStateVersion);
+    layout()->activate();
+    restoreState(state, kDockStateVersion);
+}
+
+void DockHost::showEvent(QShowEvent* event) {
+    QMainWindow::showEvent(event);
+    shownOnce_ = true;
+    takePending();
+}
+
+void DockHost::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    takePending();
+}
+
+void DockHost::takePending() {
+    // Not from inside one: applyDefaultLayout ends by nudging the host's size,
+    // and the resize that sends would apply it again, without end.
+    if (pending_ == Pending::None || !isVisible() || applying_) {
+        return;
+    }
+    applying_ = true;
+    // With nothing saved, the default -- built again now, at the size it is
+    // for. The one built before the show was fitted to a hundred by thirty.
+    if (pendingState_.isEmpty()) {
+        applyDefaultLayout();
+    } else {
+        restoreArrangement(pendingState_);
+    }
+    applying_ = false;
+    // And again on every resize for a moment after. A window being shown
+    // maximised can arrive at its size in more than one step, and an
+    // arrangement fitted to a step on the way is the same squeeze as one
+    // fitted before the show. The same allowance QMainWindow makes for a
+    // top-level window restored while hidden.
+    pending_ = Pending::Settling;
+    settle_.start(150, this);
+}
+
+void DockHost::timerEvent(QTimerEvent* event) {
+    if (event->timerId() == settle_.timerId()) {
+        settle_.stop();
+        pending_ = Pending::None;
+        pendingState_.clear();
+        return;
+    }
+    QMainWindow::timerEvent(event);
 }
 
 }  // namespace zaro::app
