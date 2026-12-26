@@ -82,8 +82,13 @@ Qt compiles other people's code into its own libraries and plugins: PCRE2 in
 Core, FreeType and HarfBuzz in Gui, libjpeg-turbo in the JPEG plugin, and more.
 Qt's own software bill of materials says which, under what licence and whose,
 and this list is read from it. "In" is the Qt library or plugin that contains
-the code. The licences are named by their SPDX identifiers, whose standard texts
-are at <https://spdx.org/licenses/>.
+the code. The licences are named by their SPDX identifiers, and the standard
+text of each is in `licenses/spdx/`, as `<identifier>.txt`, except for the two
+that are already elsewhere: GPL-2.0-only is `GPL-2.0.txt`, and Apache-2.0 is
+CutReel's own `LICENSE`. Where a standard text says `<year>` or `<owner>`, it
+means the component's copyright lines, which are listed after the table. A
+licence without an SPDX identifier has no standard text and is quoted in full at
+the end.
 
 <!-- qt-attributions:begin -->
 
@@ -384,7 +389,10 @@ Web: http://www.dominik-reichl.de/
 Each project's own full licence text is the authoritative one, and each ships it
 in its own `COPYING` or `LICENSE` file alongside the source linked above. Those
 texts are reproduced verbatim in the `licenses/` directory of this repository,
-and every package installs them to `share/doc/CutReel/licenses`.
+with the standard texts of the licences of the code inside Qt in
+`licenses/spdx/`, and every package installs them to
+`share/doc/CutReel/licenses`. The program shows each component's texts too,
+under **Help ▸ Third-Party Licences**.
 
 ## Used to build and test, but not shipped
 

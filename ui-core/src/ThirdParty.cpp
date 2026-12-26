@@ -1,11 +1,13 @@
 #include "zaro/ui/ThirdParty.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstddef>
 #include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace zaro::ui {
@@ -255,6 +257,76 @@ std::vector<std::string> spdxIdentifiers(std::string_view licence) {
     }
     finish();
     return expression ? ids : std::vector<std::string>{};
+}
+
+std::string standardTextFile(std::string_view spdxId) {
+    if (spdxId.empty() || spdxId.starts_with("LicenseRef-")) {
+        return {};
+    }
+    // The texts CutReel carried before the standard ones, by the names its
+    // notice has always used. One text serves every form of each: -only and
+    // -or-later differ in what the licensor allows, not in the words.
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kFamilies{{
+        {"GPL-2.0", "GPL-2.0.txt"},
+        {"GPL-3.0", "GPL-3.0.txt"},
+        {"LGPL-3.0", "LGPL-3.0.txt"},
+    }};
+    for (const auto& [family, file] : kFamilies) {
+        if (!spdxId.starts_with(family)) {
+            continue;
+        }
+        const std::string_view form = spdxId.substr(family.size());
+        if (form == "-only" || form == "-or-later" || form.empty() || form == "+") {
+            return std::string{file};
+        }
+    }
+    if (spdxId == "Apache-2.0") {
+        return "LICENSE";
+    }
+    return "spdx/" + std::string{spdxId} + ".txt";
+}
+
+std::vector<QuotedLicence> quotedLicences(std::string_view markdown) {
+    std::vector<QuotedLicence> quoted;
+    std::string id;
+    bool fenced = false;
+    std::string text;
+    for (const std::string_view raw : linesOf(markdown)) {
+        const std::string_view line = trimmed(raw);
+        if (line.starts_with("```")) {
+            if (fenced) {
+                if (!id.empty()) {
+                    while (!text.empty() && text.back() == '\n') {
+                        text.pop_back();
+                    }
+                    quoted.push_back({std::move(id), std::move(text)});
+                }
+                id.clear();
+                text.clear();
+            }
+            fenced = !fenced;
+            continue;
+        }
+        if (fenced) {
+            if (!id.empty()) {
+                std::string_view kept = raw;
+                if (kept.ends_with('\r')) {
+                    kept.remove_suffix(1);
+                }
+                text.append(kept);
+                text.push_back('\n');
+            }
+            continue;
+        }
+        if (line.starts_with("`LicenseRef-") && line.ends_with("`:")) {
+            id = std::string{line.substr(1, line.size() - 3)};
+        } else if (!line.empty()) {
+            // Anything between the name and the block means the block is not
+            // the name's.
+            id.clear();
+        }
+    }
+    return quoted;
 }
 
 }  // namespace zaro::ui

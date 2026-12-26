@@ -48,4 +48,26 @@ struct ThirdPartyEntry {
 /// expression, such as Microsoft's redistribution terms.
 [[nodiscard]] std::vector<std::string> spdxIdentifiers(std::string_view licence);
 
+/// The file under licenses/ that holds the standard text of the SPDX licence
+/// `spdxId`: "spdx/MIT.txt" for MIT, the GPL and LGPL texts at the top of
+/// licenses/ for both their -only and -or-later forms, and "LICENSE" for
+/// Apache-2.0, which is CutReel's own. Empty for a LicenseRef-, which has no
+/// standard text; the notice quotes it instead (see quotedLicences).
+///
+/// This says where the text would be, not that it is there: whether the
+/// program carries it is for kLicenceTexts to say, and a test asks it of every
+/// licence the notice names.
+[[nodiscard]] std::string standardTextFile(std::string_view spdxId);
+
+/// A licence the notice quotes in full because it has no SPDX identifier and
+/// so no standard text: the LicenseRef- it is named by, and its words.
+struct QuotedLicence {
+    std::string id;
+    std::string text;
+};
+
+/// Every licence `markdown` quotes, in order: a line that is only
+/// `` `LicenseRef-...`: ``, then the fenced block after it.
+[[nodiscard]] std::vector<QuotedLicence> quotedLicences(std::string_view markdown);
+
 }  // namespace zaro::ui

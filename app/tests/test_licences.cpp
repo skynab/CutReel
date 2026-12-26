@@ -76,6 +76,17 @@ TEST_CASE("The Help menu lists the libraries CutReel is made of, and their licen
     const QString harfbuzz = detail->toPlainText();
     CHECK(harfbuzz.contains("Qt Gui"));
     CHECK(harfbuzz.contains("Google"));
+    // And the words of its licence, the standard MIT text.
+    CHECK(harfbuzz.contains("MIT License"));
+    CHECK(harfbuzz.contains("Permission is hereby granted"));
+
+    // Two licences, two texts; and one with no SPDX identifier, quoted.
+    REQUIRE(licences.choose("LibJPEG-turbo"));
+    const QString jpeg = detail->toPlainText();
+    CHECK(jpeg.contains("Independent JPEG Group License"));
+    CHECK(jpeg.contains("Redistribution and use in source and binary forms"));
+    REQUIRE(licences.choose("PCRE2"));
+    CHECK(detail->toPlainText().contains("EXEMPTION FOR BINARY LIBRARY-LIKE PACKAGES"));
 
     CHECK_FALSE(licences.choose("Not a library"));
     licences.close();

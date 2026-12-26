@@ -14,8 +14,10 @@ this script rather than a re-reading of Qt's source tree:
     python scripts/qt_attributions.py <Qt prefix> THIRD-PARTY.md
 
 The section between the qt-attributions markers is replaced; nothing else in
-the file is touched. Run it with the Qt the release is built with: the plugins
-differ by platform, and only the ones present in that SBOM are listed.
+the file is touched. A licence the section names whose standard text is not in
+licenses/spdx is listed, with where to get it, and the script fails. Run it
+with the Qt the release is built with: the plugins differ by platform, and only
+the ones present in that SBOM are listed.
 """
 
 import json
@@ -172,6 +174,29 @@ def section(prefix, merged):
     return "\n".join(lines)
 
 
+# Where licenses/spdx's texts come from; see licenses/README.md. Keep the tag
+# in step with the one that README names.
+SPDX_TEXTS = "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/"
+
+# The licences whose texts licenses/ had before spdx/, under their own names;
+# ui-core's standardTextFile() knows them the same way.
+ELSEWHERE = {"Apache-2.0": "../LICENSE"}
+for family in ("GPL-2.0", "GPL-3.0", "LGPL-3.0"):
+    for form in ("", "-only", "-or-later", "+"):
+        ELSEWHERE[family + form] = f"{family}.txt"
+
+
+def missing_texts(licenses, merged):
+    """The SPDX identifiers the section names whose standard text is not in licenses/."""
+    named = set()
+    for (_, _, licence) in merged:
+        for word in re.split(r"[\s()]+", licence):
+            if word and word not in ("AND", "OR", "WITH") and not word.startswith("LicenseRef-"):
+                named.add(word)
+    return sorted(spdx_id for spdx_id in named
+                  if not (licenses / ELSEWHERE.get(spdx_id, f"spdx/{spdx_id}.txt")).is_file())
+
+
 def main():
     if len(sys.argv) != 3:
         print(__doc__)
@@ -193,6 +218,14 @@ def main():
     text = before + section(prefix, merged) + after
     target.write_bytes(text.replace("\n", newline).encode("utf-8"))
     print(f"{len(merged)} components written into {target}")
+    missing = missing_texts(target.parent / "licenses", merged)
+    if missing:
+        print("These licences have no standard text in licenses/spdx yet. Add each,",
+              file=sys.stderr)
+        print(f"verbatim, from {SPDX_TEXTS}<identifier>.txt", file=sys.stderr)
+        for spdx_id in missing:
+            print(f"    {spdx_id}", file=sys.stderr)
+        return 1
     return 0
 
 

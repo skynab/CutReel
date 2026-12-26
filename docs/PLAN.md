@@ -6025,10 +6025,18 @@ for each bundled library, its Debian package's
 `/usr/share/doc/<package>/copyright`, or the Homebrew formula's licence and its
 keg's licence files, gathered into the package.
 
-**Not done: the standard licence texts for the code inside Qt.** The window
-links each SPDX identifier to its text at spdx.org, and the notice reproduces
-the copyright lines. The standard texts themselves (MIT, the BSDs, FTL, IJG,
-libpng, Unicode) are not yet vendored into `licenses/`.
+**Later: the standard licence texts for the code inside Qt.** Done in a
+commit of its own, after this phase. Sixteen texts, MIT, the BSDs, CC0, FTL,
+IJG, libpng's two, MPL-2.0, Unicode-3.0, X11, the HPNDs, Imlib2 and Zlib, are in
+`licenses/spdx/`, copied verbatim from the SPDX License List data at v3.29.0.
+GPL-2.0-only and Apache-2.0 already had theirs. CMake now embeds `licenses/`
+recursively, each file by its path under it. Choosing a component inside Qt
+shows its copyright lines and then each of its licences' texts; a licence with
+no SPDX identifier shows the notice's quotation of it (`ui::quotedLicences`).
+`ui::standardTextFile` maps an identifier to its file. A core test checks that
+every licence named for something the binaries carry has its words in the
+program, and `scripts/qt_attributions.py` names any that are missing, with
+where to get them, after a Qt upgrade.
 
 **Not done: a source archive per release.** GPL-3.0 §6 asks that the complete
 corresponding source of the GPL and LGPL parts be offered too: FFmpeg, x264,

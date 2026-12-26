@@ -9,7 +9,10 @@
 #include "zaro/Notices.h"
 #include "zaro/ui/ThirdParty.h"
 
+using zaro::ui::QuotedLicence;
+using zaro::ui::quotedLicences;
 using zaro::ui::spdxIdentifiers;
+using zaro::ui::standardTextFile;
 using zaro::ui::thirdPartyEntries;
 using zaro::ui::ThirdPartyEntry;
 
@@ -19,6 +22,15 @@ const ThirdPartyEntry* named(const std::vector<ThirdPartyEntry>& entries, std::s
     const auto found = std::find_if(entries.begin(), entries.end(),
                                     [&](const ThirdPartyEntry& e) { return e.name == name; });
     return found != entries.end() ? &*found : nullptr;
+}
+
+std::string_view carried(std::string_view file) {
+    for (const zaro::LicenceText& text : zaro::kLicenceTexts) {
+        if (text.file == file) {
+            return text.text;
+        }
+    }
+    return {};
 }
 
 constexpr std::string_view kNotice = R"(# Third-party software
@@ -48,6 +60,31 @@ Some words, and a table that is not a list of components:
 - **HarfBuzz-NG**
   Copyright 2010 Google, Inc.
   Copyright 2011 Codethink Limited
+
+#### Licences without an SPDX identifier
+
+`LicenseRef-Example-One`:
+
+```
+The first text.
+
+| Not | a table |
+## Not a heading
+```
+
+`LicenseRef-Example-Two`:
+
+```
+The second.
+```
+
+`LicenseRef-Not-Followed-By-Its-Text`:
+
+Words in between.
+
+```
+Somebody else's block.
+```
 
 ## Used to build
 
@@ -113,6 +150,36 @@ TEST_CASE("A licence expression names its SPDX identifiers, and prose names none
     CHECK(spdxIdentifiers("").empty());
 }
 
+TEST_CASE("An SPDX licence's standard text is found by its identifier", "[ui][licences]") {
+    CHECK(standardTextFile("MIT") == "spdx/MIT.txt");
+    CHECK(standardTextFile("HPND-sell-variant") == "spdx/HPND-sell-variant.txt");
+    // The texts licenses/ had first keep their names, for every form.
+    CHECK(standardTextFile("GPL-2.0-only") == "GPL-2.0.txt");
+    CHECK(standardTextFile("GPL-2.0-or-later") == "GPL-2.0.txt");
+    CHECK(standardTextFile("GPL-3.0-only") == "GPL-3.0.txt");
+    CHECK(standardTextFile("LGPL-3.0-only") == "LGPL-3.0.txt");
+    CHECK(standardTextFile("LGPL-3.0-or-later") == "LGPL-3.0.txt");
+    CHECK(standardTextFile("Apache-2.0") == "LICENSE");
+    // Not a GPL just for starting like one.
+    CHECK(standardTextFile("GPL-3.0-linking-exception") == "spdx/GPL-3.0-linking-exception.txt");
+    // A LicenseRef has no standard text: the notice quotes it.
+    CHECK(standardTextFile("LicenseRef-ICC-License").empty());
+    CHECK(standardTextFile("").empty());
+}
+
+TEST_CASE("The notice's quoted licences are read with their texts", "[ui][licences]") {
+    const std::vector<QuotedLicence> quoted = quotedLicences(kNotice);
+    REQUIRE(quoted.size() == 2);
+    CHECK(quoted[0].id == "LicenseRef-Example-One");
+    // Verbatim, with what would be a table or a heading outside the block.
+    CHECK(quoted[0].text == "The first text.\n\n| Not | a table |\n## Not a heading");
+    CHECK(quoted[1].id == "LicenseRef-Example-Two");
+    CHECK(quoted[1].text == "The second.");
+
+    // And the quotations are no part of the tables.
+    CHECK(thirdPartyEntries(kNotice).size() == 5);
+}
+
 TEST_CASE("Every licence the notice points at is one the program carries", "[ui][licences]") {
     // The window shows a component's licence from the texts compiled in. A
     // row naming a file that is not among them would promise a text it cannot
@@ -143,6 +210,32 @@ TEST_CASE("Every licence the notice points at is one the program carries", "[ui]
         REQUIRE(found != entries.end());
         CHECK_FALSE(found->licence.empty());
     }
+
+    // Every licence named for something the binaries carry has its words in
+    // the program: an SPDX licence its standard text, a LicenseRef the
+    // notice's quotation of it. A Qt upgrade that brings in a new licence
+    // fails here until its text is added to licenses/spdx.
+    const std::vector<QuotedLicence> quoted = quotedLicences(zaro::kThirdPartyNotices);
+    std::size_t licences = 0;
+    for (const ThirdPartyEntry& entry : entries) {
+        if (entry.group.find("not shipped") != std::string::npos) {
+            continue;
+        }
+        for (const std::string& id : spdxIdentifiers(entry.licence)) {
+            ++licences;
+            INFO(entry.name << " is under " << id);
+            if (id.starts_with("LicenseRef-")) {
+                CHECK(std::any_of(quoted.begin(), quoted.end(), [&](const QuotedLicence& q) {
+                    return q.id == id && !q.text.empty();
+                }));
+            } else {
+                INFO("its text would be licenses/" << standardTextFile(id));
+                CHECK_FALSE(carried(standardTextFile(id)).empty());
+            }
+        }
+    }
+    CHECK(licences > 50);
+    CHECK(carried("spdx/MIT.txt").find("Permission is hereby granted") != std::string_view::npos);
 
     // And the texts are the files, not empty arrays or a truncated copy.
     const auto gpl3 =

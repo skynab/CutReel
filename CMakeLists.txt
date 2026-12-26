@@ -98,18 +98,24 @@ configure_file(
 # share/doc/CutReel/licenses, plus LICENSE, CutReel's own: a person handed only
 # the program can read the terms without finding where an installer put them.
 # Each file is a configure dependency, as THIRD-PARTY.md is, so an edited text
-# is the one compiled in.
-file(GLOB zaro_licence_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/licenses/*")
+# is the one compiled in. A file is known by its path under licenses/, so the
+# standard texts are "spdx/MIT.txt" and the rest are bare names.
+file(GLOB_RECURSE zaro_licence_names CONFIGURE_DEPENDS LIST_DIRECTORIES false
+    RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/licenses" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/*")
 # Its README is the index of the others, not a licence.
-list(FILTER zaro_licence_files EXCLUDE REGEX "/README\\.md$")
-list(SORT zaro_licence_files)
-list(APPEND zaro_licence_files "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+list(FILTER zaro_licence_names EXCLUDE REGEX "(^|/)README\\.md$")
+list(SORT zaro_licence_names)
+list(APPEND zaro_licence_names "LICENSE")
 set(zaro_licence_arrays "")
 set(zaro_licence_entries "")
 set(zaro_licence_index 0)
-foreach(file IN LISTS zaro_licence_files)
+foreach(name IN LISTS zaro_licence_names)
+    if(name STREQUAL "LICENSE")
+        set(file "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+    else()
+        set(file "${CMAKE_CURRENT_SOURCE_DIR}/licenses/${name}")
+    endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
-    get_filename_component(name "${file}" NAME)
     zaro_text_as_chars(chars "${file}")
     string(APPEND zaro_licence_arrays
         "inline constexpr char kLicence${zaro_licence_index}[] = {\n${chars}};\n")
@@ -129,7 +135,8 @@ file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/include/zaro/Licences.h"
 
 namespace zaro {
 
-/// One licence text: its file name under licenses/ (or LICENSE), and the file.
+/// One licence text: its path under licenses/ (\"spdx/MIT.txt\", or \"LICENSE\"
+/// for CutReel's own), and the file.
 struct LicenceText {
     std::string_view file;
     std::string_view text;

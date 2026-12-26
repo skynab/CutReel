@@ -13,6 +13,7 @@
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
 #include <QtGlobal>
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -67,6 +68,51 @@ std::string_view licenceText(std::string_view file) {
         }
     }
     return {};
+}
+
+/// One licence text as the window shows it: a heading, the words, and a line
+/// saying where they come from when that is not plain from the heading.
+struct ShownText {
+    QString heading;
+    std::string_view text;
+    QString source;
+};
+
+std::vector<ShownText> textsOf(const ui::ThirdPartyEntry& entry) {
+    std::vector<ShownText> shown;
+    // A component the notice names files for gets those, and only those: they
+    // were chosen for it, and carry its own copyright lines.
+    if (!entry.texts.empty()) {
+        for (const std::string& file : entry.texts) {
+            shown.push_back({fromString(file), licenceText(file), {}});
+        }
+        return shown;
+    }
+    // Code inside Qt is named by its licence alone. Each identifier's standard
+    // text, or the notice's quotation of one that has no identifier.
+    static const std::vector<ui::QuotedLicence> kQuoted = ui::quotedLicences(kThirdPartyNotices);
+    std::vector<std::string> seen;
+    for (const std::string& id : ui::spdxIdentifiers(entry.licence)) {
+        if (id.starts_with("LicenseRef-")) {
+            for (const ui::QuotedLicence& quoted : kQuoted) {
+                if (quoted.id == id) {
+                    shown.push_back({fromString(id), quoted.text,
+                                     "As Qt's software bill of materials gives it."});
+                }
+            }
+            continue;
+        }
+        const std::string file = ui::standardTextFile(id);
+        const std::string_view text = licenceText(file);
+        if (text.empty() || std::find(seen.begin(), seen.end(), file) != seen.end()) {
+            continue;
+        }
+        seen.push_back(file);
+        shown.push_back({fromString(id), text,
+                         "The licence's standard text. The copyright lines above are the "
+                         "ones it refers to."});
+    }
+    return shown;
 }
 
 /// What the library in use says about itself, where it can be asked.
@@ -137,9 +183,12 @@ QString detailHtml(const ui::ThirdPartyEntry& entry) {
         }
         html += "</p>";
     }
-    for (const std::string& file : entry.texts) {
-        const std::string_view text = licenceText(file);
-        html += QString("<h4>%1</h4>").arg(fromString(file).toHtmlEscaped());
+    for (const ShownText& shown : textsOf(entry)) {
+        const std::string_view text = shown.text;
+        html += QString("<h4>%1</h4>").arg(shown.heading.toHtmlEscaped());
+        if (!shown.source.isEmpty()) {
+            html += QString("<p><i>%1</i></p>").arg(shown.source.toHtmlEscaped());
+        }
         html += text.empty() ? QString("<p>Not in this build.</p>")
                              // Wrapped, unlike <pre>: FFmpeg's statement has lines
                              // as long as paragraphs.
