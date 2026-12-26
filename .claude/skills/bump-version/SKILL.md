@@ -62,6 +62,9 @@ Do **not** hardcode a version anywhere else. If new code needs it, include
 
 - **Tagging / releasing.** Pushing a `vX.Y.Z` tag triggers
   `.github/workflows/release.yml` and builds a draft GitHub release. Only do
-  that when the user explicitly asks — it's outward-facing.
+  that when the user explicitly asks — it's outward-facing. The draft opens
+  with `.github/release-notes/X.Y.Z.md` if it exists (what is new, written by
+  hand), then `.github/release-notes-preamble.md`; a new version wants its
+  own notes file before it is tagged.
 - **Committing.** Don't commit unless asked. If asked, keep the bump in its own
   commit, separate from unrelated work in the tree.

@@ -8,9 +8,10 @@ locked in.
 
 ## Status
 
-**Phase 7x — the design's third pass.** Media can be imported, marked up in a
-source monitor, cut into a timeline three-point with picture and sound linked,
-dissolved, marked, graded, masked, mixed, adjusted, watched and exported. The
+**Phase 8y — what the program is made of, from its own menu.** Media can be
+imported, marked up in a source monitor, cut into a timeline three-point with
+picture and sound linked, dissolved, marked, graded, masked, mixed, adjusted,
+watched and exported. The
 window is dressed as an editor: a menu bar, a timeline tool palette (select,
 blade, trim, slip, hand, zoom), four workspaces that decide which panels are
 up, one viewer with source and program pages, a burn-in over the picture with
@@ -34,12 +35,23 @@ contributes to the mix. Edits align to the edit points around them and say so �
 guide down the tracks, and a blade that draws its cut before it makes it, and
 one that cuts picture and sound together where they are linked. Delivery has a
 workspace of its own: presets, settings that all reach the encoder, and a queue
-that renders them one at a time. On a 1080p59.94 timeline the GPU path holds
+that renders them one at a time. Besides a movie it writes PNG and TIFF
+sequences, the sound alone as WAV, a stem for each audio role, a graphic over
+nothing with its transparency kept, and more than 8 bits wherever the format
+holds them — a 10-bit ProRes now carries 10 bits of picture. The program
+monitor and the scopes show the picture as the file will hold it. On Windows a
+32-second 1080p showreel with three titles exports in 42 seconds on four
+cores, where it took 4 minutes 20. On a 1080p59.94 timeline the GPU path holds
 the playhead to zero frames of offset with no audio underruns, presenting about
 47 of the 59.94 frames per second against the CPU path's 7. A cut can leave
 for another program and come back: OpenTimelineIO for anything that reads it,
-FCP7 XML — the format Premiere Pro imports and exports — for Premiere, and
-FCPXML for Final Cut Pro, which reads neither of the other two.
+FCP7 XML — the format Premiere Pro imports and exports — for Premiere,
+FCPXML for Final Cut Pro, which reads neither of the other two, and a CMX 3600
+edit decision list for a grading suite or an online conform. A script can do
+any of it through the same commands a hand does: `cutreel-script` against a
+project file, or live, over a local socket, to the project open in the editor.
+Help ▸ Third-Party Licences lists every component the program carries, with
+its licence in full.
 
 | Phase | | |
 |---|---|---|
@@ -146,6 +158,21 @@ FCPXML for Final Cut Pro, which reads neither of the other two.
 | 8h | Hue against hue: the curve set complete | **done** |
 | 8i | Folding 5.1 to stereo without losing the dialogue | **done** |
 | 8j | Exporting a graphic with its alpha, or refusing to pretend | **done** |
+| 8k | The transition panel: pick a transition, change its kind, remove it | **done** |
+| 8l | Scripting: JSON-RPC to a project file or the open editor, `cutreel-script` | **done** |
+| 8m | Edit decision lists: CMX 3600 in and out | **done** |
+| 8n | A picture per frame, and the sound alone | **done** |
+| 8o | Stems: a WAV for each audio role | **done** |
+| 8p | Transparency, from the Deliver panel | **done** |
+| 8q | An opaque picture of a graphic is the graphic over black | **done** |
+| 8r | The monitor shows what the file will hold | **done** |
+| 8s | Stems and transparency from a script | **done** |
+| 8t | The scopes and the thumbnail read through the delivery | **done** |
+| 8u | More than 8 bits, from the working space to the file | **done** |
+| 8v | An export three and a half times faster on Windows | **done** |
+| 8w | The picture on every core, into memory it already has | **done** |
+| 8x | A bit depth from a script | **done** |
+| 8y | Help ▸ Third-Party Licences, and a notice that matches what ships | **done** |
 
 ## Installing
 
@@ -181,6 +208,25 @@ this is the thing to run and `spctl --master-disable` is not.
 
 The dialog goes away for good only with a Developer ID signature and
 notarisation, which requires a paid Apple Developer account.
+
+### Windows: "Windows protected your PC"
+
+The installer is not signed with a code-signing certificate either, so
+Microsoft Defender SmartScreen stops it the first time it is run:
+
+> Windows protected your PC
+
+It says the app is unrecognised and offers only **Don't run**. Choose **More
+info**, check that the file it names is the `CutReel-<version>-Windows-AMD64.exe`
+you downloaded from the releases page, and choose **Run anyway**. The User
+Account Control prompt that follows calls the publisher unknown; that is the
+same missing signature, not a second problem. A browser may also warn that the
+file is not commonly downloaded, for the same reason.
+
+This lets the one file through and leaves SmartScreen on for everything else.
+Each new version is a new file, so it asks again. The warning goes away only
+with a signed installer, which needs a paid certificate, and even then not until
+SmartScreen has seen enough people run it.
 
 ## Building
 

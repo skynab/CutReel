@@ -361,17 +361,32 @@ jobs:
           else
             # --notes-file with --generate-notes is not a contradiction: the
             # REST API prepends a supplied body to the notes it generates, so
-            # the draft opens with how to install each package -- and with the
-            # macOS Gatekeeper dialog explained before somebody meets it --
-            # followed by the usual generated changelog.
+            # the draft opens with what is new, if this version has notes of
+            # its own, then how to install each package -- with the macOS and
+            # Windows warnings explained before somebody meets them -- and
+            # then the usual generated changelog. That changelog lists pull
+            # requests, and a release is one, from dev to main, so what is new
+            # is written by hand in .github/release-notes/<version>.md.
+            #
+            # A trial tag such as v0.8.0-rc.1 reads 0.8.0's notes.
             #
             # Only on create. A re-run against an existing tag uploads the
             # files and leaves the body alone, because by then the body may
             # have been edited by hand.
+            version="${TAG#v}"
+            version="${version%%-*}"
+            notes="$RUNNER_TEMP/release-notes.md"
+            if [ -f ".github/release-notes/$version.md" ]; then
+              echo "Release notes: .github/release-notes/$version.md"
+              cat ".github/release-notes/$version.md" .github/release-notes-preamble.md > "$notes"
+            else
+              echo "::warning::No .github/release-notes/$version.md; the draft has only the install notes and the changelog"
+              cp .github/release-notes-preamble.md "$notes"
+            fi
             gh release create "$TAG" dist/* \
               --draft \
               --title "CutReel $TAG" \
-              --notes-file .github/release-notes-preamble.md \
+              --notes-file "$notes" \
               --generate-notes
           fi
           echo "Draft release $TAG is ready; publish it from the Releases page."
