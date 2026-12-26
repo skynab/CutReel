@@ -1,6 +1,7 @@
 // The Third-Party Licences window, opened from the real window's menu bar.
 
 #include <QAction>
+#include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
 #include <QStringList>
@@ -9,6 +10,8 @@
 #include <QTreeWidgetItem>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include "zaro/Version.h"
 
 #include "../ThirdPartyLicences.h"
 #include "GuiFixture.h"
@@ -41,6 +44,18 @@ TEST_CASE("The Help menu lists the libraries CutReel is made of, and their licen
     auto* detail = licences.findChild<QTextBrowser*>("third-party-detail");
     REQUIRE(list != nullptr);
     REQUIRE(detail != nullptr);
+
+    // The source offer goes to this version's release page, which carries the
+    // libraries' source as well as CutReel's.
+    const QString release =
+        QString("https://github.com/skynab/CutReel/releases/tag/v%1")
+            .arg(QString::fromUtf8(zaro::kVersion.data(),
+                                   static_cast<qsizetype>(zaro::kVersion.size())));
+    bool offered = false;
+    for (const QLabel* label : licences.findChildren<QLabel*>()) {
+        offered = offered || label->text().contains(QString("href=\"%1\"").arg(release));
+    }
+    CHECK(offered);
 
     // Grouped as the notice is, with CutReel itself first.
     QStringList groups;

@@ -34,10 +34,18 @@ corresponding source for it. Every release satisfies this from the same page it
 is downloaded from:
 
 - **CutReel itself** — <https://github.com/skynab/CutReel>, at the tag the
-  release was built from.
-- **The dependencies** — each project's own source, at the versions listed
-  below. Where a build pins them, the pin is in `vcpkg.json` and the CI
-  workflow in `.github/workflows/ci.yml`.
+  release was built from. The release's "Source code" archives are that tag.
+- **What the Windows installer is built from** —
+  `CutReel-<version>-third-party-source.tar`, attached to each release from
+  0.8.0 on, beside the installer. It holds the source of FFmpeg, x264, x265,
+  SDL2, zlib and nlohmann/json at the versions built; the vcpkg ports that
+  built them, with every patch they apply; and the source of Qt (qtbase, qtsvg
+  and qttranslations). `scripts/release_sources.py` gathers it, and checks
+  each file against vcpkg's record of the build and Qt's published hashes.
+- **Linux and macOS** — the Linux package's Qt is the same as Windows', and its
+  source is in that archive. The FFmpeg and SDL2 the `.deb` and `.dmg` carry
+  are Ubuntu's and Homebrew's builds, with the libraries they link, and their
+  source is those projects' own; it is not yet gathered with the release.
 
 ## What ships inside the binaries
 

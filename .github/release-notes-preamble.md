@@ -4,6 +4,8 @@
 - **Linux** — `cutreel_<version>_amd64.deb`. `sudo apt install ./cutreel_<version>_amd64.deb`.
 - **Windows** — `CutReel-<version>-Windows-AMD64.exe`. Run it; it installs to Program Files and adds a Start Menu entry.
 
+The binaries are GPL-3.0-or-later. Their source is CutReel's own, the **Source code** archives below, and `CutReel-<version>-third-party-source.tar`, which holds the source of every library the Windows installer carries, with the patches its build applies, and of Qt.
+
 ### macOS: the first launch is blocked, and the message is wrong
 
 CutReel is not signed with an Apple Developer ID and is not notarised, so macOS

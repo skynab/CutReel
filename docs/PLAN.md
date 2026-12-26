@@ -6038,9 +6038,24 @@ every licence named for something the binaries carry has its words in the
 program, and `scripts/qt_attributions.py` names any that are missing, with
 where to get them, after a Qt upgrade.
 
-**Not done: a source archive per release.** GPL-3.0 §6 asks that the complete
-corresponding source of the GPL and LGPL parts be offered too: FFmpeg, x264,
-x265 and Qt, at the versions shipped, with the patches vcpkg applies. The
-notice points at each project's own site. §6(d) allows that only with clear
-directions, and keeps the releaser answerable if a site stops offering that
-version. Attaching the sources to each GitHub release is the safe form.
+**Later: a source archive per release.** GPL-3.0 §6 asks that the complete
+corresponding source be offered too: FFmpeg, x264, x265, Qt and the rest, at
+the versions shipped, with the patches vcpkg applies. The notice pointed at
+each project's own site, which §6(d) allows only with clear directions, and
+which keeps the releaser answerable if a site stops offering that version.
+Done in a commit of its own after this phase: the release workflow's Windows
+job now attaches `CutReel-<version>-third-party-source.tar`, written by
+`scripts/release_sources.py`. It holds every vcpkg port the build installed,
+its portfile, patches and scripts read from vcpkg's git history at the
+installed version; the upstream source archive of each port that ships a
+library or headers; and Qt's qtbase, qtsvg and qttranslations sources.
+Everything is checked: each port file against the SHA-256 in vcpkg's SBOM of
+the build (`share/<port>/vcpkg.spdx.json`), each source against the SHA-512
+its port pins, each Qt archive against the `.sha256` Qt publishes. Any
+mismatch fails the job. It also carries the SBOMs, `vcpkg.json`, a README on
+rebuilding, and SHA256SUMS. A cached build has downloaded nothing, so the
+job runs `vcpkg install --only-downloads` into a scratch root first. About
+95 MB. Checked here against the local build: all 14 ports' files match, all
+six sources are found. The Qt download and the workflow step itself run for
+the first time at the next tag. The Linux and macOS packages' distribution
+and Homebrew libraries are not covered.

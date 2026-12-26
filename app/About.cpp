@@ -26,6 +26,10 @@ QString sourceUrl() {
     return "https://github.com/skynab/CutReel";
 }
 
+QString releaseUrl() {
+    return QString("%1/releases/tag/v%2").arg(sourceUrl(), fromView(kVersion));
+}
+
 About::About(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QString("About %1").arg(fromView(kAppName)));
     setModal(true);
@@ -72,8 +76,9 @@ About::About(QWidget* parent) : QDialog(parent) {
         QString("This build is distributed under the <b>GNU General Public License, "
                 "version 3 or later</b>. CutReel's own source is Apache-2.0; the binary is "
                 "GPL because it includes x264, x265 and a GPL build of FFmpeg.<br><br>"
-                "Complete source for this build: <a href=\"%1\">%1</a>")
-            .arg(sourceUrl()),
+                "Complete source for this build, CutReel's and the libraries': "
+                "<a href=\"%1\">%1</a>")
+            .arg(releaseUrl()),
         this);
     licence->setWordWrap(true);
     licence->setTextFormat(Qt::RichText);

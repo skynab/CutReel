@@ -211,8 +211,9 @@ ThirdPartyLicences::ThirdPartyLicences(QWidget* parent) : QDialog(parent) {
         QString("<b>%1 %2</b> is distributed under the GNU General Public License, version 3 or "
                 "later, and its own source under Apache-2.0. It is built from the work of the "
                 "projects below: choose one to read its licence.<br>"
-                "Complete source for this build: <a href=\"%3\">%3</a>")
-            .arg(fromView(kAppName), fromView(kVersion), sourceUrl()),
+                "Complete source for this build, CutReel's and the libraries': "
+                "<a href=\"%3\">%3</a>")
+            .arg(fromView(kAppName), fromView(kVersion), releaseUrl()),
         this);
     intro->setWordWrap(true);
     intro->setTextFormat(Qt::RichText);

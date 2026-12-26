@@ -253,6 +253,35 @@ jobs:
         shell: pwsh
         run: pwsh scripts/build-msi-bundle.ps1 -BuildDir build/${{ matrix.preset }}
 
+      # GPL-3.0 section 6: whoever is given the installer can get the complete
+      # corresponding source. CutReel's own is the release's "Source code";
+      # this gathers every library's -- vcpkg's ports with the patches they
+      # apply, and Qt's -- into one archive beside the installer, so the offer
+      # does not rest on each project's site keeping that version. The script
+      # checks every file against vcpkg's record of the build and Qt's
+      # published hashes, and fails rather than attach something that differs.
+      #
+      # A build restored from the cache downloaded no sources, so they are
+      # fetched first. Into a scratch install root: vcpkg would see the real
+      # one as complete and download nothing. Download mode halts each
+      # portfile once its source is in, so nothing is built. The vcpkg named
+      # by path is the one the build's toolchain file used; vcvars puts Visual
+      # Studio's own on PATH and in VCPKG_ROOT, with another downloads folder.
+      - name: Gather the third-party source (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows `
+            --only-downloads "--vcpkg-root=$env:VCPKG_INSTALLATION_ROOT" `
+            "--x-install-root=${{ runner.temp }}/vcpkg-downloads-only"
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg could not download the ports' sources" }
+          python scripts/release_sources.py `
+            --vcpkg-root "$env:VCPKG_INSTALLATION_ROOT" `
+            --installed vcpkg_installed/x64-windows `
+            --qt-version "$env:QT_VERSION" `
+            --out "build/${{ matrix.preset }}"
+          if ($LASTEXITCODE -ne 0) { throw "the third-party source could not be gathered" }
+
       # The one thing a failed `cpack -G WIX` does not tell you is what WiX
       # said. CPack prints "Problem running WiX. Please check '.../wix.log'"
       # and then the runner is thrown away with the log still in it, which is
@@ -284,7 +313,8 @@ jobs:
           # CPack drops the archive in the build tree next to everything else.
           find "build/${{ matrix.preset }}" -maxdepth 1 \
             \( -name 'CutReel-*.dmg' -o -name 'CutReel-*.exe' \
-               -o -name 'cutreel_*.deb' \) -exec cp {} dist/ \;
+               -o -name 'cutreel_*.deb' -o -name 'CutReel-*-third-party-source.tar' \) \
+            -exec cp {} dist/ \;
           ls -l dist
           # An empty upload is a green job that shipped nothing, which is worse
           # than a red one.
