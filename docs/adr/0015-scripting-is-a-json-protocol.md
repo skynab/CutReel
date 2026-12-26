@@ -95,7 +95,10 @@ is refused: a file per frame cannot all be moved into place at once, so a
 render stopped halfway would leave half a sequence that looks delivered.
 `role` renders one role's sound alone, a stem, and `alpha` keeps the picture's
 transparency; a file that cannot hold it fails the job, naming its codec,
-because only the encoder knows what a codec can carry. A
+because only the encoder knows what a codec can carry. `bitDepth` (1.5) asks
+for bits a channel under the same rule: a depth no picture is written at is
+refused before the job is queued, and one the file's codec cannot hold fails
+the job, naming the codec. A
 failed render fails the script, as a failed request does. Ending input waits for every
 render headless; a script that disconnects from the editor takes its renders
 with it.

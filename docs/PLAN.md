@@ -5783,7 +5783,7 @@ the PNG and ProRes tests fail at 28 steps each.
 
 **Not done: a script cannot ask for a depth.** `render.start` would need a
 `bitDepth` parameter, which is a catalogue change with its own `since`, as
-`role` and `alpha` were in 1.4.
+`role` and `alpha` were in 1.4. (Done in 8x, catalogue 1.5.)
 
 **Not done: DPX, and 10 or 12 bits in a picture file.** A picture sequence is
 8 or 16 bits. A 10-bit DPX is a planar 10-bit RGB format, which the best-format
@@ -5927,3 +5927,35 @@ count per piece, summed afterwards.
 **Not measured: Linux and macOS.** Both allocators give large blocks back to
 the system as Windows does, so the spare should help there too. That is a
 reason to measure, not a measurement.
+
+### Phase 8x — a depth from a script, catalogue 1.5 ✅
+
+8u gave the Deliver panel and `cutreel-render` a depth to ask for, and left a
+script without one. `render.start` now takes `bitDepth`, bits a channel for
+the picture, with zero or nothing for the file's own. `RenderSpec` carries it
+to the host's renderer, which sets the same `RenderRequest::bitDepth` the
+panel and the tool set. The app's script server and `cutreel-script` share
+that renderer, so both have it.
+
+**Refused in two places, as alpha is.** A depth no picture is written at, such
+as 9 or 24, is refused as invalid params before anything is queued: that is
+vocabulary, and the session can tell. Whether the file's codec can hold a
+real depth is the encoder's to say, and the script library links no encoder.
+So 16 bits asked of an MP4 fails the job when it opens, with the encoder's own
+message naming libx264. Nothing is left behind.
+
+**The contract changes in `render.start` and the version, and nothing else.**
+`bitDepth` is the third parameter added to a method that already existed, so
+`api.methods` gives it a `since` of 1.5. The checked-in contract is refreshed
+to match, and the Python client's `render` passes it through like any other
+option.
+
+Tests: the renderer is handed 16 and 10 as asked, and zero when not asked. 9,
+24, 1 and -8 are refused before anything is queued, and nothing reaches the
+renderer. `api.methods` says `bitDepth` is 1.5. The headless render test asks
+the tool's real renderer for a 16-bit MP4, which fails naming libx264 and
+leaves no file. Had the depth not been handed on, that render would have
+succeeded at 8 bits.
+
+Docs: ADR-0015 (`bitDepth` beside `role` and `alpha`), and the Python client's
+README and `render` docstring.

@@ -1203,10 +1203,52 @@ TEST_CASE("A stem needs a role the program knows, and the sound to take it from"
     CHECK(scratch.files().empty());
 }
 
+TEST_CASE("A script can ask for a bit depth", "[script][render]") {
+    Scripted s;
+    FakeRenderer fake;
+    fake.install(s.session);
+    Scratch scratch;
+    s.place(0, 10);
+
+    s.ok("render.start",
+         {{"sequence", s.sequence()}, {"path", scratch.path("deep.mov")}, {"bitDepth", 16}});
+    s.ok("render.start",
+         {{"sequence", s.sequence()}, {"path", scratch.path("high10.mp4")}, {"bitDepth", 10}});
+    s.ok("render.start", {{"sequence", s.sequence()}, {"path", scratch.path("own.mov")}});
+    settle(s.session);
+
+    // Handed on as asked, and zero -- the file's own -- when not asked. The
+    // renderer is where a codec that cannot hold it is refused.
+    REQUIRE(fake.shared->asked.size() == 3);
+    CHECK(fake.shared->asked[0].bitDepth == 16);
+    CHECK(fake.shared->asked[1].bitDepth == 10);
+    CHECK(fake.shared->asked[2].bitDepth == 0);
+}
+
+TEST_CASE("A depth no picture is written at is refused before anything is queued",
+          "[script][render]") {
+    Scripted s;
+    FakeRenderer fake;
+    fake.install(s.session);
+    Scratch scratch;
+    s.place(0, 10);
+
+    for (const int depth : {9, 24, 1, -8}) {
+        INFO("bitDepth " << depth);
+        CHECK(s.fails("render.start", {{"sequence", s.sequence()},
+                                       {"path", scratch.path("odd.mov")},
+                                       {"bitDepth", depth}}) == "invalid-params");
+    }
+    CHECK_FALSE(s.session.rendering());
+    CHECK(fake.shared->asked.empty());
+    CHECK(scratch.files().empty());
+}
+
 TEST_CASE("api.methods says when a parameter arrived after its method", "[script][contract]") {
-    // render.start is 1.2, and role and alpha are 1.4: a script that sends
-    // them to a 1.3 editor is refused for an unknown parameter, so it has to
-    // be able to tell. A parameter that came with its method says nothing.
+    // render.start is 1.2, role and alpha are 1.4, and bitDepth is 1.5. A
+    // script that sends one to an older editor is refused for an unknown
+    // parameter, so it has to be able to tell. A parameter that came with its
+    // method says nothing.
     Scripted s;
     const Json methods = s.ok("api.methods").at("methods");
     const auto render = std::find_if(methods.begin(), methods.end(), [](const Json& method) {
@@ -1221,6 +1263,7 @@ TEST_CASE("api.methods says when a parameter arrived after its method", "[script
     }
     CHECK(since.at("role") == "1.4");
     CHECK(since.at("alpha") == "1.4");
+    CHECK(since.at("bitDepth") == "1.5");
     CHECK(since.at("path").empty());
     CHECK(since.at("replace").empty());
 }

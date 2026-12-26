@@ -27,6 +27,7 @@ Renderer ffmpegRenderer(std::function<Status()> prepare) {
         request.height = spec.height;
         request.onlyRole = spec.role;
         request.alpha = spec.alpha;
+        request.bitDepth = spec.bitDepth;
 
         // Made here because it belongs to the thread that draws with it.
         platform::qtext::QtTextRasterizer text;

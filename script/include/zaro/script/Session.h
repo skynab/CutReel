@@ -38,7 +38,7 @@ struct ApiVersion {
     int major{0};
     int minor{0};
 };
-inline constexpr ApiVersion kApiVersion{1, 4};
+inline constexpr ApiVersion kApiVersion{1, 5};
 
 /// What `media.import` reads a file with.
 ///
@@ -90,6 +90,8 @@ struct RenderSpec {
     std::optional<model::AudioRole> role;
     /// Keep the picture's transparency: clear where nothing covers it.
     bool alpha{false};
+    /// Bits a channel for the picture; zero is the file's own.
+    std::int32_t bitDepth{0};
 };
 
 struct RenderUpdate {

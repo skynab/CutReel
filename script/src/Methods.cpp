@@ -1078,6 +1078,16 @@ Json renderStart(Context& context, const Params& params) {
     // A file that cannot hold it is refused by the renderer, naming its codec,
     // when the job opens it: only the encoder knows what a codec can carry.
     spec.alpha = params.boolean("alpha", false);
+    // A depth, or zero for the file's own. Only one no file is written at is
+    // refused here. Whether this file's codec holds it is the renderer's to
+    // say, naming the codec, when the job opens: the same rule as alpha.
+    spec.bitDepth = int32Param(params, "bitDepth", 0, 0);
+    if (spec.bitDepth != 0 && spec.bitDepth != 8 && spec.bitDepth != 10 && spec.bitDepth != 12 &&
+        spec.bitDepth != 16) {
+        invalidParams("\"bitDepth\" is " + std::to_string(spec.bitDepth) +
+                      ", and a picture is 8, 10, 12 or 16 bits a channel, or 0 for the file's "
+                      "own");
+    }
 
     if (const auto& prepare = context.jobs->renderer().prepare; prepare) {
         if (const Status ready = prepare(); !ready) {
@@ -1238,6 +1248,7 @@ constexpr ApiVersion v1_1{1, 1};
 constexpr ApiVersion v1_2{1, 2};
 constexpr ApiVersion v1_3{1, 3};
 constexpr ApiVersion v1_4{1, 4};
+constexpr ApiVersion v1_5{1, 5};
 
 constexpr ParamSpec kSequence{"sequence", "id:sequence", true};
 
@@ -1359,7 +1370,8 @@ constexpr ParamSpec kRenderParams[]{kSequence,
                                     {"height", "integer", false},
                                     {"replace", "boolean", false},
                                     {"role", "string", false, v1_4},
-                                    {"alpha", "boolean", false, v1_4}};
+                                    {"alpha", "boolean", false, v1_4},
+                                    {"bitDepth", "integer", false, v1_5}};
 constexpr ParamSpec kJobParams[]{{"job", "id:job", true}};
 constexpr ParamSpec kRunActionParams[]{{"action", "string", true}};
 constexpr ParamSpec kPlayheadParams[]{{"at", "time", true}};
@@ -1486,7 +1498,8 @@ const std::array kMethods{
     Method{"render.start", v1_2,
            "Render a sequence, or the range from start to end of it, to a file. It runs as a job "
            "the script goes on while: render.progress and render.finished say how it goes. "
-           "role renders one role's sound alone, a stem, and alpha keeps the transparency.",
+           "role renders one role's sound alone, a stem, alpha keeps the transparency, and "
+           "bitDepth asks for bits a channel.",
            kRenderParams, "{job, frames}", false, renderStart},
     Method{"render.status", v1_2, "How a render job stands.", kJobParams,
            "{job, state, path, framesDone, framesTotal, elapsedSeconds, error}", false,

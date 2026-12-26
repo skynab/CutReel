@@ -92,6 +92,22 @@ if(EXISTS "${WORK}/clear.mp4")
     message(FATAL_ERROR "the refused render left clear.mp4 behind")
 endif()
 
+# A depth, the same way: 16 bits asked of an MP4 reaches the encoder and is
+# refused naming it. Had the depth not been handed on, this would have rendered
+# at 8 bits and said nothing.
+file(WRITE "${WORK}/deep.jsonl"
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"render.start\",\"params\":{"
+    "\"sequence\":\"${sequence}\",\"path\":\"${WORK}/deep.mp4\","
+    "\"end\":{\"frames\":5,\"rate\":\"${rate}\"},\"audio\":false,\"bitDepth\":16}}\n")
+execute_process(COMMAND "${SCRIPT}" "${project}" INPUT_FILE "${WORK}/deep.jsonl"
+    OUTPUT_VARIABLE said ERROR_VARIABLE complained RESULT_VARIABLE rc)
+if(rc EQUAL 0 OR NOT said MATCHES "libx264" OR NOT said MATCHES "16-bit")
+    message(FATAL_ERROR "an MP4 asked for 16 bits was not refused by name: ${said}")
+endif()
+if(EXISTS "${WORK}/deep.mp4")
+    message(FATAL_ERROR "the refused render left deep.mp4 behind")
+endif()
+
 # A stem, through the renderer the tool really hands a session: the sound of a
 # file nobody has given a role is in the unassigned stem and in no other.
 if(DEFINED SOUND)

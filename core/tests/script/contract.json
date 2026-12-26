@@ -1,7 +1,7 @@
 {
   "version": {
     "major": 1,
-    "minor": 4
+    "minor": 5
   },
   "methods": [
     {
@@ -1016,7 +1016,7 @@
       "name": "render.start",
       "since": "1.2",
       "stable": true,
-      "summary": "Render a sequence, or the range from start to end of it, to a file. It runs as a job the script goes on while: render.progress and render.finished say how it goes. role renders one role's sound alone, a stem, and alpha keeps the transparency.",
+      "summary": "Render a sequence, or the range from start to end of it, to a file. It runs as a job the script goes on while: render.progress and render.finished say how it goes. role renders one role's sound alone, a stem, alpha keeps the transparency, and bitDepth asks for bits a channel.",
       "params": [
         {
           "name": "sequence",
@@ -1089,6 +1089,12 @@
           "type": "boolean",
           "required": false,
           "since": "1.4"
+        },
+        {
+          "name": "bitDepth",
+          "type": "integer",
+          "required": false,
+          "since": "1.5"
         }
       ],
       "returns": "{job, frames}",

@@ -111,8 +111,22 @@ for role in ("dialogue", "music", "effects", "ambience"):
 cut.render(sequence, "titles.mov", alpha=True, audio=False)
 ```
 
+Since 1.5, `bitDepth` asks for bits a channel for the picture; without it a
+file gets its codec's own depth. A `.mov` is ProRes, which is 10 bits already.
+`bitDepth=10` on an `.mp4` asks for H.264 High 10, where this build's x264 can
+write it. Few phones and no web browser play High 10. A depth the file's codec
+cannot hold fails the render with a message that names the codec, the same as
+`alpha`; one no picture is written at, such as 9, is refused before anything
+starts:
+
+```python
+cut.render(sequence, "master.mov")                 # 10-bit ProRes
+cut.render(sequence, "high10.mp4", bitDepth=10)    # H.264 High 10
+```
+
 `api.methods` gives a parameter that came later than its method a `since` of
-its own, so a script can tell that `role` and `alpha` need 1.4 or later.
+its own, so a script can tell that `role` and `alpha` need 1.4 or later, and
+`bitDepth` 1.5.
 
 For more than one at a time, call `render.start` yourself and read
 `cut.notification()` for the `render.progress` and `render.finished` that
