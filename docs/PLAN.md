@@ -6017,13 +6017,32 @@ The media tests check FFmpeg's own account of itself on every platform: a GPL
 build, with libx264, not nonfree. The app test opens the window from the real
 menu bar and reads FFmpeg's and HarfBuzz's entries.
 
-**Not done: Linux and macOS packages are not listed.** The `.deb` and `.dmg`
-carry every library the distribution's or Homebrew's FFmpeg and Qt link. On
-Ubuntu 24.04 that is several dozen codec, network and format libraries. The
-notice now says so, but does not name them. The fix belongs at packaging time:
-for each bundled library, its Debian package's
-`/usr/share/doc/<package>/copyright`, or the Homebrew formula's licence and its
-keg's licence files, gathered into the package.
+**Later: Linux and macOS packages list what they bundle.** The `.deb` and
+`.dmg` carry every library the distribution's or Homebrew's FFmpeg, SDL2 and
+(on macOS) Qt link; on Ubuntu 24.04 that is several dozen. Done in a commit of
+its own after this phase. At install time, after the libraries are copied in,
+`cmake/InstallBundledNotices.cmake.in` runs `scripts/bundled_notices.py`.
+- **Linux:** for each library in lib/cutreel, dpkg names the package. Its
+  `/usr/share/doc/<package>/copyright` is copied into
+  `licenses/bundled/`, its licences are read from the copyright file where it
+  is machine-readable, and its source is linked: the source package at the
+  installed version, on Launchpad (or sources.debian.org).
+- **macOS:** for each library in Contents/Frameworks, the keg it came from in
+  Homebrew's Cellar names the formula. The keg's LICENSE, COPYING and similar
+  files are copied, with the formula's declared SPDX licence and its source
+  archive. This runs before RepairMacBundle, which now always re-signs the
+  outer bundle, because a file added to Contents/Resources breaks its seal.
+
+Both write `BUNDLED.md`, a table in THIRD-PARTY.md's own format plus a Source
+column. The Third-Party Licences window reads it from beside the executable,
+with its texts from disk, and lists it as a group of its own. Qt's own
+libraries are skipped, since the notice lists them. A file no package owns is
+listed as not identified, with a warning on the CI run; `--strict` makes that
+an error. CI checks that both packages have the file, and a new `scripts` job
+runs `scripts/tests` against faked dpkg and Homebrew answers. None of this
+could be run here (Windows); the first real answers are CI's. Expected first
+gap: ICU, which Qt's Linux binaries carry in their own lib/ and no dpkg
+package owns.
 
 **Later: the standard licence texts for the code inside Qt.** Done in a
 commit of its own, after this phase. Sixteen texts, MIT, the BSDs, CC0, FTL,

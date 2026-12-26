@@ -243,6 +243,11 @@ jobs:
           ls -l "$mount"
           codesign --display --verbose=2 "$mount/cutreel.app"
           codesign --verify --deep --strict --verbose "$mount/cutreel.app"
+          # The notice of what the bundle carries from Homebrew, inside the
+          # signature just checked. scripts/bundled_notices.py wrote it, and
+          # warned on the packaging step about any library it could not trace.
+          test -s "$mount/cutreel.app/Contents/Resources/BUNDLED.md"
+          cat "$mount/cutreel.app/Contents/Resources/BUNDLED.md"
           echo "--- Gatekeeper's verdict, for the record ---"
           spctl --assess --type execute --verbose=4 "$mount/cutreel.app" || true
 

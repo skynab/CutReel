@@ -78,11 +78,21 @@ under the GPL.
 
 ### On Linux and macOS
 
-The `.deb` and the `.dmg` carry Qt, FFmpeg and SDL2 as the distribution and
-Homebrew build them, and with them every library those builds link: for FFmpeg
-on Ubuntu 24.04 that is several dozen codec, network and format libraries, such
-as dav1d, libvpx, Opus, LAME, Xvid, SRT and GnuTLS. Each is under its own
-licence, and they are not yet listed here.
+The `.deb` carries FFmpeg and SDL2 as Ubuntu builds them, and the `.dmg`
+carries FFmpeg, SDL2 and Qt as Homebrew builds them. With them comes every
+library those builds link: for FFmpeg on Ubuntu 24.04 that is several dozen
+codec, network and format libraries, such as dav1d, libvpx, Opus, LAME, Xvid,
+SRT and GnuTLS. Each is under its own licence. They cannot be listed here,
+because they are whatever the distribution or Homebrew built on the day.
+
+So each package lists them itself. When the `.deb` or `.dmg` is built,
+`scripts/bundled_notices.py` asks dpkg or Homebrew which package each bundled
+library came from. It copies that package's own licence file in, and writes the
+list to `BUNDLED.md`: `share/doc/CutReel/BUNDLED.md` on Linux, and
+`cutreel.app/Contents/Resources/BUNDLED.md` on macOS. Help ▸ Third-Party
+Licences shows it. For each library it gives the package and version, its
+licence, and where its source is: Ubuntu's source package at that version, or
+the Homebrew formula's source archive.
 
 ### Inside Qt
 

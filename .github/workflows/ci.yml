@@ -346,6 +346,11 @@ jobs:
           ls -l "$mount"
           codesign --display --verbose=2 "$mount/cutreel.app"
           codesign --verify --deep --strict --verbose "$mount/cutreel.app"
+          # The notice of what the bundle carries from Homebrew, inside the
+          # signature just checked. scripts/bundled_notices.py wrote it, and
+          # warned on the packaging step about any library it could not trace.
+          test -s "$mount/cutreel.app/Contents/Resources/BUNDLED.md"
+          cat "$mount/cutreel.app/Contents/Resources/BUNDLED.md"
           echo "--- Gatekeeper's verdict, for the record ---"
           spctl --assess --type execute --verbose=4 "$mount/cutreel.app" || true
 
@@ -460,6 +465,11 @@ jobs:
           done < <(find /tmp/unpacked/usr/bin /tmp/unpacked/usr/lib/cutreel -type f | sort)
           echo "checked $checked ELF objects"
           test "$checked" -gt 0
+          # What lib/cutreel carries from Ubuntu, and on what terms. Written by
+          # scripts/bundled_notices.py, which warned on the packaging step about
+          # any library it could not trace to a package.
+          test -s /tmp/unpacked/usr/share/doc/CutReel/BUNDLED.md
+          cat /tmp/unpacked/usr/share/doc/CutReel/BUNDLED.md
           # And then actually run the tools, with the environment emptied.
           for tool in cutreel-probe cutreel-render cutreel-cut cutreel-otio; do
             env -i "PATH=$PATH" "HOME=$HOME" "/tmp/unpacked/usr/bin/$tool" --version || status=1
@@ -576,6 +586,17 @@ jobs:
           CUTREEL_CUT=build/${{ matrix.preset }}/bin/cutreel-cut \
           CUTREEL_RENDER=build/${{ matrix.preset }}/bin/cutreel-render \
           ./scripts/verify-av-sync.sh
+
+  # The packaging scripts that only run where a package is built, tested on
+  # what they make of the package managers' answers. See scripts/tests.
+  scripts:
+    name: scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test the packaging scripts
+        run: python3 -B -m unittest discover -s scripts/tests -v
 
   format:
     name: clang-format

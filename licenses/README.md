@@ -40,3 +40,13 @@ They are copied verbatim from the SPDX License List data, release 3.29.0
 `v3.29.0`). A licence Qt starts naming after an upgrade needs its file added
 here from the same place; `scripts/qt_attributions.py` lists any that are
 missing, and the core tests fail until they are present.
+
+## `bundled/`, in a Linux or macOS package
+
+Not in the repository. When a `.deb` or `.dmg` is built,
+`scripts/bundled_notices.py` writes the licence file of each package the
+program's libraries were copied from: Ubuntu's
+`/usr/share/doc/<package>/copyright`, or the licence files of the Homebrew
+keg. On Linux they are here, in `bundled/`, and `BUNDLED.md` beside
+`THIRD-PARTY.md` says which library came from which package and where its
+source is. In the macOS bundle both are in `cutreel.app/Contents/Resources`.

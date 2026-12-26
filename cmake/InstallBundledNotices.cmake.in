@@ -1,0 +1,38 @@
+# Write BUNDLED.md: what the package copied in from the machine that built it,
+# and on what terms. Runs at install time, once the libraries are in place;
+# scripts/bundled_notices.py says what it asks the package manager and writes.
+#
+# On macOS it writes into the bundle's Contents/Resources, so it has to run
+# before cmake/RepairMacBundle.cmake.in signs the bundle: a file added to a
+# signed bundle breaks its seal. On Linux it writes beside THIRD-PARTY.md, in
+# share/doc/CutReel.
+
+set(zaro_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+
+# Looked up here rather than at configure time, as the macOS tools are in
+# RepairMacBundle: only installing or packaging needs it.
+find_program(ZARO_PYTHON3 NAMES python3 python)
+if(NOT ZARO_PYTHON3)
+    message(FATAL_ERROR
+        "Packaging needs python3, to write the notice of what the package bundles "
+        "(scripts/bundled_notices.py).")
+endif()
+
+if("@ZARO_BUNDLED_PLATFORM@" STREQUAL "macos")
+    set(zaro_bundle "${zaro_root}/@ZARO_APP_BUNDLE_NAME@")
+    set(zaro_arguments macos
+        --frameworks "${zaro_bundle}/Contents/Frameworks"
+        --doc "${zaro_bundle}/Contents/Resources")
+else()
+    set(zaro_arguments linux
+        --libdir "${zaro_root}/@ZARO_PRIVATE_LIBDIR@"
+        --doc "${zaro_root}/@CMAKE_INSTALL_DATAROOTDIR@/doc/CutReel")
+endif()
+
+# -B: no bytecode left in the source tree by a packaging run.
+execute_process(
+    COMMAND "${ZARO_PYTHON3}" -B "@CMAKE_SOURCE_DIR@/scripts/bundled_notices.py" ${zaro_arguments}
+    RESULT_VARIABLE zaro_result)
+if(NOT zaro_result EQUAL 0)
+    message(FATAL_ERROR "scripts/bundled_notices.py could not write the bundled notice")
+endif()

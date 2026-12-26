@@ -336,6 +336,16 @@ if(UNIX AND NOT APPLE)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallBundledRpath.cmake.in"
                    "${CMAKE_BINARY_DIR}/InstallBundledRpath.cmake" @ONLY)
     install(SCRIPT "${CMAKE_BINARY_DIR}/InstallBundledRpath.cmake" COMPONENT runtime)
+
+    # And what they are, and on what terms. THIRD-PARTY.md cannot say: they are
+    # whatever the distribution built, several dozen libraries under their own
+    # licences, most of which ask for their notice to go with the binary. The
+    # script asks dpkg which package each came from and copies its copyright
+    # file in; Help > Third-Party Licences lists what it wrote.
+    set(ZARO_BUNDLED_PLATFORM linux)
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallBundledNotices.cmake.in"
+                   "${CMAKE_BINARY_DIR}/InstallBundledNotices.cmake" @ONLY)
+    install(SCRIPT "${CMAKE_BINARY_DIR}/InstallBundledNotices.cmake" COMPONENT runtime)
 endif()
 
 # Nothing in the archive should be a test binary or a header.

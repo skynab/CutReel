@@ -135,6 +135,41 @@ TEST_CASE("The notice's tables are read as components, by column name", "[ui][li
     CHECK(catch2->version.empty());
 }
 
+TEST_CASE("A package's notice of what it bundled is read the same way, with its sources",
+          "[ui][licences]") {
+    // As scripts/bundled_notices.py writes it.
+    constexpr std::string_view kBundled = R"(# What this package carries from Ubuntu 24.04
+
+Written by `scripts/bundled_notices.py` when this package was built.
+
+## Bundled from Ubuntu 24.04.3 LTS
+
+| Component | Version | Licence | Full text | Source | What it does here |
+|---|---|---|---|---|---|
+| [libvpx9](https://www.webmproject.org/) | 1.14.0-1ubuntu2.2 | BSD-3-clause, ISC | `licenses/bundled/libvpx9.txt` | [libvpx 1.14.0-1ubuntu2.2](https://launchpad.net/ubuntu/+source/libvpx/1.14.0-1ubuntu2.2) | Provides libvpx.so.9 |
+| libicudata.so.73 | | Not identified | | | Bundled, but no package on the build machine owns it |
+)";
+    const auto entries = thirdPartyEntries(kBundled);
+    REQUIRE(entries.size() == 2);
+    const ThirdPartyEntry& vpx = entries[0];
+    CHECK(vpx.group == "Bundled from Ubuntu 24.04.3 LTS");
+    CHECK(vpx.name == "libvpx9");
+    CHECK(vpx.url == "https://www.webmproject.org/");
+    CHECK(vpx.texts == std::vector<std::string>{"licenses/bundled/libvpx9.txt"});
+    CHECK(vpx.source == "libvpx 1.14.0-1ubuntu2.2");
+    CHECK(vpx.sourceUrl == "https://launchpad.net/ubuntu/+source/libvpx/1.14.0-1ubuntu2.2");
+    CHECK(vpx.detail == "Provides libvpx.so.9");
+    // Debian's licence names are not SPDX's, and a list of them is not an
+    // expression: no standard text is guessed at.
+    CHECK(spdxIdentifiers(vpx.licence).empty());
+
+    CHECK(entries[1].licence == "Not identified");
+    CHECK(entries[1].source.empty());
+    CHECK(entries[1].sourceUrl.empty());
+    // The notice CutReel ships has no Source column, and no sources.
+    CHECK(thirdPartyEntries(kNotice)[0].source.empty());
+}
+
 TEST_CASE("A licence expression names its SPDX identifiers, and prose names none",
           "[ui][licences]") {
     CHECK(spdxIdentifiers("MIT") == std::vector<std::string>{"MIT"});

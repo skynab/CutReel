@@ -199,6 +199,7 @@ std::vector<ThirdPartyEntry> thirdPartyEntries(std::string_view markdown) {
         entry.version = plain(column("Version"));
         entry.licence = plain(column("Licence"));
         entry.texts = codeSpans(column("Full text"));
+        entry.source = plain(column("Source"), &entry.sourceUrl);
         for (const std::string_view heading : {"What it does here", "In"}) {
             if (hasColumn(heading)) {
                 entry.detailHeading = std::string{heading};

@@ -311,6 +311,17 @@ if(APPLE)
     # OUTPUT_NAME. The script is given it rather than looking for one, so that
     # a bundle missing entirely is an error rather than a silent no-op.
     set(ZARO_APP_BUNDLE_NAME "cutreel.app")
+
+    # What macdeployqt copied into Contents/Frameworks from Homebrew, and on
+    # what terms, written into Contents/Resources -- before the repair below,
+    # whose signature has to be the last thing that touches the bundle. See
+    # scripts/bundled_notices.py, and the same step for Linux in
+    # cmake/Packaging.cmake.
+    set(ZARO_BUNDLED_PLATFORM macos)
+    configure_file("${CMAKE_SOURCE_DIR}/cmake/InstallBundledNotices.cmake.in"
+                   "${CMAKE_BINARY_DIR}/InstallBundledNotices.cmake" @ONLY)
+    install(SCRIPT "${CMAKE_BINARY_DIR}/InstallBundledNotices.cmake" COMPONENT runtime)
+
     configure_file("${CMAKE_SOURCE_DIR}/cmake/RepairMacBundle.cmake.in"
                    "${CMAKE_BINARY_DIR}/RepairMacBundle.cmake" @ONLY)
     install(SCRIPT "${CMAKE_BINARY_DIR}/RepairMacBundle.cmake" COMPONENT runtime)

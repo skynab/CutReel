@@ -2,7 +2,11 @@
 
 #include "ThirdPartyLicences.h"
 
+#include <QCoreApplication>
 #include <QDialogButtonBox>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QFont>
 #include <QHeaderView>
 #include <QLabel>
@@ -14,8 +18,11 @@
 #include <QVBoxLayout>
 #include <QtGlobal>
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "zaro/Licences.h"
@@ -37,10 +44,14 @@ QString fromString(const std::string& text) {
     return QString::fromStdString(text);
 }
 
-/// The entries the window lists: CutReel itself first, then the notice's.
-const std::vector<ui::ThirdPartyEntry>& entries() {
-    static const std::vector<ui::ThirdPartyEntry> kEntries = [] {
-        std::vector<ui::ThirdPartyEntry> out;
+using Component = ThirdPartyLicences::Component;
+
+/// What the window lists: CutReel itself first, then the notice's components,
+/// with the package's own notice of what it bundled, if it has one, before
+/// what is used only to build.
+std::vector<Component> components(const QString& bundledNotice) {
+    std::vector<Component> out;
+    {
         ui::ThirdPartyEntry self;
         self.group = "This program";
         self.name = std::string{kAppName};
@@ -52,13 +63,40 @@ const std::vector<ui::ThirdPartyEntry>& entries() {
         self.detail =
             "This build is GPL because it includes x264, x265 and a GPL build of FFmpeg. "
             "CutReel's own source is Apache-2.0.";
-        out.push_back(std::move(self));
-        for (ui::ThirdPartyEntry& entry : ui::thirdPartyEntries(kThirdPartyNotices)) {
-            out.push_back(std::move(entry));
-        }
+        out.push_back({std::move(self), {}});
+    }
+    for (ui::ThirdPartyEntry& entry : ui::thirdPartyEntries(kThirdPartyNotices)) {
+        out.push_back({std::move(entry), {}});
+    }
+
+    QFile file(bundledNotice);
+    if (bundledNotice.isEmpty() || !file.open(QIODevice::ReadOnly)) {
         return out;
-    }();
-    return kEntries;
+    }
+    const QByteArray bytes = file.readAll();
+    const QString dir = QFileInfo(bundledNotice).absolutePath();
+    std::vector<Component> bundled;
+    for (ui::ThirdPartyEntry& entry : ui::thirdPartyEntries(
+             std::string_view{bytes.constData(), static_cast<std::size_t>(bytes.size())})) {
+        bundled.push_back({std::move(entry), dir});
+    }
+    const auto buildOnly = std::find_if(out.begin(), out.end(), [](const Component& c) {
+        return c.entry.group.find("not shipped") != std::string::npos;
+    });
+    out.insert(buildOnly, std::make_move_iterator(bundled.begin()),
+               std::make_move_iterator(bundled.end()));
+    return out;
+}
+
+/// A text the package wrote beside its notice. Only from under that
+/// directory: the notice names files there, and nothing else is its to show.
+QString textOnDisk(const QString& dir, const std::string& file) {
+    const QString path = QDir::cleanPath(dir + "/" + fromString(file));
+    if (!path.startsWith(QDir::cleanPath(dir) + "/")) {
+        return {};
+    }
+    QFile text(path);
+    return text.open(QIODevice::ReadOnly) ? QString::fromUtf8(text.readAll()) : QString{};
 }
 
 std::string_view licenceText(std::string_view file) {
@@ -74,17 +112,21 @@ std::string_view licenceText(std::string_view file) {
 /// saying where they come from when that is not plain from the heading.
 struct ShownText {
     QString heading;
-    std::string_view text;
+    QString text;
     QString source;
 };
 
-std::vector<ShownText> textsOf(const ui::ThirdPartyEntry& entry) {
+std::vector<ShownText> textsOf(const Component& component) {
+    const ui::ThirdPartyEntry& entry = component.entry;
     std::vector<ShownText> shown;
     // A component the notice names files for gets those, and only those: they
     // were chosen for it, and carry its own copyright lines.
     if (!entry.texts.empty()) {
         for (const std::string& file : entry.texts) {
-            shown.push_back({fromString(file), licenceText(file), {}});
+            shown.push_back({fromString(file),
+                             component.textDir.isEmpty() ? fromView(licenceText(file))
+                                                         : textOnDisk(component.textDir, file),
+                             {}});
         }
         return shown;
     }
@@ -96,7 +138,7 @@ std::vector<ShownText> textsOf(const ui::ThirdPartyEntry& entry) {
         if (id.starts_with("LicenseRef-")) {
             for (const ui::QuotedLicence& quoted : kQuoted) {
                 if (quoted.id == id) {
-                    shown.push_back({fromString(id), quoted.text,
+                    shown.push_back({fromString(id), fromString(quoted.text),
                                      "As Qt's software bill of materials gives it."});
                 }
             }
@@ -108,7 +150,7 @@ std::vector<ShownText> textsOf(const ui::ThirdPartyEntry& entry) {
             continue;
         }
         seen.push_back(file);
-        shown.push_back({fromString(id), text,
+        shown.push_back({fromString(id), fromView(text),
                          "The licence's standard text. The copyright lines above are the "
                          "ones it refers to."});
     }
@@ -155,7 +197,8 @@ QString licenceLinks(const std::string& licence) {
     return links.join(", ");
 }
 
-QString detailHtml(const ui::ThirdPartyEntry& entry) {
+QString detailHtml(const Component& component) {
+    const ui::ThirdPartyEntry& entry = component.entry;
     QString html;
     html += QString("<h3>%1</h3>").arg(fromString(entry.name).toHtmlEscaped());
     if (!entry.url.empty()) {
@@ -174,6 +217,10 @@ QString detailHtml(const ui::ThirdPartyEntry& entry) {
         entry.detailHeading == "In" ? QString("Qt %1").arg(fromString(entry.detail).toHtmlEscaped())
                                     : fromString(entry.detail).toHtmlEscaped());
     row("In this copy", thisCopy(entry));
+    row("Source", entry.sourceUrl.empty() ? fromString(entry.source).toHtmlEscaped()
+                                          : QString("<a href=\"%1\">%2</a>")
+                                                .arg(fromString(entry.sourceUrl).toHtmlEscaped(),
+                                                     fromString(entry.source).toHtmlEscaped()));
     html += "</table>";
 
     if (!entry.copyright.empty()) {
@@ -183,26 +230,36 @@ QString detailHtml(const ui::ThirdPartyEntry& entry) {
         }
         html += "</p>";
     }
-    for (const ShownText& shown : textsOf(entry)) {
-        const std::string_view text = shown.text;
+    for (const ShownText& shown : textsOf(component)) {
+        const QString& text = shown.text;
         html += QString("<h4>%1</h4>").arg(shown.heading.toHtmlEscaped());
         if (!shown.source.isEmpty()) {
             html += QString("<p><i>%1</i></p>").arg(shown.source.toHtmlEscaped());
         }
-        html += text.empty() ? QString("<p>Not in this build.</p>")
-                             // Wrapped, unlike <pre>: FFmpeg's statement has lines
-                             // as long as paragraphs.
-                             : QString(
-                                   "<p style=\"white-space: pre-wrap; font-family: "
-                                   "monospace\">%1</p>")
-                                   .arg(fromView(text).toHtmlEscaped());
+        html += text.isEmpty() ? QString("<p>Not in this build.</p>")
+                               // Wrapped, unlike <pre>: FFmpeg's statement has lines
+                               // as long as paragraphs.
+                               : QString(
+                                     "<p style=\"white-space: pre-wrap; font-family: "
+                                     "monospace\">%1</p>")
+                                     .arg(text.toHtmlEscaped());
     }
     return html;
 }
 
 }  // namespace
 
-ThirdPartyLicences::ThirdPartyLicences(QWidget* parent) : QDialog(parent) {
+QString bundledNoticePath() {
+    const QString bin = QCoreApplication::applicationDirPath();
+#ifdef Q_OS_MACOS
+    return QDir::cleanPath(bin + "/../Resources/BUNDLED.md");
+#else
+    return QDir::cleanPath(bin + "/../share/doc/CutReel/BUNDLED.md");
+#endif
+}
+
+ThirdPartyLicences::ThirdPartyLicences(QWidget* parent, const QString& bundledNotice)
+    : QDialog(parent), components_(components(bundledNotice)) {
     setWindowTitle("Third-Party Licences");
     setObjectName("third-party-licences");
 
@@ -230,9 +287,8 @@ ThirdPartyLicences::ThirdPartyLicences(QWidget* parent) : QDialog(parent) {
 
     QTreeWidgetItem* group = nullptr;
     std::string groupName;
-    const auto& all = entries();
-    for (std::size_t index = 0; index < all.size(); ++index) {
-        const ui::ThirdPartyEntry& entry = all[index];
+    for (std::size_t index = 0; index < components_.size(); ++index) {
+        const ui::ThirdPartyEntry& entry = components_[index].entry;
         if (group == nullptr || entry.group != groupName) {
             groupName = entry.group;
             group = new QTreeWidgetItem(list_, {fromString(groupName)});
@@ -291,9 +347,8 @@ void ThirdPartyLicences::showSelected() {
         return;
     }
     const auto index = item->data(0, Qt::UserRole).toULongLong();
-    const auto& all = entries();
-    if (index < all.size()) {
-        detail_->setHtml(detailHtml(all[static_cast<std::size_t>(index)]));
+    if (index < components_.size()) {
+        detail_->setHtml(detailHtml(components_[static_cast<std::size_t>(index)]));
     }
 }
 

@@ -33,6 +33,11 @@ struct ThirdPartyEntry {
     /// Its copyright lines, where the notice gives them under a "Copyright
     /// notices" heading.
     std::vector<std::string> copyright;
+    /// Where its source is, when the table has a Source column: the words,
+    /// and the address they link to. The notice a Linux or macOS package
+    /// writes of what it bundled has one (scripts/bundled_notices.py).
+    std::string source;
+    std::string sourceUrl;
 };
 
 /// Every row of every table in `markdown` that has a Component column, in the

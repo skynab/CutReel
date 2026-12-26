@@ -1,10 +1,14 @@
 // The Third-Party Licences window, opened from the real window's menu bar.
 
 #include <QAction>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTextBrowser>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -105,4 +109,72 @@ TEST_CASE("The Help menu lists the libraries CutReel is made of, and their licen
 
     CHECK_FALSE(licences.choose("Not a library"));
     licences.close();
+}
+
+namespace {
+
+void writeFile(const QString& path, const QByteArray& bytes) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    REQUIRE(file.open(QIODevice::WriteOnly));
+    file.write(bytes);
+}
+
+}  // namespace
+
+TEST_CASE("A package's notice of what it bundled is listed, with its texts from disk",
+          "[gui][licences]") {
+    auto& window = zaro::app::testing::gui();
+    QTemporaryDir doc;
+    REQUIRE(doc.isValid());
+    // As scripts/bundled_notices.py lays it out in share/doc/CutReel.
+    const QString notice = doc.filePath("BUNDLED.md");
+    writeFile(notice,
+              "# What this package carries from Ubuntu 24.04\n\n"
+              "## Bundled from Ubuntu 24.04.3 LTS\n\n"
+              "| Component | Version | Licence | Full text | Source | What it does here |\n"
+              "|---|---|---|---|---|---|\n"
+              "| [libvpx9](https://www.webmproject.org/) | 1.14.0 | BSD-3-clause, ISC | "
+              "`licenses/bundled/libvpx9.txt` | "
+              "[libvpx 1.14.0](https://launchpad.net/ubuntu/+source/libvpx/1.14.0) | "
+              "Provides libvpx.so.9 |\n"
+              "| libsneaky | 1 | MIT | `../outside.txt` | | Names a file outside |\n");
+    writeFile(doc.filePath("licenses/bundled/libvpx9.txt"),
+              "Copyright: 2010, The WebM Project authors\nLicense: BSD-3-clause\n");
+    writeFile(QDir(doc.path()).absoluteFilePath("../outside.txt"), "not the package's to show");
+
+    zaro::app::ThirdPartyLicences licences{&window, notice};
+    licences.show();
+    auto* list = licences.findChild<QTreeWidget*>("third-party-list");
+    auto* detail = licences.findChild<QTextBrowser*>("third-party-detail");
+    REQUIRE(list != nullptr);
+    REQUIRE(detail != nullptr);
+
+    // A group of its own, after what ships inside the binaries and before what
+    // is only used to build them.
+    QStringList groups;
+    for (int g = 0; g < list->topLevelItemCount(); ++g) {
+        groups << list->topLevelItem(g)->text(0);
+    }
+    const auto bundled = groups.indexOf("Bundled from Ubuntu 24.04.3 LTS");
+    REQUIRE(bundled > 0);
+    CHECK(bundled < groups.indexOf("Used to build and test, but not shipped"));
+
+    REQUIRE(licences.choose("libvpx9"));
+    const QString vpx = detail->toPlainText();
+    CHECK(vpx.contains("The WebM Project authors"));
+    CHECK(vpx.contains("Provides libvpx.so.9"));
+    CHECK(vpx.contains("libvpx 1.14.0"));
+    CHECK(detail->toHtml().contains("https://launchpad.net/ubuntu/+source/libvpx/1.14.0"));
+
+    // A name that leads out of the notice's directory shows nothing.
+    REQUIRE(licences.choose("libsneaky"));
+    CHECK_FALSE(detail->toPlainText().contains("not the package's to show"));
+    QFile::remove(QDir(doc.path()).absoluteFilePath("../outside.txt"));
+
+    // Without a notice, as on Windows and in a build tree, the list is the
+    // compiled-in one alone.
+    zaro::app::ThirdPartyLicences plain{&window, doc.filePath("missing.md")};
+    CHECK_FALSE(plain.choose("libvpx9"));
+    CHECK(plain.choose("HarfBuzz-NG"));
 }
