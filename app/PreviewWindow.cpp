@@ -71,6 +71,7 @@
 #include "ScriptServer.h"
 #include "StemsPanel.h"
 #include "SystemMemory.h"
+#include "ThirdPartyLicences.h"
 #include "ThumbnailCache.h"
 #include "TimelineWidget.h"
 #include "TitleOverlay.h"
@@ -2935,6 +2936,10 @@ void PreviewWindow::bindCommands() {
         app::About about{this};
         about.exec();
     });
+    actions_.bind("third-party", [this] {
+        app::ThirdPartyLicences licences{this};
+        licences.exec();
+    });
 }
 
 void PreviewWindow::buildMenus() {
@@ -2950,6 +2955,8 @@ void PreviewWindow::buildMenus() {
             windowMenu_ = bar->addMenu("Panes");
             QMenu* help = bar->addMenu("Help");
             menuItem(help, "hotkeys");
+            help->addSeparator();
+            menuItem(help, "third-party");
             menuItem(help, "about");
         });
 }

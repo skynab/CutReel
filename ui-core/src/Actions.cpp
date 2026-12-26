@@ -121,6 +121,7 @@ constexpr std::array kActions{
     ActionInfo{"safe-guides", "Safe Area Guides", "View", "Ctrl+'", kScriptable},
     ActionInfo{"reset-panels", "Reset Panels", "Window", "", kScriptable},
     ActionInfo{"hotkeys", "Keyboard Shortcuts…", "Window", ""},
+    ActionInfo{"third-party", "Third-Party Licences…", "Window", ""},
     ActionInfo{"about", "About CutReel", "Window", ""},
 
     // --- Playback and marking ----------------------------------------------

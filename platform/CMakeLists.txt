@@ -5,6 +5,7 @@ add_subdirectory(sdl)
 find_package(FFmpeg REQUIRED)
 
 add_library(zaro_platform_ffmpeg
+    ffmpeg/src/FFmpegBuild.cpp
     ffmpeg/src/Ffi.cpp
     ffmpeg/src/Probe.cpp
     ffmpeg/src/VideoDecoder.cpp

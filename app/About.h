@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QString>
 
 namespace zaro::app {
 
@@ -16,6 +17,13 @@ namespace zaro::app {
 /// be told where the complete corresponding source for it is, and a person who
 /// was given only an installer has nowhere else to look. That is why this is a
 /// dialog with a link in it and not a paragraph in the README.
+/// Where the complete source for this build is: the GPL's source offer, which
+/// the About box and the Third-Party Licences window both make.
+///
+/// Not kSupportUrl: that one is an invitation and this one is an obligation,
+/// and they would go to the same place today only by coincidence.
+[[nodiscard]] QString sourceUrl();
+
 class About : public QDialog {
     Q_OBJECT
 

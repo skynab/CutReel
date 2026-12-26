@@ -294,11 +294,13 @@ In practice:
   See [CONTRIBUTING.md](CONTRIBUTING.md) for why it has to be that way round.
 
 [THIRD-PARTY.md](THIRD-PARTY.md) is the full picture: every component, its
-version, its licence, and who holds the copyright. It ships inside the
-application too — Help ▸ About shows it — because somebody handed only a binary
-has nowhere else to look. The full licence texts are in [licenses/](licenses/)
-and in `share/doc/CutReel/licenses` once installed.
+version, its licence, and who holds the copyright, including the code Qt
+compiles into itself. It ships inside the application too, because somebody
+handed only a binary has nowhere else to look. Help ▸ Third-Party Licences lists
+every component with its licence and full text, and says which FFmpeg and Qt
+the copy in use actually loaded. The full licence texts are in
+[licenses/](licenses/) and in `share/doc/CutReel/licenses` once installed.
 
-H.264 and HEVC are covered by patent pools whose terms are independent of any of
-the above. Nothing in this repository's licensing resolves them, and anyone
+H.264, HEVC and AAC are covered by patent pools whose terms are independent of
+any of the above. Nothing in this repository's licensing resolves them, and anyone
 redistributing CutReel commercially should take their own advice.

@@ -46,6 +46,7 @@ add_executable(zaro_core_tests
     ui/test_clip_drag.cpp
     ui/test_drop_placement.cpp
     ui/test_keymap.cpp
+    ui/test_third_party.cpp
     ui/test_time_left.cpp
     ui/test_timeline_drags.cpp
     ui/test_timeline_layout.cpp
@@ -101,6 +102,7 @@ target_link_libraries(zaro_core_tests
     PRIVATE
         zaro::core
         zaro::ui_core
+        zaro::notices
         zaro::script
         nlohmann_json::nlohmann_json
         zaro::warnings

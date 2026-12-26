@@ -84,13 +84,66 @@ target_include_directories(zaro_version
 # Without that line, editing the notice changes nothing until someone happens to
 # re-run CMake for an unrelated reason -- which is the failure mode where the
 # binary quietly ships last month's attribution.
+include(EmbedText)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/THIRD-PARTY.md")
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/THIRD-PARTY.md" ZARO_THIRD_PARTY_TEXT)
+zaro_text_as_chars(ZARO_THIRD_PARTY_CHARS "${CMAKE_CURRENT_SOURCE_DIR}/THIRD-PARTY.md")
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Notices.h.in"
     "${CMAKE_BINARY_DIR}/generated/include/zaro/Notices.h"
     @ONLY)
+
+# The licence texts themselves, in <zaro/Licences.h>, for the window that lists
+# what CutReel is made of. The same files the packages install under
+# share/doc/CutReel/licenses, plus LICENSE, CutReel's own: a person handed only
+# the program can read the terms without finding where an installer put them.
+# Each file is a configure dependency, as THIRD-PARTY.md is, so an edited text
+# is the one compiled in.
+file(GLOB zaro_licence_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/licenses/*")
+# Its README is the index of the others, not a licence.
+list(FILTER zaro_licence_files EXCLUDE REGEX "/README\\.md$")
+list(SORT zaro_licence_files)
+list(APPEND zaro_licence_files "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+set(zaro_licence_arrays "")
+set(zaro_licence_entries "")
+set(zaro_licence_index 0)
+foreach(file IN LISTS zaro_licence_files)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+    get_filename_component(name "${file}" NAME)
+    zaro_text_as_chars(chars "${file}")
+    string(APPEND zaro_licence_arrays
+        "inline constexpr char kLicence${zaro_licence_index}[] = {\n${chars}};\n")
+    string(APPEND zaro_licence_entries
+        "    LicenceText{\"${name}\", {detail::kLicence${zaro_licence_index}, "
+        "sizeof(detail::kLicence${zaro_licence_index})}},\n")
+    math(EXPR zaro_licence_index "${zaro_licence_index} + 1")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/include/zaro/Licences.h"
+    CONTENT "// Generated from licenses/ and LICENSE at configure time. Do not edit.
+// See the root CMakeLists.txt, and cmake/EmbedText.cmake for why these are
+// arrays of chars and not string literals.
+#pragma once
+
+#include <array>
+#include <string_view>
+
+namespace zaro {
+
+/// One licence text: its file name under licenses/ (or LICENSE), and the file.
+struct LicenceText {
+    std::string_view file;
+    std::string_view text;
+};
+
+namespace detail {
+${zaro_licence_arrays}}  // namespace detail
+
+/// Every licence text the packages install, and CutReel's own, by file name.
+inline constexpr std::array kLicenceTexts{
+${zaro_licence_entries}};
+
+}  // namespace zaro
+")
 add_library(zaro_notices INTERFACE)
 add_library(zaro::notices ALIAS zaro_notices)
 target_include_directories(zaro_notices

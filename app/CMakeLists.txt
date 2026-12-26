@@ -10,6 +10,8 @@ qt_standard_project_setup()
 add_library(zaro_app_ui STATIC
     About.cpp
     About.h
+    ThirdPartyLicences.cpp
+    ThirdPartyLicences.h
     ActionRouter.cpp
     ActionRouter.h
     AudioStrip.cpp
@@ -271,9 +273,28 @@ install(TARGETS cutreel
 # Qt's own libraries and plugins are not on a user's machine, so the archive has
 # to carry them. windeployqt and macdeployqt know which ones; nothing else does.
 if(WIN32 OR APPLE)
+    # On Windows, without three things windeployqt adds by default, each a
+    # file nothing loads and a licence the notice would carry for nothing.
+    # CutReel draws with Direct3D 11 there (see GpuCompositor.cpp):
+    #   --no-opengl-sw            Qt's software OpenGL, 20 MB of Mesa and LLVM
+    #                             for programs that draw with OpenGL; CutReel
+    #                             never makes an OpenGL context.
+    #   --no-system-dxc-compiler  dxcompiler.dll and dxil.dll, the shader
+    #                             compiler Direct3D 12 uses; there is no D3D12
+    #                             path. d3dcompiler_47.dll, Direct3D 11's, stays.
+    #   --no-compiler-runtime     vc_redist.x64.exe, the runtime's installer,
+    #                             beside the runtime DLLs that
+    #                             InstallRequiredSystemLibraries already puts
+    #                             in bin/ (cmake/Packaging.cmake).
+    set(zaro_deploy_options "")
+    if(WIN32)
+        set(zaro_deploy_options DEPLOY_TOOL_OPTIONS
+            --no-opengl-sw --no-system-dxc-compiler --no-compiler-runtime)
+    endif()
     qt_generate_deploy_app_script(
         TARGET cutreel
         OUTPUT_SCRIPT zaro_deploy_script
+        ${zaro_deploy_options}
         NO_UNSUPPORTED_PLATFORM_ERROR)
     install(SCRIPT "${zaro_deploy_script}" COMPONENT runtime)
 endif()

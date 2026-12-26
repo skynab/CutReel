@@ -5959,3 +5959,80 @@ succeeded at 8 bits.
 
 Docs: ADR-0015 (`bitDepth` beside `role` and `alpha`), and the Python client's
 README and `render` docstring.
+
+### Phase 8y — what the program is made of, from its own menu ✅
+
+**Help ▸ Third-Party Licences.** A window lists every component of the build:
+CutReel itself, what ships inside the binaries, what ships on Windows only,
+the code inside Qt, and what is used only to build. Each shows its version
+and licence. Choosing one shows its link, a link to each licence's standard
+text, what it does here, its copyright lines, and the full text of its
+licence. For FFmpeg and Qt the window also asks the library in use: FFmpeg's
+version, its licence and the external libraries it was built with, and Qt's
+version. On Linux and macOS those are the distribution's and Homebrew's
+builds, which the notice cannot know. A nonfree FFmpeg would be called out as
+impossible to distribute.
+
+Nothing in the window is a second copy. The list is `THIRD-PARTY.md`'s tables,
+read by `ui::thirdPartyEntries`, which finds tables by their Component column
+and columns by name. The texts are `licenses/` and `LICENSE`, compiled in as
+`<zaro/Licences.h>`. Both that header and `<zaro/Notices.h>` are now char
+arrays made by `cmake/EmbedText.cmake`. The notice outgrew the 16 KB MSVC
+allows a string literal, and GPL-3.0's text alone is 35 KB. A core test reads
+the real notice and fails if a row names a licence file the program does not
+carry.
+
+**The notice was checked against what ships, and corrected.**
+- **Qt's modules:** Qt was listed as Widgets, Gui and ShaderTools. It is Core,
+  Gui, Widgets, Network and Svg. Shader Tools only compiles the shaders at
+  build time and moved to the build-only table.
+- **Code inside Qt:** Qt compiles about forty components into the libraries
+  and plugins CutReel deploys, among them PCRE2, FreeType, HarfBuzz, libpng,
+  libjpeg-turbo, md4c, double-conversion and the Unicode data. They are
+  under MIT, BSD, Zlib, FTL, IJG and similar licences, and most ask for their
+  notice in a binary release. None were listed. `scripts/qt_attributions.py`
+  now writes the "Inside Qt" section from the SBOM Qt installs beside itself:
+  each component, its version, its licence, which module holds it, its
+  copyright lines, and the texts of the licences Qt names with a
+  `LicenseRef-`. Re-run it when Qt changes.
+- **Windows-only files:** the Visual C++ runtime and `d3dcompiler_47.dll`,
+  both Microsoft's redistributables, are now listed.
+
+**The Windows installer carries less.** A trial install turned up five files
+that nothing loads and the notice did not list:
+- `pkgconf-8.dll`, a host tool that shares `bin/` with the target here;
+- `opengl32sw.dll`, Qt's software OpenGL, 20 MB of Mesa and LLVM, when
+  CutReel draws with Direct3D 11 and never makes an OpenGL context;
+- `dxcompiler.dll` and `dxil.dll`, Direct3D 12's shader compiler, with no
+  D3D12 path to use them;
+- `vc_redist.x64.exe`, beside the runtime DLLs already installed.
+
+`windeployqt` adds the last four whenever the compiler's environment is set,
+as it is in CI. So released installers very likely shipped them. They are left
+out now (`--no-opengl-sw --no-system-dxc-compiler --no-compiler-runtime`, and
+a filter on the vcpkg DLLs). The installed tree's tools start with nothing else
+on PATH, and the installed app's `--selftest` renders.
+
+The media tests check FFmpeg's own account of itself on every platform: a GPL
+build, with libx264, not nonfree. The app test opens the window from the real
+menu bar and reads FFmpeg's and HarfBuzz's entries.
+
+**Not done: Linux and macOS packages are not listed.** The `.deb` and `.dmg`
+carry every library the distribution's or Homebrew's FFmpeg and Qt link. On
+Ubuntu 24.04 that is several dozen codec, network and format libraries. The
+notice now says so, but does not name them. The fix belongs at packaging time:
+for each bundled library, its Debian package's
+`/usr/share/doc/<package>/copyright`, or the Homebrew formula's licence and its
+keg's licence files, gathered into the package.
+
+**Not done: the standard licence texts for the code inside Qt.** The window
+links each SPDX identifier to its text at spdx.org, and the notice reproduces
+the copyright lines. The standard texts themselves (MIT, the BSDs, FTL, IJG,
+libpng, Unicode) are not yet vendored into `licenses/`.
+
+**Not done: a source archive per release.** GPL-3.0 §6 asks that the complete
+corresponding source of the GPL and LGPL parts be offered too: FFmpeg, x264,
+x265 and Qt, at the versions shipped, with the patches vcpkg applies. The
+notice points at each project's own site. §6(d) allows that only with clear
+directions, and keeps the releaser answerable if a site stops offering that
+version. Attaching the sources to each GitHub release is the safe form.

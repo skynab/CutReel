@@ -1,0 +1,155 @@
+#include <algorithm>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "zaro/Licences.h"
+#include "zaro/Notices.h"
+#include "zaro/ui/ThirdParty.h"
+
+using zaro::ui::spdxIdentifiers;
+using zaro::ui::thirdPartyEntries;
+using zaro::ui::ThirdPartyEntry;
+
+namespace {
+
+const ThirdPartyEntry* named(const std::vector<ThirdPartyEntry>& entries, std::string_view name) {
+    const auto found = std::find_if(entries.begin(), entries.end(),
+                                    [&](const ThirdPartyEntry& e) { return e.name == name; });
+    return found != entries.end() ? &*found : nullptr;
+}
+
+constexpr std::string_view kNotice = R"(# Third-party software
+
+Some words, and a table that is not a list of components:
+
+| File | Applies to |
+|---|---|
+| `GPL-3.0.txt` | everything |
+
+## What ships
+
+| Component | Version | Licence | Full text | What it does here |
+|---|---|---|---|---|
+| [FFmpeg](https://ffmpeg.org) (GPL build) | 9.0.1 | GPL-2.0-or-later | `FFmpeg.md`, `GPL-2.0.txt` | Decoding |
+| Direct3D shader compiler (`d3dcompiler_47.dll`) | 47 | Microsoft redistributable terms | | Shaders |
+
+### Inside Qt
+
+| Component | Version | Licence | In |
+|---|---|---|---|
+| HarfBuzz-NG | 11.5.0 | MIT | Gui |
+| Freetype 2 | 2.14.1 | FTL OR GPL-2.0-only | Gui |
+
+#### Copyright notices
+
+- **HarfBuzz-NG**
+  Copyright 2010 Google, Inc.
+  Copyright 2011 Codethink Limited
+
+## Used to build
+
+| Licence | Component | What it does here |
+|---|---|---|
+| BSL-1.0 | [Catch2](https://github.com/catchorg/Catch2) | Tests |
+)";
+
+}  // namespace
+
+TEST_CASE("The notice's tables are read as components, by column name", "[ui][licences]") {
+    const auto entries = thirdPartyEntries(kNotice);
+    // The table of files has no Component column and is not a list of them.
+    REQUIRE(entries.size() == 5);
+
+    const ThirdPartyEntry* ffmpeg = named(entries, "FFmpeg (GPL build)");
+    REQUIRE(ffmpeg != nullptr);
+    CHECK(ffmpeg->group == "What ships");
+    CHECK(ffmpeg->url == "https://ffmpeg.org");
+    CHECK(ffmpeg->version == "9.0.1");
+    CHECK(ffmpeg->licence == "GPL-2.0-or-later");
+    CHECK(ffmpeg->texts == std::vector<std::string>{"FFmpeg.md", "GPL-2.0.txt"});
+    CHECK(ffmpeg->detailHeading == "What it does here");
+    CHECK(ffmpeg->detail == "Decoding");
+
+    // Code marks come out of a name, and an empty Full text is no files.
+    const ThirdPartyEntry* d3d = named(entries, "Direct3D shader compiler (d3dcompiler_47.dll)");
+    REQUIRE(d3d != nullptr);
+    CHECK(d3d->texts.empty());
+    CHECK(d3d->url.empty());
+
+    // A table under a deeper heading is that heading's, and its copyright
+    // lines, under their own heading, are found for the row they name.
+    const ThirdPartyEntry* harfbuzz = named(entries, "HarfBuzz-NG");
+    REQUIRE(harfbuzz != nullptr);
+    CHECK(harfbuzz->group == "Inside Qt");
+    CHECK(harfbuzz->detailHeading == "In");
+    CHECK(harfbuzz->detail == "Gui");
+    CHECK(harfbuzz->copyright == std::vector<std::string>{"Copyright 2010 Google, Inc.",
+                                                          "Copyright 2011 Codethink Limited"});
+    CHECK(named(entries, "Freetype 2")->copyright.empty());
+
+    // Columns are found by their headings, not their places.
+    const ThirdPartyEntry* catch2 = named(entries, "Catch2");
+    REQUIRE(catch2 != nullptr);
+    CHECK(catch2->group == "Used to build");
+    CHECK(catch2->licence == "BSL-1.0");
+    CHECK(catch2->version.empty());
+}
+
+TEST_CASE("A licence expression names its SPDX identifiers, and prose names none",
+          "[ui][licences]") {
+    CHECK(spdxIdentifiers("MIT") == std::vector<std::string>{"MIT"});
+    CHECK(spdxIdentifiers("FTL OR GPL-2.0-only") ==
+          std::vector<std::string>{"FTL", "GPL-2.0-only"});
+    CHECK(spdxIdentifiers("GPL-3.0-only WITH Qt-GPL-exception-1.0") ==
+          std::vector<std::string>{"GPL-3.0-only", "Qt-GPL-exception-1.0"});
+    CHECK(spdxIdentifiers("(MIT OR Apache-2.0) AND MIT") ==
+          std::vector<std::string>{"MIT", "Apache-2.0"});
+    CHECK(spdxIdentifiers("IJG AND BSD-3-Clause") ==
+          std::vector<std::string>{"IJG", "BSD-3-Clause"});
+    CHECK(spdxIdentifiers("Microsoft Visual Studio redistributable terms").empty());
+    CHECK(spdxIdentifiers("").empty());
+}
+
+TEST_CASE("Every licence the notice points at is one the program carries", "[ui][licences]") {
+    // The window shows a component's licence from the texts compiled in. A
+    // row naming a file that is not among them would promise a text it cannot
+    // show -- the notice and licenses/ disagreeing -- and this is where that is
+    // caught rather than by somebody reading a release.
+    const auto entries = thirdPartyEntries(zaro::kThirdPartyNotices);
+    REQUIRE(entries.size() > 40);
+    std::size_t named = 0;
+    for (const ThirdPartyEntry& entry : entries) {
+        for (const std::string& file : entry.texts) {
+            ++named;
+            INFO(entry.name << " names " << file);
+            const bool carried =
+                std::any_of(zaro::kLicenceTexts.begin(), zaro::kLicenceTexts.end(),
+                            [&](const zaro::LicenceText& text) { return text.file == file; });
+            CHECK(carried);
+        }
+    }
+    CHECK(named >= 7);
+
+    // The components the binary links are all there, each with a licence.
+    for (const std::string_view name :
+         {"FFmpeg (GPL build)", "x264", "x265", "Qt (Core, Gui, Widgets, Network, Svg)", "SDL2",
+          "nlohmann/json", "zlib", "HarfBuzz-NG", "PCRE2"}) {
+        INFO(name);
+        const auto found = std::find_if(entries.begin(), entries.end(),
+                                        [&](const ThirdPartyEntry& e) { return e.name == name; });
+        REQUIRE(found != entries.end());
+        CHECK_FALSE(found->licence.empty());
+    }
+
+    // And the texts are the files, not empty arrays or a truncated copy.
+    const auto gpl3 =
+        std::find_if(zaro::kLicenceTexts.begin(), zaro::kLicenceTexts.end(),
+                     [](const zaro::LicenceText& text) { return text.file == "GPL-3.0.txt"; });
+    REQUIRE(gpl3 != zaro::kLicenceTexts.end());
+    CHECK(gpl3->text.find("GNU GENERAL PUBLIC LICENSE") != std::string_view::npos);
+    CHECK(gpl3->text.find("END OF TERMS AND CONDITIONS") != std::string_view::npos);
+    CHECK(gpl3->text.size() > 30000);
+}

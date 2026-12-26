@@ -11,6 +11,7 @@ add_executable(zaro_media_tests
     test_video_decoder.cpp
     test_alpha_export.cpp
     test_bit_depth.cpp
+    test_ffmpeg_build.cpp
     test_audio_decoder.cpp
     test_frame_types.cpp
 )
