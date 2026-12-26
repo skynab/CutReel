@@ -6040,9 +6040,19 @@ libraries are skipped, since the notice lists them. A file no package owns is
 listed as not identified, with a warning on the CI run; `--strict` makes that
 an error. CI checks that both packages have the file, and a new `scripts` job
 runs `scripts/tests` against faked dpkg and Homebrew answers. None of this
-could be run here (Windows); the first real answers are CI's. Expected first
-gap: ICU, which Qt's Linux binaries carry in their own lib/ and no dpkg
-package owns.
+could be run here (Windows); the first real answers were CI's, at 9e0a702.
+On macOS, 29 formulae and nothing unidentified, and the re-signed bundle
+verifies. On Ubuntu 24.04, 103 packages and six files no package owns, all
+ICU 73.2, as expected: Qt's Linux binaries carry it in their own lib/ beside
+Qt Core. ICU is now in THIRD-PARTY.md, under "On Linux and macOS", with its
+licence file as ICU publishes it in `licenses/ICU.txt` (`icu4c/LICENSE` at
+`release-73-2`): Unicode's terms, and those of the dictionaries and code it
+includes. The script counts an ICU 73 nobody owns as listed there and says so
+on the packaging step. Any other ICU is still not identified, so a Qt upgrade
+that changes it is noticed rather than covered by a notice for another
+version. `spdxIdentifiers` now knows `ICU` as an identifier, and a component
+that names its own full text is held to that text rather than to each
+identifier's standard one, as the licences window shows it.
 
 **Later: the standard licence texts for the code inside Qt.** Done in a
 commit of its own, after this phase. Sixteen texts, MIT, the BSDs, CC0, FTL,

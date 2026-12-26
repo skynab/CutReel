@@ -181,6 +181,8 @@ TEST_CASE("A licence expression names its SPDX identifiers, and prose names none
           std::vector<std::string>{"MIT", "Apache-2.0"});
     CHECK(spdxIdentifiers("IJG AND BSD-3-Clause") ==
           std::vector<std::string>{"IJG", "BSD-3-Clause"});
+    CHECK(spdxIdentifiers("Unicode-DFS-2016 AND ICU") ==
+          std::vector<std::string>{"Unicode-DFS-2016", "ICU"});
     CHECK(spdxIdentifiers("Microsoft Visual Studio redistributable terms").empty());
     CHECK(spdxIdentifiers("").empty());
 }
@@ -238,7 +240,7 @@ TEST_CASE("Every licence the notice points at is one the program carries", "[ui]
     // The components the binary links are all there, each with a licence.
     for (const std::string_view name :
          {"FFmpeg (GPL build)", "x264", "x265", "Qt (Core, Gui, Widgets, Network, Svg)", "SDL2",
-          "nlohmann/json", "zlib", "HarfBuzz-NG", "PCRE2"}) {
+          "nlohmann/json", "zlib", "HarfBuzz-NG", "PCRE2", "ICU"}) {
         INFO(name);
         const auto found = std::find_if(entries.begin(), entries.end(),
                                         [&](const ThirdPartyEntry& e) { return e.name == name; });
@@ -246,14 +248,29 @@ TEST_CASE("Every licence the notice points at is one the program carries", "[ui]
         CHECK_FALSE(found->licence.empty());
     }
 
+    // ICU, which Qt's Linux binaries carry, is under a file of several
+    // licences rather than one standard text, and the program has all of it:
+    // Unicode's terms first, the dictionaries' and double-conversion's after.
+    const auto icu = std::find_if(entries.begin(), entries.end(),
+                                  [](const ThirdPartyEntry& e) { return e.name == "ICU"; });
+    REQUIRE(icu != entries.end());
+    CHECK(icu->version == "73.2");
+    CHECK(spdxIdentifiers(icu->licence) ==
+          std::vector<std::string>{"Unicode-DFS-2016", "ICU", "BSD-3-Clause", "NAIST-2003"});
+    CHECK(icu->texts == std::vector<std::string>{"ICU.txt"});
+    CHECK(carried("ICU.txt").starts_with("UNICODE, INC. LICENSE AGREEMENT"));
+    CHECK(carried("ICU.txt").find("Google double-conversion") != std::string_view::npos);
+
     // Every licence named for something the binaries carry has its words in
     // the program: an SPDX licence its standard text, a LicenseRef the
     // notice's quotation of it. A Qt upgrade that brings in a new licence
-    // fails here until its text is added to licenses/spdx.
+    // fails here until its text is added to licenses/spdx. A component that
+    // names its own full text, as ICU does, shows that instead, and the
+    // files named were checked above.
     const std::vector<QuotedLicence> quoted = quotedLicences(zaro::kThirdPartyNotices);
     std::size_t licences = 0;
     for (const ThirdPartyEntry& entry : entries) {
-        if (entry.group.find("not shipped") != std::string::npos) {
+        if (entry.group.find("not shipped") != std::string::npos || !entry.texts.empty()) {
             continue;
         }
         for (const std::string& id : spdxIdentifiers(entry.licence)) {
@@ -269,7 +286,9 @@ TEST_CASE("Every licence the notice points at is one the program carries", "[ui]
             }
         }
     }
-    CHECK(licences > 50);
+    // Fifty when ICU was added: the code inside Qt, mostly. The components that
+    // name their own texts are not counted here.
+    CHECK(licences > 40);
     CHECK(carried("spdx/MIT.txt").find("Permission is hereby granted") != std::string_view::npos);
 
     // And the texts are the files, not empty arrays or a truncated copy.

@@ -56,10 +56,13 @@ class Dpkg:
         "libvpx.so.9": "libvpx9:amd64: /usr/lib/x86_64-linux-gnu/libvpx.so.9",
         "libavcodec.so.60": "libavcodec60:amd64: /usr/lib/x86_64-linux-gnu/libavcodec.so.60",
         "libvpx.so.9.0.0": "libvpx9:amd64: /usr/lib/x86_64-linux-gnu/libvpx.so.9.0.0",
+        # An ICU a package does own is that package's, whatever its version.
+        "libicuio.so.74": "libicu74:amd64: /usr/lib/x86_64-linux-gnu/libicuio.so.74",
     }
     fields = {
         "libvpx9": "1.14.0-1ubuntu2.2\tlibvpx\t1.14.0-1ubuntu2.2\thttps://www.webmproject.org/",
         "libavcodec60": "7:6.1.1-3ubuntu5\tffmpeg\t7:6.1.1-3ubuntu5\thttps://ffmpeg.org/",
+        "libicu74": "74.2-1ubuntu3.1\ticu\t74.2-1ubuntu3.1\thttps://icu.unicode.org/",
     }
 
     def __init__(self):
@@ -106,7 +109,8 @@ class LinuxTest(unittest.TestCase):
             root = Path(scratch)
             libdir = root / "lib" / "cutreel"
             for name in ("libvpx.so.9", "libvpx.so.9.0.0", "libavcodec.so.60",
-                         "libQt6Core.so.6", "libicudata.so.73", "qt.conf"):
+                         "libQt6Core.so.6", "libicudata.so.73", "libicuuc.so.73.2",
+                         "libicuio.so.74", "libicuuc.so.76", "libmystery.so.1", "qt.conf"):
                 write(libdir / name)
             (libdir / "plugins").mkdir()
             docs = root / "doc"
@@ -116,12 +120,12 @@ class LinuxTest(unittest.TestCase):
             texts.mkdir(parents=True)
 
             dpkg = Dpkg()
-            rows, unidentified = bundled.linux_rows(libdir, texts, query=dpkg,
-                                                    os_release={"ID": "ubuntu"}, doc_root=docs)
+            rows, unidentified, with_qt = bundled.linux_rows(
+                libdir, texts, query=dpkg, os_release={"ID": "ubuntu"}, doc_root=docs)
             self.assertEqual(dpkg.searches, 1)
 
-            self.assertEqual([row["name"] for row in rows], ["libavcodec60", "libvpx9"])
-            vpx = rows[1]
+            self.assertEqual([row["name"] for row in rows], ["libavcodec60", "libicu74", "libvpx9"])
+            vpx = rows[2]
             self.assertEqual(vpx["version"], "1.14.0-1ubuntu2.2")
             self.assertEqual(vpx["licence"], "BSD-3-clause, ISC")
             self.assertEqual(vpx["text"], "licenses/bundled/libvpx9.txt")
@@ -132,8 +136,12 @@ class LinuxTest(unittest.TestCase):
             # A free-form copyright is carried, though no licence can be named.
             self.assertEqual(rows[0]["licence"], "See its copyright file")
             self.assertEqual(rows[0]["source"], "ffmpeg 7:6.1.1-3ubuntu5")
-            # Qt is THIRD-PARTY.md's; a file nobody owns is said to be so.
-            self.assertEqual(unidentified, ["libicudata.so.73"])
+            # Qt is THIRD-PARTY.md's, and so is the ICU 73 its Linux binaries
+            # carry. Another ICU nobody owns came from a Qt the notice has not
+            # caught up with, and is said to be unknown, like any other file.
+            self.assertEqual(with_qt, ["libicudata.so.73", "libicuuc.so.73.2"])
+            self.assertEqual(unidentified, ["libicuuc.so.76", "libmystery.so.1"])
+            self.assertEqual(rows[1]["what"], "Provides libicuio.so.74")
 
 
 class MacTest(unittest.TestCase):

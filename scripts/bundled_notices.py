@@ -26,7 +26,9 @@ SPDX expression the formula declares. Its source is the formula's source
 archive and the formula itself, which holds any patches.
 
 Qt's own libraries are skipped: THIRD-PARTY.md lists Qt, and what is inside it.
-A file no package owns is listed as not identified. It is not an error, so that
+So is the ICU that Qt's Linux binaries carry beside Qt Core, when no package
+owns it: THIRD-PARTY.md lists that too. A file no package owns is listed as not
+identified. It is not an error, so that
 a package can still be built, but `--strict` makes it one, and CI warns.
 """
 
@@ -61,6 +63,18 @@ def run(*command):
 def is_qt(name):
     """Qt's own libraries and frameworks, which THIRD-PARTY.md already lists."""
     return bool(re.match(r"^(libQt6|Qt[A-Za-z0-9]+\.framework$)", name))
+
+
+# The ICU Qt's Linux binaries keep in their lib/, beside libQt6Core, which the
+# .deb takes along with Qt. No package owns that copy; THIRD-PARTY.md lists it,
+# at this version. A Qt that brings another ICU shows up as not identified
+# until THIRD-PARTY.md, licenses/ICU.txt and this pattern are moved on together.
+QT_ICU = re.compile(r"^libicu(data|i18n|uc)\.so\.73(\.2)?$")
+
+
+def came_with_qt(name):
+    """A file no package owns that THIRD-PARTY.md lists as Qt's companion."""
+    return bool(QT_ICU.match(name))
 
 
 def cell(text):
@@ -131,9 +145,12 @@ def read_os_release(path="/etc/os-release"):
 
 
 def linux_rows(libdir, texts_dir, query=run, os_release=None, doc_root=Path("/usr/share/doc")):
+    """The packages the libraries came from, the files nobody owns, and of
+    those the ones that came with Qt, which THIRD-PARTY.md lists."""
     os_release = os_release if os_release is not None else read_os_release()
     by_package = {}
     unidentified = []
+    with_qt = []
     names = [path.name for path in sorted(libdir.iterdir())
              if path.is_file() and ".so" in path.name and not is_qt(path.name)]
     # One question for all of them: each -S reads every installed package's
@@ -142,7 +159,7 @@ def linux_rows(libdir, texts_dir, query=run, os_release=None, doc_root=Path("/us
     for name in names:
         packages = owning_packages(owners, name)
         if not packages:
-            unidentified.append(name)
+            (with_qt if came_with_qt(name) else unidentified).append(name)
             continue
         by_package.setdefault(packages[0], []).append(name)
 
@@ -173,7 +190,7 @@ def linux_rows(libdir, texts_dir, query=run, os_release=None, doc_root=Path("/us
             "source_url": link,
             "what": "Provides " + ", ".join(files),
         })
-    return rows, unidentified
+    return rows, unidentified, with_qt
 
 
 # --- macOS -------------------------------------------------------------------
@@ -314,7 +331,7 @@ def main():
             sys.exit(f"bundled_notices: no library directory at {args.libdir}")
         release = read_os_release()
         origin = release.get("PRETTY_NAME", "the distribution")
-        rows, unidentified = linux_rows(args.libdir, texts_dir, os_release=release)
+        rows, unidentified, with_qt = linux_rows(args.libdir, texts_dir, os_release=release)
         heading = f"Bundled from {origin}"
     else:
         if not args.frameworks or not args.frameworks.is_dir():
@@ -324,11 +341,14 @@ def main():
         formulae = {item["name"]: item for item in listing.get("formulae", [])}
         origin = "Homebrew"
         rows, unidentified = macos_rows(args.frameworks, texts_dir, prefix, formulae)
+        with_qt = []
         heading = "Bundled from Homebrew"
 
     (args.doc / NOTICE).write_text(notice(heading, origin, rows, unidentified), encoding="utf-8")
     print(f"bundled_notices: {len(rows)} packages, {len(unidentified)} files not identified, "
           f"in {args.doc / NOTICE}")
+    if with_qt:
+        print(f"  with Qt, and listed in THIRD-PARTY.md: {', '.join(with_qt)}")
     for name in unidentified:
         # An annotation on the run where CI builds the package, a line elsewhere.
         prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") else "  not identified: "

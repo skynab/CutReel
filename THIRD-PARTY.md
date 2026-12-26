@@ -94,6 +94,17 @@ Licences shows it. For each library it gives the package and version, its
 licence, and where its source is: Ubuntu's source package at that version, or
 the Homebrew formula's source archive.
 
+One library the `.deb` carries came with Qt rather than from Ubuntu. Qt's own
+Linux binaries, which the `.deb` takes its Qt from, keep a copy of ICU in
+their `lib/` beside Qt Core, and no Ubuntu package owns that copy, so it is
+listed here. On Windows, Qt uses the ICU that is part of Windows itself. On
+macOS, Homebrew's Qt links Homebrew's ICU, which `BUNDLED.md` lists with the
+rest.
+
+| Component | Version | Licence | Full text | What it does here |
+|---|---|---|---|---|
+| [ICU](https://icu.unicode.org) | 73.2 | Unicode-DFS-2016 AND ICU AND BSD-3-Clause AND NAIST-2003 | `ICU.txt` | Unicode under Qt Core in the `.deb`: sorting by locale, case mapping and text in other encodings |
+
 ### Inside Qt
 
 Qt compiles other people's code into its own libraries and plugins: PCRE2 in

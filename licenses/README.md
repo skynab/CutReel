@@ -14,6 +14,7 @@ This directory is only the texts themselves.
 | `SDL2.txt` | SDL2 (Zlib licence, with its copyright notice) |
 | `nlohmann-json.txt` | nlohmann/json (MIT, with its copyright notice) |
 | `zlib.txt` | zlib (Zlib licence, with its copyright notice) |
+| `ICU.txt` | ICU 73.2, which Qt's Linux binaries carry and so the `.deb` does: Unicode's licence, and the terms of the dictionaries and code ICU includes. From `icu4c/LICENSE` at ICU's tag `release-73-2` |
 | `spdx/` | The code inside Qt: the standard text of each licence it is under, by SPDX identifier. See below |
 
 CutReel's own source code is Apache-2.0; that text is `../LICENSE`, not here,

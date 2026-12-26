@@ -240,7 +240,8 @@ std::vector<std::string> spdxIdentifiers(std::string_view licence) {
             const bool hasDigitOrDash = word.find_first_of("0123456789-") != std::string::npos ||
                                         word == "MIT" || word == "Zlib" || word == "FTL" ||
                                         word == "IJG" || word == "Libpng" || word == "X11" ||
-                                        word == "HPND" || word == "Imlib2" || word == "ISC";
+                                        word == "HPND" || word == "Imlib2" || word == "ISC" ||
+                                        word == "ICU";
             if (!shaped || !hasDigitOrDash) {
                 expression = false;
             } else if (std::find(ids.begin(), ids.end(), word) == ids.end()) {
