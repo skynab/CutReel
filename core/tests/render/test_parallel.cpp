@@ -123,10 +123,29 @@ TEST_CASE("Several threads can split work at once", "[parallel]") {
     }
 }
 
+TEST_CASE("The calling thread always does the first piece", "[parallel]") {
+    // Not left to the race between the caller and workers that are already
+    // awake: on a small job they could take every piece before the caller
+    // reached one, and the caller's own work -- and a throw from it -- would
+    // happen only some of the time.
+    const std::thread::id here = std::this_thread::get_id();
+    std::int32_t elsewhere = 0;
+    for (std::int32_t round = 0; round < 300; ++round) {
+        std::atomic<bool> firstHere{false};
+        parallelRows(64, 1, [&](std::int32_t first, std::int32_t) {
+            if (first == 0 && std::this_thread::get_id() == here) {
+                firstHere.store(true);
+            }
+        });
+        elsewhere += firstHere.load() ? 0 : 1;
+    }
+    CHECK(elsewhere == 0);
+}
+
 TEST_CASE("A piece that throws on the calling thread is rethrown", "[parallel]") {
     // A throw on a worker would end the program, so only the caller's own
-    // pieces can throw; this one throws on every piece, so it is the caller's
-    // first that does.
+    // pieces can throw. This one throws on every piece the caller does, and
+    // the caller always does the first.
     const std::thread::id here = std::this_thread::get_id();
     std::atomic<std::int32_t> done{0};
     CHECK_THROWS_AS(parallelRows(400, 1,

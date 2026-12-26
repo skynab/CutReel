@@ -27,6 +27,13 @@ struct Job {
     std::int32_t active{0};
 };
 
+/// Do one piece of `job`.
+void doPiece(const Job& job, std::int32_t piece) {
+    const std::int32_t first = piece * job.rowsPerPiece;
+    const std::int32_t last = std::min(job.count, first + job.rowsPerPiece);
+    (*job.body)(first, last);
+}
+
 /// Do pieces of `job` until none are left to hand out.
 void work(Job& job) {
     for (;;) {
@@ -34,9 +41,7 @@ void work(Job& job) {
         if (piece >= job.pieces) {
             return;
         }
-        const std::int32_t first = piece * job.rowsPerPiece;
-        const std::int32_t last = std::min(job.count, first + job.rowsPerPiece);
-        (*job.body)(first, last);
+        doPiece(job, piece);
     }
 }
 
@@ -70,6 +75,12 @@ public:
     }
 
     void run(Job& job) {
+        // The first piece is the caller's, claimed before any worker can see
+        // the job. Workers that are already awake would otherwise take every
+        // piece of a small job before the caller reached one -- which is what
+        // left a throwing piece on the calling thread to chance, and the test
+        // of it failing two runs in seven.
+        const std::int32_t mine = job.next.fetch_add(1, std::memory_order_relaxed);
         {
             const std::lock_guard lock{mutex_};
             queue_.push_back(&job);
@@ -78,6 +89,7 @@ public:
 
         std::exception_ptr failure;
         try {
+            doPiece(job, mine);
             work(job);
         } catch (...) {
             failure = std::current_exception();
