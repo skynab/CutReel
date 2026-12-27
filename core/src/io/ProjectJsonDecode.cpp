@@ -784,6 +784,9 @@ Result<model::MediaRef> decodeMedia(const json& node) {
     if (node.contains("cachedInfo")) {
         const json& cached = node.at("cachedInfo");
         ref.info.path = ref.path;
+        // Absent means a build from before the revision was written, which
+        // kept neither pixel aspect nor rotation.
+        ref.info.revision = cached.value("revision", 1);
         if (cached.contains("duration")) {
             // Written by encode(Rational) as "400/1", so it has to be read back
             // the same way. Reading it as a {frames, rate} object silently
@@ -819,6 +822,12 @@ Result<model::MediaRef> decodeMedia(const json& node) {
             if (video.isStill) {
                 video.frameCountHint = 1;
             }
+            if (cached.contains("pixelAspect")) {
+                if (auto aspect = decodeRational(cached.at("pixelAspect"), "media pixelAspect")) {
+                    video.pixelAspect = *aspect;
+                }
+            }
+            video.rotationDegrees = cached.value("rotationDegrees", 0);
             ref.info.videoStreams.push_back(std::move(video));
         }
     }

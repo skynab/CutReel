@@ -4581,8 +4581,8 @@ vertical/square · remix (music retiming to length) · scene edit detection ·
 object/segment masking · auto tone mapping
 
 ### 7.7 Interchange and export
-Export presets and queue · H.264/HEVC/ProRes/DNx/AV1 · alpha/RGBA export · image
-sequences · audio-only · social presets · watch folders · EDL, AAF, ✅ XML (FCP7 `xmeml`,
+Export presets and queue · H.264/HEVC/ProRes/DNx/AV1 · ✅ alpha/RGBA export · ✅ image
+sequences · ✅ audio-only · social presets · watch folders · ✅ EDL (CMX 3600), AAF, ✅ XML (FCP7 `xmeml`,
 which is what Premiere imports and exports), ✅ FCPXML (which is what Final Cut Pro
 imports and exports, and is a different format entirely), ✅ **OpenTimelineIO
 (highest leverage — get this early, it unlocks round-tripping with every other NLE)**
@@ -5239,7 +5239,8 @@ is precisely the failure being guarded.
 
 **Not done.** Image sequences, audio-only stems, and EDL: the remaining holes in
 §7.7 that need no new dependency. AAF needs one and is a decision rather than a
-task.
+task. EDL is Phase 8m; image sequences and the sound alone are Phase 8n. Stems,
+a file per audio role, are Phase 8o.
 
 ---
 
@@ -5323,6 +5324,767 @@ outgoing clip and under the incoming one — a new operation in both render path
 which neither can currently do. The seven kinds here all reduce to an opacity, a
 transform or a mask, which is why they cost a table entry each.
 
-**Not done: transitions on the way out.** OTIO, FCPXML and Premiere carry
-transitions and this model still exports none of them, so a softness and a
-pacing are Zaro-only. Not a regression, but a wider gap than before.
+**Done since: transitions on the way out.** OTIO and Premiere's xmeml carried
+them within days, and FCPXML by the end of the month. Each writes the nearest
+blend the other tool knows, with the kind, pacing, direction and softness in
+this program's own namespace beside it, and each has a round-trip test. A fade
+has no second clip to join, so all three leave it out rather than write it as
+a join.
+
+### Phase 8l — scripting ✅
+
+Decision 2 said the command stack would become the scripting substrate, and this
+is that: a script reaches a project through the same commands a hand does. It
+talks JSON-RPC 2.0 to a catalogue of 48 methods in `script/` (`zaro::script`,
+Qt-free like core), either headless through `cutreel-script` against a project
+file, or live, over a local socket, to the project open in the editor. The
+decision and its rules are [ADR-015](adr/0015-scripting-is-a-json-protocol.md);
+this is what building it found.
+
+**The catalogue is the contract, and nothing behind it is.** `edit/Operations.h`
+has 87 operations and changes most weeks; publishing it would have frozen the
+part of the program that most needs to move. A method is a name, declared
+parameters, a result shape and the version it arrived in, and its handler builds
+commands from the operations, so a change to one is absorbed there rather than
+passed on to every script. `core/tests/script/contract.json` is the promised
+copy, and a test fails the moment the catalogue and it disagree.
+
+**A transaction was two undo steps when it mixed kinds of edit.** A script that
+imported a file and placed it, inside one transaction, got two steps back:
+`CommandStack::Group` joined what could merge and split at a command that could
+not, and a project edit cannot merge with a sequence edit, nor an edit to one
+sequence with an edit to another. A group now folds
+whatever it cannot merge into one `StepGroup`, so a transaction is one step
+whatever it holds.
+
+**Times are refused, not rounded.** A time between two of the sequence's frames
+is an error, because rounding a cut is a decision and the script is where it can
+be seen being made. The playhead follows the same rule: `editor.setPlayhead`
+refuses a frame off the sequence where the window's own `setPosition` would
+quietly clamp it.
+
+**A render is a job, and leaves nothing half made.** `render.start` copies the
+project and answers at once; progress and the end arrive as notifications while
+the script goes on calling. The render is written beside its target and moved
+over it only once complete, so a failed or cancelled one leaves no file that
+looks finished and takes nothing away, and it will not replace a file unless the
+call says `replace`. The library links no encoder: the host hands it the export
+dialog's renderer.
+
+**An action can be run when it asks nothing.** 47 of the 88 actions are marked
+`scriptable`: they open no dialog, menu or progress window, write no file the
+call did not name, and leave the undo history alone, which inside a transaction
+would take apart the script's own step. What one would have said in a message
+box comes back in the reply. The app test runs every scriptable action over the
+socket with a watch that closes and reports any window that comes up, so an
+action that grows a dialog later fails there rather than hanging a script, and a
+keymap test refuses the mark on any action whose label ends in an ellipsis.
+
+**Running it against the editor found what the tests had not.** The window began
+with its playhead as a time made with no rate, which is 24, and counts the
+playhead in the sequence's frames whatever rate it says. So nothing on screen
+was wrong, but a script on a 25 fps sequence was told the playhead was at 0@24
+until something moved it. The script tests' stand-in editor started at the
+sequence's rate, which is how they missed it; it now starts as the window did.
+
+**Not done: a language inside the editor.** An embedded interpreter waits for
+evidence that people want scripts that run in the app rather than beside it. It
+would be another way into the same catalogue, not a second contract.
+
+**Not done: the Linux socket has never been built.** It goes in the account's
+runtime folder rather than `/tmp`, which every account shares, and that branch
+has been written but only ever compiled out, on Windows.
+
+**Not done, by design: work per frame.** A round trip per call is nothing for
+an edit and far too much for every frame, so there are no per-frame callbacks.
+
+### Phase 8m — edit decision lists §7.7 ✅
+
+The last interchange format on the list that needs no new dependency, and the
+oldest: a CMX 3600 list of events, each naming a source, its in and out, and
+where it lands in the record. It is still the first thing a grading suite or an
+online conform asks for, because it describes a cut and nothing about how it
+looks, so there is nothing in it for two programs to disagree about.
+`io::writeEdl` and `io::readEdl` (`core/io/Edl.*`) are behind File ▸ Export ▸
+Export EDL… and File ▸ Import ▸ Import EDL….
+
+**A list holds one picture track.** It has one video channel and two for sound,
+so the export writes the picture track of the selected clip, or the first, with
+the sequence's first two sound tracks beside it. Several picture tracks are
+several lists, which is how a conform takes them anyway.
+
+**A dissolve starts at its edit, and this model's do not.** In a list the
+incoming event's record in is where the blend begins, and the outgoing shot
+plays on past its out point for the length of it. Here the cut sits inside the
+span. So a span is written the way a list must have it, the outgoing event
+ending where the blend starts and the incoming one beginning there, which puts
+the same picture on the screen; where the cut really was rides in a `* ZARO:`
+comment beside it, which every other reader steps over and this one uses to put
+the cut back. A centred dissolve comes back centred, at the same frames, from
+the same source frames.
+
+**A list never says its rate.** `FCM:` says drop frame or not and nothing else,
+and a list counted at 24 and read at 25 puts every cut after the first second in
+the wrong place with nothing in the file to show it. A list this program writes
+says its rate, size and start in a comment at the top; any other is read at a
+rate somebody picks, the open sequence's offered first. Asked, not guessed.
+
+**A picture and its linked sound are one event.** Written apart they are two
+shots that happen to line up, and nothing reading them has a reason to keep
+them together. Written as one `B` or `AA/V` event they come back linked.
+
+**Breaking it on purpose found a step that did nothing.** Eighteen deliberate
+breakages were all caught, but working out which ones the tests would miss
+turned up a reader step that folded a dissolve's first line into its second.
+That line holds the outgoing shot still for no frames, and an event of no
+length places nothing anyway, so the step was removed rather than tested.
+Writing down what nothing caught also added tests for a drop-frame list
+written with colons, a list that does not start on the hour, a wipe from
+another program, two events over one frame, and a reversed clip.
+
+**Found in passing.** The Premiere import said transitions do not cross, which
+stopped being true days after Phase 8k; it no longer says so.
+
+**Not done: a source's own timecode.** Source timecode is counted from the
+file's first frame, as every other format here counts it, because nothing reads
+the timecode a camera stamps into a file. A conform against camera originals
+needs it, and it would serve all four formats at once.
+
+**Not done: the rest of what a list can say.** An `M2` speed line from another
+program is not read, so speed is only what the two ranges say; a dissolve from
+black is read as a cut rather than a fade; markers as locator comments, sound
+tracks past the second, and reversed playback are not written.
+
+### Phase 8n — a picture per frame, and the sound alone §7.7 ✅
+
+The other two deliveries that need no new dependency. A grade, a VFX pull or a
+stills check wants the frames as pictures; a dub stage or a podcast wants the
+mix with no picture. The Deliver workspace has three new presets for them, PNG
+and TIFF sequences and WAV, and the command-line renderer and scripts get the
+sound alone for free.
+
+**What the file is follows its name.** `platform::ffmpeg::outputKindFor` says
+whether a path is a movie, a picture per frame or the sound alone, from the
+container the name chooses, and the encoder and the render loop both ask it.
+So every caller gets the same answer for the same file without being told: a
+script that renders `mix.wav` gets the sound, as the Deliver panel does.
+Asking the name rather than adding a flag is also what keeps the three from
+disagreeing, which a flag beside a path would make possible.
+
+**A picture needs a frame number in its name, and gets one from the
+timeline.** `still.png` is refused: FFmpeg's guess for it is the animated-PNG
+muxer, or one file written over once a frame, and neither is what anybody
+asking for a picture meant. The frames are numbered by where they sit in the
+sequence, so a range from the middle comes out under the numbers its frames
+have on the timeline, and the Deliver panel gives a sequence a folder of its
+own.
+
+**Sound alone draws nothing.** No picture is composited, so a WAV takes as long
+as the mix does, and it is never a copy of the source even when the cut is one
+untouched piece of a file. Copying the file would deliver the movie.
+
+**A picture file is full range.** A movie's Y'CbCr is limited range, and the
+converter is told so. A picture file is RGB, or for a JPEG full-range Y'CbCr,
+so the converter is told that instead. RGB ignores the flag, so a PNG cannot
+show whether it was set: breaking it on purpose left the PNG test passing, and
+a JPEG case was added that can tell. FFmpeg's old full-range "J" pixel formats
+are swapped for the current ones told they are full range, which is what
+FFmpeg asks for, and it no longer warns.
+
+**A stopped sequence leaves nothing behind.** A partial movie is removed when
+a render fails or is stopped, because it looks finished until somebody plays
+it. A sequence is every frame it could have written, and the folder it was
+given if the render made one, so the panel removes those.
+
+**Scripts cannot render a picture sequence.** A script's render writes beside
+its target and moves the finished file over it. A thousand frames cannot all
+be moved into place at once, so `render.start` refuses a name with a frame
+number in it, as `unsupported`. The contract is unchanged: the refusal is an
+error the contract already names.
+
+**Not done here: stems**, a file per audio role. They are Phase 8o.
+
+**Not done: more than 8 bits.** The encoder is handed 8-bit RGB, so a 16-bit
+PNG or a 10-bit DPX would be 8 bits padded out, which is why neither is
+offered. A wider path from the compositor to the encoder serves those and
+ProRes at once.
+
+### Phase 8o — stems §7.7 ✅
+
+A file per audio role, so that a dub stage gets dialogue, music, effects and
+ambience apart: for a version in another language, or a remix that keeps the
+dialogue as it is. The roles have been on every clip since Phase 6g. What was
+missing is a mix that leaves the other roles out, and a delivery that is
+several files.
+
+**A stem is the mix with the other roles left out, not a bus of its own.**
+`render::AudioGraph::setOnlyRole` skips every clip of another role. The clips
+that stay go through the same faders, pans, automation, crossfades and
+processing as in the full mix, so the stems add up to the mix. The exception
+is a track's compressor that hears more than one role: in each stem it reacts
+to less than it does to all of them together. That is what compressing before
+the split does on any console patched that way, and the panel says so.
+
+**Every clip is in exactly one stem.** Sound nobody gave a role gets a stem of
+its own, `unassigned`, rather than being left out: stems missing a piece of
+the mix are wrong in a way nobody hears until the dub. A nested clip with a
+role is that role, all of it, because somebody said what the nest is. A nest
+without one is looked inside, so the dialogue in a nested scene lands in the
+dialogue stem. A dissolve from one role into another fades each side against
+silence in its own stem, which is the mix's own split of it.
+
+**Which stems there are is worked out, not assumed.** `render::rolesHeard`
+lists the roles a range has sound of, by the rules the mix uses: muted tracks
+and disabled clips are left out, and a clip fading in across the start of the
+range counts. It lists dialogue, music, effects, ambience and then unassigned,
+the order a dub stage lays them out in, whatever tracks they are on.
+
+**One job per stem.** The Deliver panel's new WAV · stems preset, or the "A
+file per role" switch beside any WAV, queues a job for each role, named after
+the mix: `mix_dialogue.wav`, `mix_music.wav`. Each has its own progress and
+its own failure, and stopping halfway leaves the finished stems finished. The
+path line lists every file before anything renders, and the size estimate
+counts all of them.
+
+**A stem is never a copy.** A source file's packets hold every role it
+recorded, so a movie whose sound is a stem is mixed even where smart rendering
+would otherwise copy it. `cutreel-render --role dialogue` renders one stem from
+the command line.
+
+The core test builds a project meant to drop a clip between two stems or put
+it in both: a crossfade from dialogue into music, unsorted room tone, a nest
+with no role, and a nest called music with a voice inside it. The stems sum to
+the mix sample for sample. The app test renders the stems and the mix through
+the Deliver panel and decodes all of them, and the stems sum to the mix to
+within 24-bit rounding.
+
+**Stems from a script** came later, with transparency, in Phase 8s.
+
+**Not done: stems in one file.** Some facilities ask for one multichannel WAV,
+or a movie with a sound track per stem. That needs the encoder to write more
+than one sound stream.
+
+### Phase 8p — transparency, from the Deliver panel §7.7 ✅
+
+Phase 8j taught the encoder to keep the coverage, and nothing asked it to: the
+render had no way to say so, and neither did the Deliver panel. So a title, a
+lower third or a logo could be delivered over nothing only by a test. Now the
+request carries it, and so do a preset and a switch.
+
+**`RenderRequest::alpha` keeps the transparency**, and every caller of the
+render gets it: the Deliver panel, and `cutreel-render --alpha`. Where nothing
+covers the frame the file is clear, because the compositor has always started
+each frame from transparent black rather than from black.
+
+**Picture sequences hold it too.** PNG and TIFF have an alpha channel, so a
+sequence of either keeps one when asked. The encoder asks the codec for its
+best format for RGBA rather than for RGB. If what comes back has no alpha
+channel, it refuses: a JPEG sequence asked for transparency names `mjpeg` and
+says a PNG or TIFF sequence can. A movie in anything but ProRes is refused as
+before, naming its codec.
+
+**The colour is straight.** A white square at half coverage comes out white at
+alpha 128, not grey at 128 and not white at 188. The test reads those numbers
+back out of the PNG, because a premultiplied file darkens the edge of
+everything laid over it, and a gamma'd alpha thickens it.
+
+**A transparent picture is never a copy.** One untouched cut of a ProRes file
+is exactly what smart rendering copies, and its packets are opaque 4:2:2. The
+test renders that cut twice: copied without alpha, drawn with it.
+
+**In the panel,** a ProRes 4444 · MOV preset is the graphic delivery, and a
+"Keep transparency" switch does the same for ProRes in a MOV and for a PNG or
+TIFF sequence. It is off and unavailable for anything that cannot hold it, so
+the refusal is a message nobody should see from the panel. The bit depth reads
+"10-bit + alpha", and the smart render switch greys out with it. The app
+test renders ProRes 4444 and ProRes 422 from the two presets and checks that
+they are different files, the second the 4:2:2 it always was.
+
+**Transparency and stems from a script** came together, in one catalogue
+version, in Phase 8s.
+
+### Phase 8q — an opaque picture of a graphic is the graphic over black §7.7 ✅
+
+Found while delivering transparency in Phase 8p. The conversion to an opaque
+8-bit picture divided the colour by its coverage, as the transparent one has
+to. So where a graphic sat over nothing, an opaque export, a still and a
+thumbnail showed its colour at full strength: a half-transparent title came out
+solid, and the soft edge of every letter over nothing came out as hard as its
+middle. Footage covers the whole frame, so nothing with a picture under it was
+affected.
+
+**Opaque is over black.** `render::toDisplayRgb24` now leaves the colour as the
+premultiplied working space holds it, which is the picture over black: the same
+pixels the same graphic gives laid over a black solid. A half-covered white is
+the grey of linear 0.5, 180 in Rec.709, rather than 255. That is the reference,
+rather than the monitor, because it is what the compositor itself means by
+nothing.
+
+**The transparent form is unchanged**, and where a picture is solid the two
+still agree exactly. Where it is not they differ on purpose: one is straight,
+the other is over black.
+
+**Found here: the GPU program monitor was darker than the export.** Checked
+on screen while looking for the reference above: a frame of `wide_texture.mp4`
+measured a median of 68 on the monitor against 130 in its export, and an opaque
+linear-0.5 grey 128 against 180. That is what the linear working space looks
+like on a screen without the display curve. Fixed in Phase 8r.
+
+### Phase 8r — the monitor shows what the file will hold §7.3 ✅
+
+The program monitor composites in linear float and presents into a float
+buffer, `RGBA16F`, so as to stay linear to the end. Qt puts that buffer in the
+window as it is: its documentation promises no conversion, and none happens.
+A screen shows the values it is given, so it was shown linear light as if it
+were display values, and every frame looked darker than its export. Mid-greys
+were crushed, and a grade judged on the monitor was judged against a picture
+nobody was going to get.
+
+**The present pass encodes for a screen.** `GpuCompositor::setPresentTransfer`
+names the curve to present through, and the monitor sets it every frame from
+the sequence's output, as it already set the highlight knee. After the rolloff,
+the shader takes the picture over black and encodes it through that curve, so
+the screen gets the numbers the file will hold. Left unset, the default, the
+present stays linear, which is what a readback compared against the CPU
+compositor wants, so the golden tests that read it back are unchanged.
+
+**Every output curve, checked against the encoder.** A sequence can be delivered
+through any curve the program knows, log and HDR included, so `curveFromLinear`
+in the shader ports all ten of `render::fromLinearScalar`. A GPU test presents
+a ramp and a half-covered white through each one and compares the result with
+`render::toDisplayRgb24`, the encoder's own 8-bit result. Each is within 1 of
+255.
+
+On screen afterwards, measured from the window, the footage frame's median is
+130 on the monitor and 130 in the export, and the grey is 180 on both. An app
+test grabs the monitor over a full-frame linear-0.5 grey and requires the
+encoder's number.
+
+**Why nobody saw it.** `--selftest --capture` and the app tests read the
+monitor's buffer, which is the frame before the screen, and the checks on it
+compare one picture with another rather than against the file. A frame that is
+uniformly too dark passes every "brighter than", "changed" and "lit" check
+there is.
+
+### Phase 8s — stems and transparency from a script, catalogue 1.4 ✅
+
+The two deliveries a script could not ask for. `render.start` takes `role`,
+which renders one role's sound alone, and `alpha`, which keeps the
+transparency. `RenderSpec` carries both to the host's renderer, which hands
+them to the same `RenderRequest` fields the Deliver panel and `cutreel-render`
+use. So a stem from a script is the stem the panel makes.
+
+**A name that is not a role is refused, and so is a stem with no sound.**
+"speech" fails as invalid params with the five roles listed, rather than
+rendering the whole mix under a stem's name. `"audio": false` with a role
+fails the same way. Transparency asked of a file that cannot hold it is
+checked where it can be: the job fails when the encoder opens, naming the
+codec, because the library links no encoder and only the encoder knows what a
+codec carries.
+
+**A parameter can now say when it arrived.** Until this version the catalogue
+only ever grew by whole methods, so a method's `since` was enough. `role` and
+`alpha` are the first parameters added to a method that already existed, and a
+1.3 editor refuses them as unknown. `ParamSpec` carries a version, and
+`api.methods` gives a parameter its own `since` only where it is later than its
+method's. The contract changed in that one method and the version number, and
+in nothing else.
+
+Through the real tool, on a project with a line of dialogue and a music bed:
+the dialogue stem is silent for the five seconds of music and the music stem
+for the ten of dialogue. A transparent ProRes is written as ProRes with alpha.
+An MP4 with transparency fails naming `libx264` and leaves nothing behind. The
+Python client's README example, four stems and a transparent title, was run as
+written.
+
+### Phase 8t — the scopes and the thumbnail read through the delivery §7.3 ✅
+
+After 8r the monitor showed the programme as the file has it, rolled off and
+encoded on the delivery's curve. The two other pictures of the programme did
+not. The scopes and the Audio workspace's thumbnail are drawn on the CPU from
+one composite, and both encoded on BT.709 whatever the delivery said and
+clipped where it rolled off. On a BT.709 delivery with no rolloff, the default,
+that is the same thing, which is why it went unnoticed. On any other delivery
+the scope read a number the file did not hold. ADR-010 says the scopes
+measure what is going out, and `Sequence::Output` says it is what they are
+drawn against, so this was a bug rather than a choice.
+
+**The same two steps, in the same order, once for both.** The window rolls
+off the composite at the delivery's knee, then gives the delivery's curve to
+the measurement and to the thumbnail's encode. The source monitor and the
+bin's thumbnails are left on BT.709: they show a file rather than the
+programme, through a one-clip sequence at the default delivery, and they
+agree with each other.
+
+An app test delivers on Gamma 2.8 with a knee of 0.25 over a full-frame
+linear-0.5 grey. That is 0.4375 after the rolloff, which the file holds as
+190. The scope's peak and the thumbnail both read 190. The numbers are picked
+so that each way of getting it wrong lands somewhere of its own: 199 without
+the rolloff, 168 on BT.709, and 180, what both showed before, with neither.
+Each of the three steps taken out on its own was caught.
+
+### Phase 8u — more than 8 bits, from the working space to the file §7.7 ✅
+
+8n left this open: the encoder was handed 8-bit RGB, so a 16-bit PNG or a
+10-bit DPX would have been 8 bits padded out. Looking at it found the gap was
+wider than that note said. The compositor works in float on both paths, and
+the GPU's target and its readback are RGBA32F, so the working space reaches
+the encoder whole. The only 8-bit step was the encoder's own conversion. So
+every ProRes this program wrote said 10 bits and held 8 of picture, and the
+Deliver panel's "10-bit" for ProRes was a description of the container rather
+than of the picture. Its "10-bit" for H.265 was not true at all: H.265 went
+out as 4:2:0 at 8 bits, like H.264.
+
+**One encode at two depths.** `render::toDisplayRgb48` and `toDisplayRgba64`
+are the 8-bit forms at 16 bits a channel, from the same template, so a 16-bit
+value is the 8-bit one measured on a finer rule. They agree to the nearest
+8-bit step, and the core tests hold them to it with and without coverage. On
+a slow ramp, a hundredth of the range in linear light, 8 bits gives 4 steps
+and 16 bits gives 776.
+
+**Deep whenever the file is.** The encoder feeds its conversion 16 bits
+whenever the pixel format it opened holds more than 8, whatever was asked.
+So ProRes is now 10 bits of picture without anybody choosing it: on a slow
+grey ramp its luma has 95 steps where it had 28.
+
+**A depth is asked for, and refused when the file cannot hold it.**
+`RenderRequest::bitDepth` (zero for the file's own) reaches
+`EncodeSettings::bitDepth`. PNG and TIFF take 8 or 16; H.264 and H.265 take 8,
+or 10 or 12 where x264 or x265 was built for it; ProRes is 10 and only 10.
+Anything else is refused when the encoder opens, never padded out or quietly
+lowered. That is the same rule as for alpha: a 16-bit file of an 8-bit picture
+looks like it worked. One function, `pictureFormatFor`, decides both the
+format the encoder opens with and what `pictureDepthsFor` says can be had. So
+a depth offered is a depth that opens. On this machine x264 is built for 8 and
+10 bits and x265 for 8 only, which the media tests print rather than require.
+
+**A copy keeps the promise or does not happen.** A depth asked for is a
+promise about the picture, so `SmartRenderTarget::bitDepth` must match the
+file's for a copy to go ahead. A project does not keep a file's pixel format,
+so after it is opened again the depth is not known, and not known is refused.
+No depth asked for is not compared, so an existing project's smart render is
+unchanged. The Deliver panel asks for zero whenever the depth chosen is the
+file's own, for the same reason.
+
+**The panel says what the encoder says.** The Bit depth field is the
+encoder's answer for the file, codec and coverage now chosen, rather than a
+word in the preset. It is a menu where there is more than one depth: 8 or 16
+for PNG and TIFF, 8 or 10 for an H.264 here. Elsewhere it states the one
+depth, such as "10-bit + alpha" for ProRes 4444. The H.265 preset starts at
+10 bits where x265 can write them, and says 8 where it cannot. H.264's 10-bit
+entry says, in its tooltip, that few phones and no web browser play High 10.
+`cutreel-render` takes `--bit-depth`.
+
+The media tests read the files back rather than trusting the encoder's word.
+Qt reads the 16-bit PNG as 16 bits a channel, with values off the 8-bit rule
+(not multiples of 257). The TIFF's header says 16 bits a sample. ProRes
+decodes to 10-bit luma with the steps above. With the 16-bit feed turned off,
+the PNG and ProRes tests fail at 28 steps each.
+
+**Not done: a script cannot ask for a depth.** `render.start` would need a
+`bitDepth` parameter, which is a catalogue change with its own `since`, as
+`role` and `alpha` were in 1.4. (Done in 8x, catalogue 1.5.)
+
+**Not done: DPX, and 10 or 12 bits in a picture file.** A picture sequence is
+8 or 16 bits. A 10-bit DPX is a planar 10-bit RGB format, which the best-format
+search never picks from a 16-bit source. It is the next thing to ask for if a
+facility wants DPX.
+
+**Not done: importing deep pictures deeply.** The decoder's pixel formats stop
+at 10-bit Y'CbCr and 8-bit RGB, and anything else is converted on the way in.
+So a 16-bit PNG brought back in becomes 10-bit 4:2:0: still deeper than 8, but
+not what the file holds. That is a decoder change, not a delivery one.
+
+### Phase 8v — an export three and a half times faster on Windows §7.7 ✅
+
+The showcase captures in December found exports slow: the 32-second showreel
+(four 1080p clips, three titles, H.264) took four minutes, with a screen
+recording running. Timed again with nothing else running, `cutreel-render` took
+4 min 20 s on a four-core i7-7700, about 3 frames a second. Timing each stage
+of the export loop found that the encoder was not the problem. Converting the
+finished frame to 8 bits for it took 100 ms a frame on a plain clip and 260 ms
+under a title, against 5 ms for the scale to Y'CbCr. x264 kept up on its own
+threads. Now the same render takes 1 min 15 s, and every frame of it decodes
+bit-identical to the old file.
+
+**The release build inlines on Windows.** CMake's RelWithDebInfo for MSVC is
+`/O2 /Ob1`, and `/Ob1` inlines only what is marked `inline`. So a one-line
+helper in an anonymous namespace stayed a call, and the 8-bit conversion's
+loop made about ten calls a pixel. The Windows package is built this way, so
+every Windows user had it. The root CMakeLists now swaps `/Ob1` for `/Ob2`.
+GCC and Clang already inline at `-O2`, so Linux and macOS lose nothing they
+had.
+
+**The transfer table is looked up without a branch.** Inlining alone took the
+conversion only from about 60 ms to 50. The machine code showed why:
+- each `std::clamp` stored its value to memory, because it returns a reference;
+- the `size_t` index came from a branchy unsigned conversion;
+- a test at the top of the table mispredicted along the edges of a white title;
+- `std::lround` was a call into the C runtime, three times a pixel.
+
+The lookup now clamps with two selects that compile to SSE `max` and `min`,
+indexes with a 32-bit integer, and keeps a copy of the top entry one past the
+end so 1.0 needs no test. Rounding is a half added and truncated, which is the
+same as `lround` for values that cannot be negative. The same table turns every
+decoded frame into linear light on the way in, so compositing got faster too:
+from 75 ms to 52 ms a frame on a plain clip.
+
+**A title is drawn once while it stands still.** Every frame, each title had
+the font engine paint a frame-sized mask, which was then copied and coloured a
+pixel at a time. That was 38 ms of a title frame's 50, and a title stands
+still for nearly all of the time it is on screen. `render::TextLayer` keeps the
+drawn picture with what it was drawn from: the graphic, with the reveal
+already cut into its text, plus the frame size and the font engine. When the
+next frame asks for the same thing, it gets the same picture back. A
+typewriter reveal is drawn again only when it shows another character. The
+layer owns its buffer, so nothing else can write over a picture it is keeping.
+Both graphs use it, for each side of a transition and for the caption. So the
+monitor's playback over a still title skips the drawing as well, where 38 ms
+was most of a frame's 40 ms at 25 fps. The core tests check that an unchanged
+title is not drawn again, that any change to it is, that a failed draw is not
+kept, and that an edited title shows on the next frame.
+
+**Not done: more than one thread for the picture.** The export loop composites
+and converts on one thread while x264 uses the rest of the machine. A frame
+still spends about 57 ms compositing and 27 ms converting, and both are
+independent row by row. Splitting them across cores is the next large gain.
+It would be the first threading in `core/`, which is why it is a decision and
+not a tweak.
+
+**Not done: the conversion still depends on the picture.** A sunset frame takes
+about twice as long as a dark fractal one, 51 ms against 26. A flat frame and
+the same frame with each row sorted both take the short time, so it is the
+order of the values, not the values. The likeliest cause is the table: a
+sunset's values spread over all 16 KB of it, and the frame streaming past
+pushes it out of the L1 cache. An 8-bit output could use a table of output
+codes instead. A 16-bit one needs the interpolation.
+
+**Not measured: Linux and macOS.** The `/Ob2` change is Windows-only. The loop
+rewrite and the title layer apply everywhere, but how much they gain there has
+not been timed.
+
+### Phase 8w — the picture on every core, into memory it already has §7.7 ✅
+
+8v left the picture on one thread. Spreading its loops across the four cores
+was expected to be the next large gain, and on its own it was not: the
+showreel went from 75 s to 67 s. Converting a decoded frame to linear light
+took 22 ms on four cores where one had taken 29. The arithmetic had been split
+and the time had not, so the time was not in the arithmetic.
+
+**A decoded frame goes into the memory of the last one.** Each frame was
+converted into a new 33 MB image, which went into the frame cache, and the
+oldest frame went out of it. On Windows a block that size comes from the
+system when it is allocated and goes back when it is freed. So every frame
+paid for thousands of page faults on its first write, which the kernel serves
+largely one at a time, and every eviction paid to give the memory back.
+`FrameCache` now keeps the last frame it evicts, one frame beyond its budget,
+and `takeSpare` hands it to `ProjectMediaSource` to decode into. `clear`
+gives it back. On its own that took the showreel only to 68 s, because the
+work was still on one core. Together with the threading it took it to 42 s.
+
+**`parallelRows`, in `core/`.** The rows of a loop are handed out in pieces,
+four a thread, to a pool of one thread fewer than the machine has cores. The
+calling thread does pieces too. The pool is the first code in `core/` to start
+threads: it links `Threads::Threads` and is never destroyed, so a render
+thread still running as the program exits cannot reach a pool whose threads
+have gone. Work under about 16,000 pixels a piece stays on the calling thread,
+as does a call made from inside a piece, so a test's 64-pixel frame never
+meets the pool. Five loops use it: both input conversions, the 8-bit and
+16-bit output conversion, and both of the compositor's drawing loops. Each row
+is computed exactly as before, and none reads what another writes. So
+splitting cannot change a pixel. The showreel's 800 frames decode identical to
+the file made before 8v, and its sound to the same checksum.
+
+Per 1080p frame with x264 taken out of it, the conversion in went from 22 ms
+to 9, laying a clip over the frame from 11 to 5, and the cache's eviction
+from 3.4 to nothing. With H.264 the showreel renders in 42 s, against 75 s
+after 8v and 4 min 20 s before it. x264 alone takes 15 s to encode the same
+frames on this machine, so the encoder is now about a third of the time.
+
+The core tests hold the pool to its promises:
+- every row is done exactly once, for counts from 1 to 2161 and pieces of 1 to
+  100 rows;
+- small work stays on the calling thread;
+- a call from inside a piece runs in place;
+- six threads splitting work at once each get all of their own rows;
+- a throw on the calling thread comes back to the caller.
+
+A 1920-wide frame split into pieces matches the same rows done one at a time,
+both converted to 8 bits and transformed over a background. The frame cache's
+test checks that the spare is the evicted frame's own memory, given back once,
+and let go of by `clear`.
+
+**Not done: the encoder's conversion, the clear, and the drawing of titles.**
+The Y'CbCr scale (`sws_scale`, about 5 ms) runs on one thread, and so do the
+frame's clear (3 ms) and a title's colouring. They are next if a profile says
+so.
+
+**Not done: the other per-pixel loops.** These do not use the pool yet: the
+effect stack's filters, the highlight tone map, and the row loop in the GPU
+compositor. Nor do the scopes, which add into shared counts and would need a
+count per piece, summed afterwards.
+
+**Not measured: Linux and macOS.** Both allocators give large blocks back to
+the system as Windows does, so the spare should help there too. That is a
+reason to measure, not a measurement.
+
+### Phase 8x — a depth from a script, catalogue 1.5 ✅
+
+8u gave the Deliver panel and `cutreel-render` a depth to ask for, and left a
+script without one. `render.start` now takes `bitDepth`, bits a channel for
+the picture, with zero or nothing for the file's own. `RenderSpec` carries it
+to the host's renderer, which sets the same `RenderRequest::bitDepth` the
+panel and the tool set. The app's script server and `cutreel-script` share
+that renderer, so both have it.
+
+**Refused in two places, as alpha is.** A depth no picture is written at, such
+as 9 or 24, is refused as invalid params before anything is queued: that is
+vocabulary, and the session can tell. Whether the file's codec can hold a
+real depth is the encoder's to say, and the script library links no encoder.
+So 16 bits asked of an MP4 fails the job when it opens, with the encoder's own
+message naming libx264. Nothing is left behind.
+
+**The contract changes in `render.start` and the version, and nothing else.**
+`bitDepth` is the third parameter added to a method that already existed, so
+`api.methods` gives it a `since` of 1.5. The checked-in contract is refreshed
+to match, and the Python client's `render` passes it through like any other
+option.
+
+Tests: the renderer is handed 16 and 10 as asked, and zero when not asked. 9,
+24, 1 and -8 are refused before anything is queued, and nothing reaches the
+renderer. `api.methods` says `bitDepth` is 1.5. The headless render test asks
+the tool's real renderer for a 16-bit MP4, which fails naming libx264 and
+leaves no file. Had the depth not been handed on, that render would have
+succeeded at 8 bits.
+
+Docs: ADR-0015 (`bitDepth` beside `role` and `alpha`), and the Python client's
+README and `render` docstring.
+
+### Phase 8y — what the program is made of, from its own menu ✅
+
+**Help ▸ Third-Party Licences.** A window lists every component of the build:
+CutReel itself, what ships inside the binaries, what ships on Windows only,
+the code inside Qt, and what is used only to build. Each shows its version
+and licence. Choosing one shows its link, a link to each licence's standard
+text, what it does here, its copyright lines, and the full text of its
+licence. For FFmpeg and Qt the window also asks the library in use: FFmpeg's
+version, its licence and the external libraries it was built with, and Qt's
+version. On Linux and macOS those are the distribution's and Homebrew's
+builds, which the notice cannot know. A nonfree FFmpeg would be called out as
+impossible to distribute.
+
+Nothing in the window is a second copy. The list is `THIRD-PARTY.md`'s tables,
+read by `ui::thirdPartyEntries`, which finds tables by their Component column
+and columns by name. The texts are `licenses/` and `LICENSE`, compiled in as
+`<zaro/Licences.h>`. Both that header and `<zaro/Notices.h>` are now char
+arrays made by `cmake/EmbedText.cmake`. The notice outgrew the 16 KB MSVC
+allows a string literal, and GPL-3.0's text alone is 35 KB. A core test reads
+the real notice and fails if a row names a licence file the program does not
+carry.
+
+**The notice was checked against what ships, and corrected.**
+- **Qt's modules:** Qt was listed as Widgets, Gui and ShaderTools. It is Core,
+  Gui, Widgets, Network and Svg. Shader Tools only compiles the shaders at
+  build time and moved to the build-only table.
+- **Code inside Qt:** Qt compiles about forty components into the libraries
+  and plugins CutReel deploys, among them PCRE2, FreeType, HarfBuzz, libpng,
+  libjpeg-turbo, md4c, double-conversion and the Unicode data. They are
+  under MIT, BSD, Zlib, FTL, IJG and similar licences, and most ask for their
+  notice in a binary release. None were listed. `scripts/qt_attributions.py`
+  now writes the "Inside Qt" section from the SBOM Qt installs beside itself:
+  each component, its version, its licence, which module holds it, its
+  copyright lines, and the texts of the licences Qt names with a
+  `LicenseRef-`. Re-run it when Qt changes.
+- **Windows-only files:** the Visual C++ runtime and `d3dcompiler_47.dll`,
+  both Microsoft's redistributables, are now listed.
+
+**The Windows installer carries less.** A trial install turned up five files
+that nothing loads and the notice did not list:
+- `pkgconf-8.dll`, a host tool that shares `bin/` with the target here;
+- `opengl32sw.dll`, Qt's software OpenGL, 20 MB of Mesa and LLVM, when
+  CutReel draws with Direct3D 11 and never makes an OpenGL context;
+- `dxcompiler.dll` and `dxil.dll`, Direct3D 12's shader compiler, with no
+  D3D12 path to use them;
+- `vc_redist.x64.exe`, beside the runtime DLLs already installed.
+
+`windeployqt` adds the last four whenever the compiler's environment is set,
+as it is in CI. So released installers very likely shipped them. They are left
+out now (`--no-opengl-sw --no-system-dxc-compiler --no-compiler-runtime`, and
+a filter on the vcpkg DLLs). The installed tree's tools start with nothing else
+on PATH, and the installed app's `--selftest` renders.
+
+The media tests check FFmpeg's own account of itself on every platform: a GPL
+build, with libx264, not nonfree. The app test opens the window from the real
+menu bar and reads FFmpeg's and HarfBuzz's entries.
+
+**Later: Linux and macOS packages list what they bundle.** The `.deb` and
+`.dmg` carry every library the distribution's or Homebrew's FFmpeg, SDL2 and
+(on macOS) Qt link; on Ubuntu 24.04 that is several dozen. Done in a commit of
+its own after this phase. At install time, after the libraries are copied in,
+`cmake/InstallBundledNotices.cmake.in` runs `scripts/bundled_notices.py`.
+- **Linux:** for each library in lib/cutreel, dpkg names the package. Its
+  `/usr/share/doc/<package>/copyright` is copied into
+  `licenses/bundled/`, its licences are read from the copyright file where it
+  is machine-readable, and its source is linked: the source package at the
+  installed version, on Launchpad (or sources.debian.org).
+- **macOS:** for each library in Contents/Frameworks, the keg it came from in
+  Homebrew's Cellar names the formula. The keg's LICENSE, COPYING and similar
+  files are copied, with the formula's declared SPDX licence and its source
+  archive. This runs before RepairMacBundle, which now always re-signs the
+  outer bundle, because a file added to Contents/Resources breaks its seal.
+
+Both write `BUNDLED.md`, a table in THIRD-PARTY.md's own format plus a Source
+column. The Third-Party Licences window reads it from beside the executable,
+with its texts from disk, and lists it as a group of its own. Qt's own
+libraries are skipped, since the notice lists them. A file no package owns is
+listed as not identified, with a warning on the CI run; `--strict` makes that
+an error. CI checks that both packages have the file, and a new `scripts` job
+runs `scripts/tests` against faked dpkg and Homebrew answers. None of this
+could be run here (Windows); the first real answers were CI's, at 9e0a702.
+On macOS, 29 formulae and nothing unidentified, and the re-signed bundle
+verifies. On Ubuntu 24.04, 103 packages and six files no package owns, all
+ICU 73.2, as expected: Qt's Linux binaries carry it in their own lib/ beside
+Qt Core. ICU is now in THIRD-PARTY.md, under "On Linux and macOS", with its
+licence file as ICU publishes it in `licenses/ICU.txt` (`icu4c/LICENSE` at
+`release-73-2`): Unicode's terms, and those of the dictionaries and code it
+includes. The script counts an ICU 73 nobody owns as listed there and says so
+on the packaging step. Any other ICU is still not identified, so a Qt upgrade
+that changes it is noticed rather than covered by a notice for another
+version. `spdxIdentifiers` now knows `ICU` as an identifier, and a component
+that names its own full text is held to that text rather than to each
+identifier's standard one, as the licences window shows it.
+
+**Later: the standard licence texts for the code inside Qt.** Done in a
+commit of its own, after this phase. Sixteen texts, MIT, the BSDs, CC0, FTL,
+IJG, libpng's two, MPL-2.0, Unicode-3.0, X11, the HPNDs, Imlib2 and Zlib, are in
+`licenses/spdx/`, copied verbatim from the SPDX License List data at v3.29.0.
+GPL-2.0-only and Apache-2.0 already had theirs. CMake now embeds `licenses/`
+recursively, each file by its path under it. Choosing a component inside Qt
+shows its copyright lines and then each of its licences' texts; a licence with
+no SPDX identifier shows the notice's quotation of it (`ui::quotedLicences`).
+`ui::standardTextFile` maps an identifier to its file. A core test checks that
+every licence named for something the binaries carry has its words in the
+program, and `scripts/qt_attributions.py` names any that are missing, with
+where to get them, after a Qt upgrade.
+
+**Later: a source archive per release.** GPL-3.0 §6 asks that the complete
+corresponding source be offered too: FFmpeg, x264, x265, Qt and the rest, at
+the versions shipped, with the patches vcpkg applies. The notice pointed at
+each project's own site, which §6(d) allows only with clear directions, and
+which keeps the releaser answerable if a site stops offering that version.
+Done in a commit of its own after this phase: the release workflow's Windows
+job now attaches `CutReel-<version>-third-party-source.tar`, written by
+`scripts/release_sources.py`. It holds every vcpkg port the build installed,
+its portfile, patches and scripts read from vcpkg's git history at the
+installed version; the upstream source archive of each port that ships a
+library or headers; and Qt's qtbase, qtsvg and qttranslations sources.
+Everything is checked: each port file against the SHA-256 in vcpkg's SBOM of
+the build (`share/<port>/vcpkg.spdx.json`), each source against the SHA-512
+its port pins, each Qt archive against the `.sha256` Qt publishes. Any
+mismatch fails the job. It also carries the SBOMs, `vcpkg.json`, a README on
+rebuilding, and SHA256SUMS. A cached build has downloaded nothing, so the
+job runs `vcpkg install --only-downloads` into a scratch root first. About
+95 MB. Checked here against the local build: all 14 ports' files match, all
+six sources are found. The Qt download and the workflow step itself run for
+the first time at the next tag. The Linux and macOS packages' distribution
+and Homebrew libraries are not covered.

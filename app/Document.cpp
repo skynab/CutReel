@@ -4,6 +4,8 @@
 #include <system_error>
 #include <utility>
 
+#include "zaro/platform/ffmpeg/FFmpegMedia.h"
+
 namespace zaro::app {
 
 bool Document::lockingEnabled() noexcept {
@@ -19,6 +21,7 @@ Result<Document::Opened> Document::read(const std::string& path, Sharing sharing
     if (!loaded) {
         return loaded.error();
     }
+    platform::ffmpeg::catchUpSavedProbes(loaded->project);
     if (loaded->project.findSequence(loaded->project.activeSequence()) == nullptr) {
         return Error{ErrorCode::InvalidData, "that project has no active sequence"};
     }

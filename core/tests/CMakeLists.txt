@@ -9,6 +9,7 @@ add_executable(zaro_core_tests
     model/test_animation.cpp
     model/test_clip_kind.cpp
     model/test_media_search.cpp
+    model/test_picture_change.cpp
     model/test_pinning.cpp
     model/test_responsive.cpp
     model/test_track.cpp
@@ -30,6 +31,7 @@ add_executable(zaro_core_tests
     io/test_versions.cpp
     io/test_templates.cpp
     io/test_cube_lut.cpp
+    io/test_edl.cpp
     io/test_finalcut.cpp
     io/test_otio.cpp
     io/test_premiere.cpp
@@ -38,14 +40,23 @@ add_executable(zaro_core_tests
     io/test_project_io.cpp
     io/test_saving.cpp
     io/test_proxies.cpp
+    media/test_pixel_aspect.cpp
+    media/test_rotation.cpp
     media/test_waveform.cpp
+    ui/test_clip_drag.cpp
+    ui/test_drop_placement.cpp
     ui/test_keymap.cpp
+    ui/test_third_party.cpp
+    ui/test_time_left.cpp
+    ui/test_timeline_drags.cpp
     ui/test_timeline_layout.cpp
+    script/test_session.cpp
     playback/test_transport.cpp
     playback/test_ring_buffer.cpp
     playback/test_scheduler.cpp
     render/test_color_pipeline.cpp
     render/test_frame_cache.cpp
+    render/test_half_image.cpp
     render/test_compositing.cpp
     render/test_bake_lut.cpp
     render/test_compare.cpp
@@ -72,17 +83,28 @@ add_executable(zaro_core_tests
     render/test_grade.cpp
     render/test_qualifier.cpp
     render/test_scopes.cpp
+    render/test_resample.cpp
     render/test_shapes.cpp
     render/test_text.cpp
+    render/test_parallel.cpp
     render/test_audio_graph.cpp
     render/test_audio_processing.cpp
     render/test_loudness.cpp
 )
 
+# The script tests read replies the way a script would, so they parse JSON
+# themselves; see script/CMakeLists.txt for why the target is looked up again.
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    find_package(nlohmann_json 3.11 REQUIRED)
+endif()
+
 target_link_libraries(zaro_core_tests
     PRIVATE
         zaro::core
         zaro::ui_core
+        zaro::notices
+        zaro::script
+        nlohmann_json::nlohmann_json
         zaro::warnings
         Catch2::Catch2WithMain
 )
@@ -101,7 +123,10 @@ target_include_directories(zaro_core_tests PRIVATE
 
 # Somewhere for the serialization tests to write a file.
 target_compile_definitions(zaro_core_tests PRIVATE
-    ZARO_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    ZARO_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    # The checked-in copy of the scripting contract, which the contract test
+    # compares the catalogue against.
+    ZARO_SCRIPT_CONTRACT="${CMAKE_CURRENT_SOURCE_DIR}/script/contract.json")
 
 # "~[.]" excludes Catch2's hidden tests -- the benchmarks. They are meant to be
 # run deliberately: the 1080p ones take minutes under a sanitizer, which is long

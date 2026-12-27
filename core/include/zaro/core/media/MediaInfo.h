@@ -6,7 +6,9 @@
 #include <vector>
 
 #include "zaro/core/media/ColorInfo.h"
+#include "zaro/core/media/PixelAspect.h"
 #include "zaro/core/media/PixelFormat.h"
+#include "zaro/core/media/Rotation.h"
 #include "zaro/core/time/RationalTime.h"
 #include "zaro/core/time/TimeRange.h"
 #include "zaro/core/time/Timecode.h"
@@ -72,6 +74,24 @@ struct VideoStreamInfo {
     [[nodiscard]] time::RationalTime durationInFrames() const {
         return time::RationalTime::fromSeconds(duration, frameRate);
     }
+
+    /// The picture's size in square pixels and the right way up: what it is
+    /// drawn at, and what a sequence made for it should be. `width` and
+    /// `height` are what the file stores, which is not the shape of the
+    /// picture for anamorphic footage -- HDV's 1440x1080 is a 1920x1080
+    /// picture -- nor for a phone's portrait video, stored sideways with
+    /// `rotationDegrees` saying so. See squarePixelWidth and quarterTurn.
+    [[nodiscard]] std::int32_t displayWidth() const {
+        return isSideways(rotationDegrees) ? height : squarePixelWidth(width, pixelAspect);
+    }
+    [[nodiscard]] std::int32_t displayHeight() const {
+        return isSideways(rotationDegrees) ? squarePixelWidth(width, pixelAspect) : height;
+    }
+    /// The picture as it is seen and the turn that stands it up: what a proxy
+    /// of this stream is shown as.
+    [[nodiscard]] PictureShape shape() const {
+        return {displayWidth(), displayHeight(), quarterTurn(rotationDegrees)};
+    }
 };
 
 struct AudioStreamInfo {
@@ -85,11 +105,22 @@ struct AudioStreamInfo {
     std::int64_t sampleCountHint{0};
 };
 
+/// Which facts a probe records, so that one saved by a build that recorded
+/// fewer can be told from one that had nothing more to record. Pixel aspect and
+/// rotation are written only when they are not square and upright, so without
+/// this a project saved before they were kept says every clip is both.
+///
+/// 1: before pixel aspect and rotation were kept. 2: with them.
+inline constexpr std::int32_t kProbeRevision = 2;
+
 struct MediaInfo {
     std::string path;
     std::string formatName;
     time::Rational duration{0, 1};
     std::int64_t bitRate{0};
+    /// What this probe records (see kProbeRevision). A probe made now records
+    /// everything; one read back from a project file says what it had.
+    std::int32_t revision{kProbeRevision};
 
     std::vector<VideoStreamInfo> videoStreams;
     std::vector<AudioStreamInfo> audioStreams;

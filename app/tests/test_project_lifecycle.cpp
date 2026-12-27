@@ -4,31 +4,50 @@
 // for what is shared and why.
 
 #include <QComboBox>
+#include <QDockWidget>
+#include <QDoubleSpinBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QLabel>
 #include <QList>
+#include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPoint>
 #include <QPushButton>
+#include <QStringList>
 #include <QThread>
 #include <QUrl>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include "zaro/core/edit/Operations.h"
+#include "zaro/core/render/AudioGraph.h"
+#include "zaro/core/render/ColorPipeline.h"
+#include "zaro/core/render/ToneMap.h"
+#include "zaro/platform/ffmpeg/FFmpegMedia.h"
 
 #include "../AudioStrip.h"
 #include "../FrameGrab.h"
 #include "DeliverPanel.h"
 #include "EffectControls.h"
+#include "FrameThumb.h"
 #include "GuiFixture.h"
 #include "Hotkeys.h"
 #include "MixerPanel.h"
 #include "ProgramMonitor.h"
 #include "ProjectBin.h"
+#include "ScopesPanel.h"
+#include "SourceMonitor.h"
 #include "TimelineWidget.h"
 
 // The suite was written inside main(), which had this at file scope; the
@@ -111,6 +130,533 @@ TEST_CASE("The Deliver panel renders a file", "[gui]") {
     zaro::app::testing::discard(deliverRoot);
     window.setWorkspace("Edit");
     QApplication::processEvents();
+}
+
+// The two deliveries that are not movies: a picture per frame for a grade or
+// a VFX pull, and the mix alone for a dub stage. Through the panel rather than
+// the renderer, because the panel is what decides the folder, the numbering
+// and that a picture sequence carries no sound.
+TEST_CASE("The Deliver panel renders a picture sequence and the sound alone", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const std::filesystem::path deliverRoot =
+        std::filesystem::temp_directory_path() / "zaro-selftest-deliver-kinds";
+    zaro::app::testing::discard(deliverRoot);
+    std::filesystem::create_directories(deliverRoot);
+
+    app::DeliverPanel* deliver = window.deliver();
+    auto* clearFinished = deliver->findChild<QPushButton*>("deliver-clear");
+    REQUIRE(clearFinished != nullptr);
+    // Another test's finished job would count as one of these.
+    clearFinished->click();
+    window.setWorkspace("Deliver");
+    QApplication::processEvents();
+
+    const std::int64_t frames = window.sequence()->duration().frames();
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "frames");
+    if (!deliver->choosePreset("PNG · sequence")) {
+        zaro::app::testing::failf("there is no PNG sequence preset\n");
+    }
+    deliver->queueCurrent();
+
+    // Stopped part way, a sequence leaves none of its frames behind, nor the
+    // folder it was given: half a sequence looks delivered until somebody
+    // counts it.
+    const std::filesystem::path pictures = deliverRoot / "frames";
+    deliver->toggleRendering();
+    QElapsedTimer started;
+    started.start();
+    std::error_code code;
+    while (!std::filesystem::exists(pictures / "frames_000000.png", code) &&
+           started.elapsed() < 60000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 5);
+        QThread::msleep(1);
+    }
+    deliver->toggleRendering();
+    while (deliver->lastMessage().isEmpty() && started.elapsed() < 120000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    if (deliver->lastMessage() == "Stopped") {
+        if (std::filesystem::exists(pictures, code)) {
+            zaro::app::testing::failf("a stopped picture sequence left %s behind\n",
+                                      pictures.string().c_str());
+        }
+    } else {
+        std::printf("  deliver: the sequence finished before it could be stopped (%s)\n",
+                    deliver->lastMessage().toStdString().c_str());
+    }
+
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "mix");
+    if (!deliver->choosePreset("WAV · PCM 24-bit")) {
+        zaro::app::testing::failf("there is no WAV preset\n");
+    }
+    deliver->queueCurrent();
+    // Back to the first preset before anything can fail, so the next test
+    // finds the panel as a fresh one is.
+    deliver->choosePreset("H.264 · MP4");
+    if (deliver->queueLength() != 2) {
+        zaro::app::testing::failf("queueing two added %d jobs\n", deliver->queueLength());
+    }
+
+    deliver->toggleRendering();
+    QElapsedTimer clock;
+    clock.start();
+    while (deliver->rendering() && clock.elapsed() < 180000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    QApplication::processEvents();
+    const QString said = deliver->lastMessage();
+    const int finished = deliver->finishedCount();
+    clearFinished->click();
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    if (finished != 2) {
+        zaro::app::testing::failf("%d of the two finished (%s)\n", finished,
+                                  said.toStdString().c_str());
+    }
+
+    // Every frame of the timeline, in a folder of its own, numbered from zero
+    // because the range began there -- and nothing else in that folder.
+    std::int64_t written = 0;
+    for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator(pictures)) {
+        ++written;
+    }
+    const auto first = platform::ffmpeg::probe((pictures / "frames_000000.png").string());
+    const bool last = std::filesystem::exists(
+        pictures / QString("frames_%1.png").arg(frames - 1, 6, 10, QChar('0')).toStdString());
+    if (written != frames || !first || first->primaryVideo() == nullptr || !last) {
+        zaro::app::testing::failf("the sequence wrote %lld of %lld frames\n",
+                                  static_cast<long long>(written), static_cast<long long>(frames));
+    }
+
+    const auto mix = platform::ffmpeg::probe((deliverRoot / "mix.wav").string());
+    if (!mix || mix->primaryVideo() != nullptr || mix->primaryAudio() == nullptr) {
+        zaro::app::testing::failf("mix.wav is not sound alone\n");
+    }
+    std::printf("  deliver: %lld PNG frames and a %.2fs WAV\n", static_cast<long long>(written),
+                mix->duration.toDouble());
+    zaro::app::testing::discard(deliverRoot);
+}
+
+// The depth a file is written at, as the Deliver panel offers it.
+//
+// The menu is the encoder's own answer for the file and codec chosen, so it
+// cannot offer a depth that will not open: PNG offers 8 and 16, ProRes says
+// 10 and offers nothing, because ProRes is 10. And what is chosen is what the
+// file holds -- a 16-bit PNG read back is 16 bits a channel.
+TEST_CASE("The Deliver panel offers the depths a file can hold, and delivers the one chosen",
+          "[gui][depth]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const std::filesystem::path deliverRoot =
+        std::filesystem::temp_directory_path() / "zaro-selftest-deliver-depth";
+    zaro::app::testing::discard(deliverRoot);
+    std::filesystem::create_directories(deliverRoot);
+
+    app::DeliverPanel* deliver = window.deliver();
+    auto* clearFinished = deliver->findChild<QPushButton*>("deliver-clear");
+    auto* choice = deliver->findChild<QComboBox*>("deliver-depth");
+    auto* fact = deliver->findChild<QLabel*>("deliver-depth-fact");
+    REQUIRE(clearFinished != nullptr);
+    REQUIRE(choice != nullptr);
+    REQUIRE(fact != nullptr);
+    clearFinished->click();
+    window.setWorkspace("Deliver");
+    QApplication::processEvents();
+
+    REQUIRE(deliver->choosePreset("ProRes · MOV"));
+    CHECK(choice->isHidden());
+    CHECK(fact->text() == "10-bit");
+    REQUIRE(deliver->choosePreset("ProRes 4444 · MOV"));
+    CHECK(fact->text() == "10-bit + alpha");
+
+    REQUIRE(deliver->choosePreset("PNG · sequence"));
+    REQUIRE_FALSE(choice->isHidden());
+    QStringList offered;
+    for (int i = 0; i < choice->count(); ++i) {
+        offered << choice->itemText(i);
+    }
+    CHECK(offered == QStringList{"8-bit", "16-bit"});
+    CHECK(choice->currentText() == "8-bit");  // the file's own, until asked
+    choice->setCurrentIndex(choice->findData(16));
+    QApplication::processEvents();
+
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "deep");
+    deliver->queueCurrent();
+    // Back to the first preset before anything can fail, so the next test
+    // finds the panel as a fresh one is.
+    deliver->choosePreset("H.264 · MP4");
+    deliver->toggleRendering();
+    QElapsedTimer clock;
+    clock.start();
+    while (deliver->rendering() && clock.elapsed() < 180000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    QApplication::processEvents();
+    const int finished = deliver->finishedCount();
+    const QString said = deliver->lastMessage();
+    clearFinished->click();
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    if (finished != 1) {
+        zaro::app::testing::failf("the 16-bit sequence did not finish (%s)\n",
+                                  said.toStdString().c_str());
+    }
+
+    const QImage first{QString::fromStdString((deliverRoot / "deep" / "deep_000000.png").string())};
+    std::printf("  deliver: a %d-bit-a-pixel PNG, %dx%d\n", first.depth(), first.width(),
+                first.height());
+    if (first.isNull() || first.depth() != 64) {
+        zaro::app::testing::failf("the PNG asked for at 16 bits came back %d bits a pixel\n",
+                                  first.depth());
+    }
+    zaro::app::testing::discard(deliverRoot);
+}
+
+namespace {
+
+/// A file's sound, decoded whole: every channel, one after the other.
+std::vector<std::vector<float>> decodedSound(const std::filesystem::path& path) {
+    std::vector<std::vector<float>> channels;
+    auto opened = platform::ffmpeg::openAudioDecoder(path.string());
+    if (!opened) {
+        return channels;
+    }
+    while (true) {
+        auto buffer = (*opened)->nextBuffer();
+        if (!buffer) {
+            break;
+        }
+        channels.resize(static_cast<std::size_t>(buffer->channelCount()));
+        for (std::int32_t channel = 0; channel < buffer->channelCount(); ++channel) {
+            const float* samples = buffer->channel(channel);
+            channels[static_cast<std::size_t>(channel)].insert(
+                channels[static_cast<std::size_t>(channel)].end(), samples,
+                samples + buffer->sampleCount());
+        }
+    }
+    return channels;
+}
+
+}  // namespace
+
+TEST_CASE("The Deliver panel delivers a stem per role, and they add up to the mix", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const std::filesystem::path deliverRoot =
+        std::filesystem::temp_directory_path() / "zaro-selftest-deliver-stems";
+    zaro::app::testing::discard(deliverRoot);
+    std::filesystem::create_directories(deliverRoot);
+
+    // The sound on the timeline is dialogue, and a quieter copy of it on a
+    // track of its own is music: two roles, over the same frames, so the mix
+    // is the two of them summed.
+    const model::SequenceId sequenceId = window.project().activeSequence();
+    const model::Track& original = window.sequence()->audioTracks().front();
+    if (original.clips().empty()) {
+        zaro::app::testing::failf("the test project has no sound to split\n");
+    }
+    const model::TrackId speechTrack = original.id();
+    model::Clip bed = original.clips().front();
+    auto toDialogue = edit::makeSetAudioRole(window.project(), {sequenceId, speechTrack}, bed.id,
+                                             model::AudioRole::Dialogue);
+    auto addedTrack =
+        edit::makeAddTrack(window.project(), sequenceId, model::TrackKind::Audio, "A2");
+    if (!toDialogue || !addedTrack) {
+        zaro::app::testing::failf("could not set the project up for stems\n");
+    }
+    window.commands().execute(window.project(), std::move(*toDialogue));
+    window.commands().execute(window.project(), std::move(*addedTrack));
+    bed.id = window.project().ids().next<model::ClipTag>();
+    bed.role = model::AudioRole::Music;
+    bed.gainDb = -12.0;
+    auto placedBed = edit::makeOverwrite(
+        window.project(), {sequenceId, window.sequence()->audioTracks().back().id()}, bed);
+    if (!placedBed) {
+        zaro::app::testing::failf("%s\n", placedBed.error().toString().c_str());
+    }
+    window.commands().execute(window.project(), std::move(*placedBed));
+
+    app::DeliverPanel* deliver = window.deliver();
+    auto* clearFinished = deliver->findChild<QPushButton*>("deliver-clear");
+    REQUIRE(clearFinished != nullptr);
+    clearFinished->click();
+    window.setWorkspace("Deliver");
+    QApplication::processEvents();
+
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "mix");
+    if (!deliver->choosePreset("WAV · stems")) {
+        zaro::app::testing::failf("there is no stems preset\n");
+    }
+    deliver->queueCurrent();
+    const int stems = deliver->queueLength();
+    // And the mix itself, from the plain WAV preset -- which is also how a
+    // preset that is not stems is seen to turn the stems off.
+    deliver->choosePreset("WAV · PCM 24-bit");
+    deliver->queueCurrent();
+    deliver->choosePreset("H.264 · MP4");
+
+    // Every other clip in the project is nobody's yet, so the stems are the
+    // two roles given and the unassigned, in a dub stage's order.
+    const std::vector<model::AudioRole> roles =
+        render::rolesHeard(&window.project(), *window.sequence(),
+                           time::TimeRange{time::RationalTime{0, window.sequence()->frameRate()},
+                                           window.sequence()->duration()});
+    if (stems != static_cast<int>(roles.size()) || roles.size() < 2 ||
+        roles[0] != model::AudioRole::Dialogue || roles[1] != model::AudioRole::Music ||
+        deliver->queueLength() != stems + 1) {
+        zaro::app::testing::failf("queued %d stems and %d jobs for %zu roles\n", stems,
+                                  deliver->queueLength(), roles.size());
+    }
+
+    deliver->toggleRendering();
+    QElapsedTimer clock;
+    clock.start();
+    while (deliver->rendering() && clock.elapsed() < 180000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    QApplication::processEvents();
+    const QString said = deliver->lastMessage();
+    const int finished = deliver->finishedCount();
+    clearFinished->click();
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    if (finished != stems + 1) {
+        zaro::app::testing::failf("%d of the %d finished (%s)\n", finished, stems + 1,
+                                  said.toStdString().c_str());
+    }
+
+    // Laid back up, the stems are the mix: to within what 24 bits can say,
+    // once per stem.
+    const auto mix = decodedSound(deliverRoot / "mix.wav");
+    if (mix.size() != 2 || mix[0].empty()) {
+        zaro::app::testing::failf("mix.wav has no sound to compare against\n");
+    }
+    std::vector<std::vector<float>> sum(mix.size(), std::vector<float>(mix[0].size(), 0.0F));
+    float dialoguePeak = 0.0F;
+    for (const model::AudioRole role : roles) {
+        const std::filesystem::path path =
+            deliverRoot / (std::string{"mix_"} + model::toString(role) + ".wav");
+        const auto stem = decodedSound(path);
+        if (stem.size() != mix.size() || stem[0].size() != mix[0].size()) {
+            zaro::app::testing::failf("%s is not the mix's length\n", path.string().c_str());
+        }
+        for (std::size_t channel = 0; channel < stem.size(); ++channel) {
+            for (std::size_t i = 0; i < stem[channel].size(); ++i) {
+                sum[channel][i] += stem[channel][i];
+                if (role == model::AudioRole::Dialogue) {
+                    dialoguePeak = std::max(dialoguePeak, std::fabs(stem[channel][i]));
+                }
+            }
+        }
+    }
+    float worst = 0.0F;
+    for (std::size_t channel = 0; channel < mix.size(); ++channel) {
+        for (std::size_t i = 0; i < mix[channel].size(); ++i) {
+            worst = std::max(worst, std::fabs(sum[channel][i] - mix[channel][i]));
+        }
+    }
+    if (worst > 1e-5F || dialoguePeak < 0.1F) {
+        zaro::app::testing::failf("the stems are %g from the mix, and the dialogue peaks at %g\n",
+                                  static_cast<double>(worst), static_cast<double>(dialoguePeak));
+    }
+    std::printf("  deliver: %d stems, within %g of the mix\n", stems, static_cast<double>(worst));
+    zaro::app::testing::discard(deliverRoot);
+}
+
+TEST_CASE("The Deliver panel keeps a picture's transparency only when asked", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const std::filesystem::path deliverRoot =
+        std::filesystem::temp_directory_path() / "zaro-selftest-deliver-alpha";
+    zaro::app::testing::discard(deliverRoot);
+    std::filesystem::create_directories(deliverRoot);
+
+    app::DeliverPanel* deliver = window.deliver();
+    auto* clearFinished = deliver->findChild<QPushButton*>("deliver-clear");
+    REQUIRE(clearFinished != nullptr);
+    clearFinished->click();
+    window.setWorkspace("Deliver");
+    QApplication::processEvents();
+
+    // The same container and codec twice: once from the preset that keeps
+    // the coverage, once from the one that does not.
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "clear");
+    if (!deliver->choosePreset("ProRes 4444 · MOV")) {
+        zaro::app::testing::failf("there is no ProRes 4444 preset\n");
+    }
+    deliver->queueCurrent();
+    deliver->setDestination(QString::fromStdString(deliverRoot.string()), "opaque");
+    deliver->choosePreset("ProRes · MOV");
+    deliver->queueCurrent();
+    deliver->choosePreset("H.264 · MP4");
+
+    deliver->toggleRendering();
+    QElapsedTimer clock;
+    clock.start();
+    while (deliver->rendering() && clock.elapsed() < 180000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    QApplication::processEvents();
+    const QString said = deliver->lastMessage();
+    const int finished = deliver->finishedCount();
+    clearFinished->click();
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    if (finished != 2) {
+        zaro::app::testing::failf("%d of the two finished (%s)\n", finished,
+                                  said.toStdString().c_str());
+    }
+
+    const auto clear = platform::ffmpeg::probe((deliverRoot / "clear.mov").string());
+    const auto opaque = platform::ffmpeg::probe((deliverRoot / "opaque.mov").string());
+    if (!clear || !opaque || clear->primaryVideo() == nullptr ||
+        opaque->primaryVideo() == nullptr) {
+        zaro::app::testing::failf("the two movies did not both arrive\n");
+    }
+    // ProRes is 4:2:2 without its coverage, and something wider with it.
+    if (opaque->primaryVideo()->pixelFormat != media::PixelFormat::YUV422P10 ||
+        clear->primaryVideo()->pixelFormat == media::PixelFormat::YUV422P10) {
+        zaro::app::testing::failf(
+            "the preset that keeps transparency made the same file as the "
+            "one that does not\n");
+    }
+    std::printf("  deliver: ProRes 4444 with alpha beside ProRes 422\n");
+    zaro::app::testing::discard(deliverRoot);
+}
+
+namespace {
+
+// A grey over the whole frame, on a track of its own, so the picture at the
+// playhead is one known linear value whatever the fixture has underneath.
+// The caller's `Rewind` takes both edits back off.
+void coverWithGrey(PreviewWindow& window, double level) {
+    const model::SequenceId sequenceId = window.project().activeSequence();
+    auto addedTrack =
+        edit::makeAddTrack(window.project(), sequenceId, model::TrackKind::Video, "V2");
+    if (!addedTrack) {
+        zaro::app::testing::failf("%s\n", addedTrack.error().toString().c_str());
+    }
+    window.commands().execute(window.project(), std::move(*addedTrack));
+    const model::Sequence& sequence = *window.sequence();
+    const model::TrackId top = sequence.videoTracks().back().id();
+
+    model::Graphic grey;
+    grey.kind = model::GraphicKind::Rectangle;
+    grey.width = sequence.width();
+    grey.height = sequence.height();
+    grey.red = level;
+    grey.green = level;
+    grey.blue = level;
+    const time::Rational rate = sequence.frameRate();
+    auto placed = edit::makeAddGraphic(
+        window.project(), {sequenceId, top}, grey,
+        time::TimeRange{time::RationalTime{0, rate}, time::RationalTime{50, rate}});
+    if (!placed) {
+        zaro::app::testing::failf("%s\n", placed.error().toString().c_str());
+    }
+    window.commands().execute(window.project(), std::move(*placed));
+}
+
+}  // namespace
+
+// The monitor presents into a float buffer that Qt puts in the window as it
+// is, and a screen shows values as they are. Before the present pass encoded
+// through the delivery's curve, the linear working space reached the screen
+// untouched: a frame of footage measured a median of 68 on the monitor against
+// 130 in its export. A full-frame grey at linear 0.5 is the simplest picture
+// that tells the two apart -- 128 raw, 180 through Rec.709.
+TEST_CASE("The monitor shows the numbers the export will hold", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    coverWithGrey(window, 0.5);
+
+    window.setPosition(time::RationalTime{10, window.sequence()->frameRate()});
+    window.renderCache().clear();
+    const QImage shown = settledGrab(window.monitor());
+    const QColor centre = shown.pixelColor(shown.width() / 2, shown.height() / 2);
+
+    // What the file holds for the same grey: the encoder's own conversion.
+    render::RgbaImage file{1, 1};
+    file.row(0)[0] = render::Rgba{0.5F, 0.5F, 0.5F, 1.0F};
+    std::array<std::uint8_t, 3> encoded{};
+    if (!render::toDisplayRgb24(file, encoded.data(), 3, window.sequence()->output().transfer)) {
+        zaro::app::testing::failf("could not encode the reference grey\n");
+    }
+    const int onScreen = static_cast<int>(std::lround(centre.redF() * 255.0F));
+    std::printf("  monitor: linear 0.5 grey shown as %d, the file holds %d\n", onScreen,
+                encoded[0]);
+    if (std::abs(onScreen - static_cast<int>(encoded[0])) > 2) {
+        zaro::app::testing::failf("the monitor shows %d where the export holds %d\n", onScreen,
+                                  encoded[0]);
+    }
+}
+
+// The other two pictures of the programme, the scopes and the Audio
+// workspace's thumbnail, are drawn on the CPU and once took neither step the
+// delivery asks for: they encoded on BT.709 whatever the curve, and clipped
+// where it rolled off. The numbers are picked so that each way of getting it
+// wrong lands somewhere of its own. 0.5 rolled off at a knee of 0.25 is
+// 0.4375, which Gamma 2.8 holds as 190; without the rolloff it would be 199,
+// on BT.709 168, and with neither 180.
+TEST_CASE("The scopes and the thumbnail read the programme as the delivery has it", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+    coverWithGrey(window, 0.5);
+
+    model::Sequence::Output output;
+    output.transfer = media::TransferFunction::Gamma28;
+    output.highlightKnee = 0.25;
+    auto delivered =
+        edit::makeSetSequenceOutput(window.project(), window.project().activeSequence(), output);
+    if (!delivered) {
+        zaro::app::testing::failf("%s\n", delivered.error().toString().c_str());
+    }
+    window.commands().execute(window.project(), std::move(*delivered));
+    window.setPosition(time::RationalTime{10, window.sequence()->frameRate()});
+    const int held = static_cast<int>(std::lround(
+        render::fromLinearScalar(render::rolloff(0.5F, 0.25F), output.transfer) * 255.0F));
+
+    // Each is composited for when it comes on screen: the thumbnail in Audio,
+    // the scopes in Color. Emptied first, so what is read is this frame and
+    // not one an earlier test left behind.
+    window.frameThumb()->clearFrame();
+    window.scopes()->clear();
+    window.setWorkspace("Audio");
+    QApplication::processEvents();
+    const QImage thumb = window.frameThumb()->frame();
+    window.setWorkspace("Color");
+    QApplication::processEvents();
+    const app::ScopesPanel::Readings readings = window.scopes()->readings();
+    window.setWorkspace("Edit");
+    QApplication::processEvents();
+
+    if (thumb.isNull()) {
+        zaro::app::testing::failf("the Audio workspace's thumbnail was given no frame\n");
+    }
+    const int thumbnail = qRed(thumb.pixel(thumb.width() / 2, thumb.height() / 2));
+    const auto peak = static_cast<int>(std::lround(readings.peakIre * 255.0 / 100.0));
+    const auto black = static_cast<int>(std::lround(readings.blackIre * 255.0 / 100.0));
+    std::printf(
+        "  delivery on Gamma 2.8, knee 0.25: linear 0.5 is %d in the file, %d to %d on "
+        "the scope, %d in the thumbnail\n",
+        held, black, peak, thumbnail);
+    if (std::abs(peak - held) > 1) {
+        zaro::app::testing::failf("the scope reads %d where the file holds %d\n", peak, held);
+    }
+    if (std::abs(thumbnail - held) > 1) {
+        zaro::app::testing::failf("the thumbnail shows %d where the file holds %d\n", thumbnail,
+                                  held);
+    }
 }
 
 // A point marker -- what an ordinary "Add Marker" leaves, and what most
@@ -380,10 +926,32 @@ TEST_CASE("Saving, and the recovery file", "[gui]") {
     }
     window.commands().execute(window.project(), std::move(*second));
     window.commands().breakMerge();
+    // A session saves and autosaves minutes apart; here it is milliseconds.
+    // Windows stamps a file's time from the system clock, which ticks every
+    // 15.6 ms unless some program on the machine has asked for finer, so two
+    // writes that close can come out the same -- and a tie reads as "not
+    // newer", rightly, since the times cannot say which came first. That is
+    // the likely reason this failed now and then, and only on some runs; if
+    // it fails again, the message below says whether it was. The save is set
+    // back by the time a real session would have put between them, as the
+    // core test of `hasNewerAutosave` does.
+    std::filesystem::last_write_time(
+        savePath, std::filesystem::last_write_time(savePath) - std::chrono::seconds{2});
     window.autosave();
 
     if (!zaro::io::hasNewerAutosave(savePath)) {
-        zaro::app::testing::failf("autosaving left nothing to recover\n");
+        // Which of the two it was, since they are different bugs: no file
+        // means the write failed, which the window does not report; a file
+        // that is not newer is the clock again.
+        const std::string recovery = zaro::io::autosavePath(savePath);
+        if (!std::filesystem::exists(recovery)) {
+            zaro::app::testing::failf("autosaving wrote no recovery file\n");
+        }
+        const auto ahead = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::filesystem::last_write_time(recovery) -
+            std::filesystem::last_write_time(savePath));
+        zaro::app::testing::failf("the recovery file is not newer than the save (%lld us)\n",
+                                  static_cast<long long>(ahead.count()));
     }
     if (std::filesystem::file_size(savePath) != savedSize) {
         zaro::app::testing::failf("autosaving wrote into the project file\n");
@@ -1413,7 +1981,7 @@ TEST_CASE("A project file dropped on the window opens it", "[gui]") {
         mime.setUrls(urls);
         static_cast<void>(url);
         const QPoint at{target->width() / 2, target->height() / 2};
-        QDragEnterEvent entering{at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
+        QDragEnterEvent entering = zaro::app::testing::dragEnterAt(at, &mime);
         QApplication::sendEvent(target, &entering);
         if (!entering.isAccepted()) {
             return false;
@@ -1628,7 +2196,8 @@ TEST_CASE("File > Import holds every import, OpenTimelineIO included", "[gui]") 
             ids << action->objectName();
         }
     }
-    CHECK(ids == QStringList{"import-media", "import-otio", "import-premiere", "import-finalcut"});
+    CHECK(ids == QStringList{"import-media", "import-otio", "import-premiere", "import-finalcut",
+                             "import-edl"});
     for (QAction* action : qobject_cast<QMenu*>(imports->parent())->actions()) {
         CHECK_FALSE(action->objectName().startsWith("import-"));
     }
@@ -1686,5 +2255,324 @@ TEST_CASE("A message box is drawn dark, like the rest of the window", "[gui]") {
     if (gray > 110.0) {
         zaro::app::testing::failf("the message box grabbed at mean gray %.1f; the theme is dark\n",
                                   gray);
+    }
+}
+
+// An edit made in a panel says so in the title, whichever panel made it. The
+// inspector and the mixer both wrote to the undo stack without telling the
+// window, so after an edit in either the title and the status bar went on
+// saying the project was saved.
+TEST_CASE("An edit in the inspector or the mixer marks the project modified", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const auto& sequence = *window.sequence();
+    const auto& videoTrack = sequence.videoTracks().front();
+    const auto videoClip = videoTrack.clips().front().id;
+
+    // Saved, and the title re-read so it says so: whatever an earlier test
+    // left in it is not what this one is about.
+    const auto startSaved = [&] {
+        window.commands().markSaved();
+        window.updateTitle();
+        if (window.windowTitle().contains('*')) {
+            zaro::app::testing::failf("a project just marked saved has a modified title\n");
+        }
+    };
+
+    startSaved();
+    window.effects()->setSelection(videoTrack.id(), videoClip);
+    QApplication::processEvents();
+    auto* opacity = window.effects()->findChild<QDoubleSpinBox*>("spin:opacity");
+    if (opacity == nullptr) {
+        zaro::app::testing::failf("the inspector has no opacity field\n");
+    }
+    opacity->setValue(opacity->value() > 0.5 ? 0.3 : 0.7);
+    QApplication::processEvents();
+    if (!window.commands().isModified()) {
+        zaro::app::testing::failf("the inspector edit did not reach the undo stack\n");
+    }
+    if (!window.windowTitle().contains('*')) {
+        zaro::app::testing::failf("an inspector edit left the title saying saved\n");
+    }
+
+    startSaved();
+    const auto audioTrack = sequence.audioTracks().front().id();
+    window.mixer()->refresh();
+    auto* strip = window.mixer()->findChild<app::AudioStrip*>(QString{"mixer-strip-"} +
+                                                              QString::number(audioTrack.value()));
+    if (strip == nullptr) {
+        zaro::app::testing::failf("the mixer has no strip for A1\n");
+    }
+    // What a click on the strip's mute switch does.
+    strip->setMuted(!strip->muted());
+    emit strip->switched();
+    QApplication::processEvents();
+    if (!window.commands().isModified()) {
+        zaro::app::testing::failf("the mixer edit did not reach the undo stack\n");
+    }
+    if (!window.windowTitle().contains('*')) {
+        zaro::app::testing::failf("a mixer edit left the title saying saved\n");
+    }
+    std::printf("  an edit in the inspector or the mixer marks the title modified\n");
+}
+
+// The window redraws from the undo stack, not from a list of the panels that
+// remember to say they edited. An edit executed straight on the stack -- which
+// is what a script does, and what a panel added without its wiring would do --
+// has to reach the title and the inspector all the same once the event loop
+// has turned, and undoing it straight on the stack has to take both back.
+TEST_CASE("An edit nobody announces still reaches the window", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const auto& sequence = *window.sequence();
+    const auto& videoTrack = sequence.videoTracks().front();
+    const auto clip = videoTrack.clips().front();
+
+    window.effects()->setSelection(videoTrack.id(), clip.id);
+    QApplication::processEvents();
+    auto* opacity = window.effects()->findChild<QDoubleSpinBox*>("spin:opacity");
+    if (opacity == nullptr) {
+        zaro::app::testing::failf("the inspector has no opacity field\n");
+    }
+    const double shown = opacity->value();
+    const double wanted = shown > 0.5 ? 0.3 : 0.7;
+
+    window.commands().markSaved();
+    window.updateTitle();
+    if (window.windowTitle().contains('*')) {
+        zaro::app::testing::failf("a project just marked saved has a modified title\n");
+    }
+
+    zaro::model::Transform faded = clip.transform;
+    faded.opacity = wanted;
+    auto built = zaro::edit::makeSetTransform(window.project(), {sequence.id(), videoTrack.id()},
+                                              clip.id, faded);
+    if (!built) {
+        zaro::app::testing::failf("%s\n", built.error().toString().c_str());
+    }
+    window.commands().execute(window.project(), std::move(*built));
+    QApplication::processEvents();
+    if (!window.windowTitle().contains('*')) {
+        zaro::app::testing::failf(
+            "an edit made straight on the undo stack left the title saying saved\n");
+    }
+    if (std::abs(opacity->value() - wanted) > 1e-3) {
+        zaro::app::testing::failf(
+            "the inspector still shows opacity %.3f after an edit set it to %.3f\n",
+            opacity->value(), wanted);
+    }
+
+    if (!window.commands().undo(window.project())) {
+        zaro::app::testing::failf("the edit left nothing to undo\n");
+    }
+    QApplication::processEvents();
+    if (window.windowTitle().contains('*')) {
+        zaro::app::testing::failf(
+            "undoing back to the saved state left the title saying modified\n");
+    }
+    if (std::abs(opacity->value() - shown) > 1e-3) {
+        zaro::app::testing::failf(
+            "the inspector still shows opacity %.3f after the undo put it back to %.3f\n",
+            opacity->value(), shown);
+    }
+    std::printf("  an edit made straight on the undo stack reaches the title and the inspector\n");
+}
+
+// Insert and Overwrite from the source monitor ended by redrawing the timeline
+// and the picture, and never said there was now something to save. Checked
+// before the event loop turns: the window's own commands show their edit at
+// once, rather than leaving it to the stack's late redraw.
+TEST_CASE("Insert from the source monitor marks the project modified", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    // A copy: the insert reallocates the clips this would point into.
+    const auto clip = window.sequence()->videoTracks().front().clips().front();
+    const zaro::model::MediaRef* media = window.project().findMedia(clip.source);
+    if (media == nullptr) {
+        zaro::app::testing::failf("the fixture's first clip has no media\n");
+    }
+
+    window.commands().markSaved();
+    window.updateTitle();
+    const std::size_t steps = window.commands().position();
+    window.sourceMonitor()->loadMarked(*media, clip.sourceRange);
+    emit window.sourceMonitor()->insertRequested();
+    if (window.commands().position() != steps + 1) {
+        zaro::app::testing::failf("Insert from the source monitor made no edit\n");
+    }
+    if (!window.windowTitle().contains('*')) {
+        zaro::app::testing::failf("Insert from the source monitor left the title saying saved\n");
+    }
+    window.sourceMonitor()->clear();
+    std::printf("  Insert from the source monitor marks the title modified\n");
+}
+
+namespace {
+
+QDockWidget* dockNamed(PreviewWindow& window, const char* name) {
+    auto* dock = window.findChild<QDockWidget*>(name);
+    REQUIRE(dock != nullptr);
+    return dock;
+}
+
+void letLayoutSettle() {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 250) {
+        QApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+}
+
+/// Through the header's tab, the way a click goes, rather than setWorkspace:
+/// the tabs and the Layout menu once went somewhere setWorkspace does not.
+void clickWorkspaceTab(PreviewWindow& window, const QString& name) {
+    for (auto* button : window.findChildren<QPushButton*>()) {
+        if (button->toolTip() == name + " workspace") {
+            button->click();
+            letLayoutSettle();
+            return;
+        }
+    }
+    zaro::app::testing::failf("there is no tab for the %s workspace\n", qPrintable(name));
+}
+
+}  // namespace
+
+// The workspace tabs rebuilt the default arrangement on every click, while
+// launch restored the one saved at the last close: Edit had one layout when the
+// program opened and another after any trip to Color and back, and a pane
+// dragged somewhere was put back the moment somebody looked at another
+// workspace. Vertical positions only: the test window grows to Color's minimum
+// width on the way and does not shrink back, which moves every width.
+TEST_CASE("A workspace tab brings the workspace back arranged as it was left", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    auto* host = window.findChild<QMainWindow*>();
+    REQUIRE(host != nullptr);
+    QDockWidget* timeline = dockNamed(window, "dock-timeline");
+    QDockWidget* program = dockNamed(window, "dock-program");
+
+    // What a drag on the separator above the timeline does. Taller, because
+    // the default already has the timeline at its minimum in a window this size.
+    const int defaultHeight = timeline->height();
+    host->resizeDocks({timeline}, {defaultHeight + 90}, Qt::Vertical);
+    letLayoutSettle();
+    const QRect timelineBefore = timeline->geometry();
+    const int programBefore = program->height();
+    REQUIRE(timelineBefore.height() > defaultHeight + 20);
+
+    for (const char* other : {"Color", "Audio", "Deliver"}) {
+        clickWorkspaceTab(window, other);
+        clickWorkspaceTab(window, "Edit");
+        const QRect now = timeline->geometry();
+        std::printf("  after %s and back: timeline at y %d, %d tall (was %d, %d)\n", other, now.y(),
+                    now.height(), timelineBefore.y(), timelineBefore.height());
+        if (std::abs(now.y() - timelineBefore.y()) > 2 ||
+            std::abs(now.height() - timelineBefore.height()) > 2 ||
+            std::abs(program->height() - programBefore) > 2) {
+            zaro::app::testing::failf(
+                "after %s and back, the timeline is at y %d, %d tall, and the monitor row %d "
+                "tall, where they were %d, %d and %d\n",
+                other, now.y(), now.height(), program->height(), timelineBefore.y(),
+                timelineBefore.height(), programBefore);
+        }
+    }
+}
+
+// Restoring an arrangement onto one with the panes grouped differently is what
+// crashed inside QMainWindow::restoreState in September, which is why the tabs
+// had stopped restoring at all. Each restore now starts from the panes taken
+// out of the layout altogether.
+TEST_CASE("Panes docked together in one workspace are still together after another", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    auto* host = window.findChild<QMainWindow*>();
+    REQUIRE(host != nullptr);
+    QDockWidget* timeline = dockNamed(window, "dock-timeline");
+    QDockWidget* bin = dockNamed(window, "dock-bin");
+
+    // The media beside the cut: the arrangement docking was built for.
+    host->tabifyDockWidget(timeline, bin);
+    letLayoutSettle();
+    REQUIRE(host->tabifiedDockWidgets(timeline).contains(bin));
+
+    for (const char* other : {"Color", "Audio"}) {
+        clickWorkspaceTab(window, other);
+        clickWorkspaceTab(window, "Edit");
+        if (!host->tabifiedDockWidgets(timeline).contains(bin)) {
+            zaro::app::testing::failf(
+                "after %s and back, the bin is no longer tabbed with the "
+                "timeline\n",
+                other);
+        }
+    }
+    // Put back for the tests after this one, which restore Edit from the settings.
+    window.trigger("reset-panels");
+}
+
+// The default arrangement was meant to give the monitor row three fifths of
+// the height and the viewer three fifths of the width, but `resizeDocks` was
+// given the ratios as pixel sizes: it came out with a timeline taller than the
+// row above it and a viewer no wider than the bin. Not the exact fifths here:
+// the docks' minimums decide the split in a window this small.
+TEST_CASE("Reset Panels gives the monitor row more room than the timeline", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    REQUIRE(window.trigger("reset-panels"));
+    letLayoutSettle();
+    QDockWidget* timeline = dockNamed(window, "dock-timeline");
+    QDockWidget* program = dockNamed(window, "dock-program");
+    QDockWidget* bin = dockNamed(window, "dock-bin");
+    QDockWidget* effects = dockNamed(window, "dock-effects");
+    std::printf(
+        "  default: monitor row %d tall over a timeline %d tall; bin %d, viewer %d, "
+        "inspector %d wide\n",
+        program->height(), timeline->height(), bin->width(), program->width(), effects->width());
+    if (program->height() <= timeline->height()) {
+        zaro::app::testing::failf("the monitor row is %d tall over a timeline %d tall\n",
+                                  program->height(), timeline->height());
+    }
+    if (program->width() <= bin->width() || program->width() <= effects->width()) {
+        zaro::app::testing::failf("the viewer is %d wide between a bin %d and an inspector %d\n",
+                                  program->width(), bin->width(), effects->width());
+    }
+}
+
+// The Audio workspace's thumbnail is not composited while playing -- a CPU
+// composite per frame is more than playback can spare -- and it sat there
+// looking live beside a running timecode, a picture of wherever playback began.
+TEST_CASE("The Audio thumbnail says it is holding a frame while playback runs", "[gui]") {
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    app::FrameThumb* thumb = window.frameThumb();
+    window.setWorkspace("Audio");
+    QApplication::processEvents();
+    REQUIRE(thumb->isVisible());
+    REQUIRE_FALSE(thumb->held());
+
+    REQUIRE(window.trigger("play-pause"));
+    QApplication::processEvents();
+    if (!window.playback().isPlaying()) {
+        window.setWorkspace("Edit");
+        zaro::app::testing::failf("the transport did not start\n");
+    }
+    const bool heldWhilePlaying = thumb->held();
+    // Emptied, so a picture after the stop can only be one composited for it.
+    thumb->clearFrame();
+    letLayoutSettle();
+    REQUIRE(window.trigger("play-pause"));
+    QApplication::processEvents();
+    const bool heldAfterStop = thumb->held();
+    const bool pictureAfterStop = thumb->hasFrame();
+    window.setWorkspace("Edit");
+
+    if (!heldWhilePlaying) {
+        zaro::app::testing::failf("the thumbnail did not say it was holding a frame\n");
+    }
+    if (heldAfterStop) {
+        zaro::app::testing::failf("the thumbnail still says it is holding after the stop\n");
+    }
+    if (!pictureAfterStop) {
+        zaro::app::testing::failf("stopping did not bring the thumbnail up to date\n");
     }
 }

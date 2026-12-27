@@ -1,8 +1,9 @@
 // Generated from cmake/Notices.h.in at configure time. Do not edit.
 //
 // The one source of the attribution text is THIRD-PARTY.md at the repository
-// root, read into this header verbatim so that the notice shipped inside the
-// binary and the notice in the repository cannot disagree. A licence notice
+// root, read into this header byte for byte so that the notice shipped inside
+// the binary and the notice in the repository cannot disagree. As a char array
+// rather than a string literal: see cmake/EmbedText.cmake. A licence notice
 // maintained in two places is a licence notice that is wrong in one of them the
 // first time a dependency changes, and the copy somebody who was handed only
 // the binary can read is the copy that has to be right.
@@ -18,7 +19,13 @@
 
 namespace zaro {
 
+namespace detail {
+inline constexpr char kThirdPartyNoticesChars[] = {
+@ZARO_THIRD_PARTY_CHARS@};
+}  // namespace detail
+
 /// THIRD-PARTY.md, verbatim. Markdown, because that is what renders it.
-inline constexpr std::string_view kThirdPartyNotices = R"NOTICES(@ZARO_THIRD_PARTY_TEXT@)NOTICES";
+inline constexpr std::string_view kThirdPartyNotices{detail::kThirdPartyNoticesChars,
+                                                     sizeof(detail::kThirdPartyNoticesChars)};
 
 }  // namespace zaro

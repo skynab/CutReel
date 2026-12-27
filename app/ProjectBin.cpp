@@ -26,6 +26,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QSize>
 #include <QStackedWidget>
 #include <QStringList>
 #include <QStyledItemDelegate>
@@ -38,6 +39,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -77,6 +79,8 @@ constexpr int kRoleFolded = Qt::UserRole + 9;    ///< bool: a shut heading
 constexpr int kRolePath = Qt::UserRole + 10;     ///< the file a preview frame comes from
 constexpr int kRolePoster = Qt::UserRole + 11;   ///< double: seconds into it to show
 constexpr int kRoleMissing = Qt::UserRole + 12;  ///< bool: the file is not there
+constexpr int kRolePicture = Qt::UserRole + 13;  ///< QSize: what a proxy's frame stands in for
+constexpr int kRoleTurn = Qt::UserRole + 14;     ///< int: and the turn that stands it up
 
 // The row geometry the design draws, in logical pixels.
 constexpr int kThumbWidth = 64;
@@ -370,7 +374,12 @@ private:
         // cache can actually hit twice rather than one per repaint.
         const auto at = time::RationalTime::fromSeconds(
             time::Rational::approximate(index.data(kRolePoster).toDouble()), time::rates::fps25);
-        const QImage frame = cache->lookup(path.toStdString(), at, thumb.height());
+        std::optional<media::PictureShape> standIn;
+        if (const QVariant picture = index.data(kRolePicture); picture.isValid()) {
+            standIn = media::PictureShape{picture.toSize().width(), picture.toSize().height(),
+                                          index.data(kRoleTurn).toInt()};
+        }
+        const QImage frame = cache->lookup(path.toStdString(), at, thumb.height(), standIn);
         if (frame.isNull() || frame.width() <= 0 || frame.height() <= 0) {
             return false;
         }
@@ -1119,6 +1128,10 @@ void ProjectBin::refresh() {
             if (ref->info.primaryVideo() != nullptr) {
                 item->setData(kRolePath, QString::fromStdString(project_->resolvedPath(*ref)));
                 item->setData(kRolePoster, posterSecondsFor(ref->info.duration));
+                if (const auto standIn = project_->standInPicture(*ref)) {
+                    item->setData(kRolePicture, QSize{standIn->width, standIn->height});
+                    item->setData(kRoleTurn, standIn->rotation);
+                }
             }
             item->setData(kRoleUsed, used.count(ref->id.value()) != 0);
             const bool absent = missing_.contains(ref->id.value());
@@ -1705,8 +1718,8 @@ void ProjectBin::appendSelectedToTimeline() {
         // real and worth having: a sequence built around a photograph should be
         // the shape of the photograph.
         const time::Rational rate = ref->info.isStill() ? sequence->frameRate() : first->frameRate;
-        auto conformed =
-            edit::makeConformSequence(*project_, sequenceId_, rate, first->width, first->height);
+        auto conformed = edit::makeConformSequence(*project_, sequenceId_, rate,
+                                                   first->displayWidth(), first->displayHeight());
         if (conformed) {
             commands_->execute(*project_, std::move(*conformed));
             commands_->breakMerge();

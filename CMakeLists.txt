@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(CutReel
-    VERSION 0.7.2
+    VERSION 0.8.0
     DESCRIPTION "A non-linear video editor"
     LANGUAGES CXX)
 
@@ -23,6 +23,20 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # for the third-party code compiled in this tree as for ours.
 if(MSVC)
     add_compile_options(/utf-8)
+endif()
+
+# Inline in the release build on Windows as everywhere else.
+#
+# CMake's RelWithDebInfo for cl is /O2 /Ob1, and /Ob1 inlines only what is
+# marked inline: a one-line helper in an anonymous namespace stays a call. In a
+# per-pixel loop that is several calls a sample. Turning a 1080p frame into 8-bit
+# for the encoder cost 60 to 85 ms here against the few that GCC and Clang make
+# of it at -O2, and the shipped Windows build is this configuration.
+if(MSVC)
+    foreach(language C CXX)
+        string(REPLACE "/Ob1" "/Ob2" CMAKE_${language}_FLAGS_RELWITHDEBINFO
+               "${CMAKE_${language}_FLAGS_RELWITHDEBINFO}")
+    endforeach()
 endif()
 
 if(NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
@@ -70,13 +84,73 @@ target_include_directories(zaro_version
 # Without that line, editing the notice changes nothing until someone happens to
 # re-run CMake for an unrelated reason -- which is the failure mode where the
 # binary quietly ships last month's attribution.
+include(EmbedText)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/THIRD-PARTY.md")
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/THIRD-PARTY.md" ZARO_THIRD_PARTY_TEXT)
+zaro_text_as_chars(ZARO_THIRD_PARTY_CHARS "${CMAKE_CURRENT_SOURCE_DIR}/THIRD-PARTY.md")
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Notices.h.in"
     "${CMAKE_BINARY_DIR}/generated/include/zaro/Notices.h"
     @ONLY)
+
+# The licence texts themselves, in <zaro/Licences.h>, for the window that lists
+# what CutReel is made of. The same files the packages install under
+# share/doc/CutReel/licenses, plus LICENSE, CutReel's own: a person handed only
+# the program can read the terms without finding where an installer put them.
+# Each file is a configure dependency, as THIRD-PARTY.md is, so an edited text
+# is the one compiled in. A file is known by its path under licenses/, so the
+# standard texts are "spdx/MIT.txt" and the rest are bare names.
+file(GLOB_RECURSE zaro_licence_names CONFIGURE_DEPENDS LIST_DIRECTORIES false
+    RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/licenses" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/*")
+# Its README is the index of the others, not a licence.
+list(FILTER zaro_licence_names EXCLUDE REGEX "(^|/)README\\.md$")
+list(SORT zaro_licence_names)
+list(APPEND zaro_licence_names "LICENSE")
+set(zaro_licence_arrays "")
+set(zaro_licence_entries "")
+set(zaro_licence_index 0)
+foreach(name IN LISTS zaro_licence_names)
+    if(name STREQUAL "LICENSE")
+        set(file "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+    else()
+        set(file "${CMAKE_CURRENT_SOURCE_DIR}/licenses/${name}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+    zaro_text_as_chars(chars "${file}")
+    string(APPEND zaro_licence_arrays
+        "inline constexpr char kLicence${zaro_licence_index}[] = {\n${chars}};\n")
+    string(APPEND zaro_licence_entries
+        "    LicenceText{\"${name}\", {detail::kLicence${zaro_licence_index}, "
+        "sizeof(detail::kLicence${zaro_licence_index})}},\n")
+    math(EXPR zaro_licence_index "${zaro_licence_index} + 1")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/include/zaro/Licences.h"
+    CONTENT "// Generated from licenses/ and LICENSE at configure time. Do not edit.
+// See the root CMakeLists.txt, and cmake/EmbedText.cmake for why these are
+// arrays of chars and not string literals.
+#pragma once
+
+#include <array>
+#include <string_view>
+
+namespace zaro {
+
+/// One licence text: its path under licenses/ (\"spdx/MIT.txt\", or \"LICENSE\"
+/// for CutReel's own), and the file.
+struct LicenceText {
+    std::string_view file;
+    std::string_view text;
+};
+
+namespace detail {
+${zaro_licence_arrays}}  // namespace detail
+
+/// Every licence text the packages install, and CutReel's own, by file name.
+inline constexpr std::array kLicenceTexts{
+${zaro_licence_entries}};
+
+}  // namespace zaro
+")
 add_library(zaro_notices INTERFACE)
 add_library(zaro::notices ALIAS zaro_notices)
 target_include_directories(zaro_notices
@@ -84,7 +158,10 @@ target_include_directories(zaro_notices
 
 add_subdirectory(core)
 add_subdirectory(ui-core)
+add_subdirectory(script)
 add_subdirectory(platform)
+# After platform: the one part of scripting that renders, and so links it.
+add_subdirectory(script/render)
 add_subdirectory(tools)
 add_subdirectory(app)
 

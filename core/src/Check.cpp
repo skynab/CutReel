@@ -8,7 +8,7 @@ namespace zaro::detail {
 void checkFailed(std::string_view condition, std::string_view message, std::string_view file,
                  int line) {
     std::fprintf(stderr,
-                 "\nzaro: check failed\n"
+                 "\ncutreel: check failed\n"
                  "  %.*s:%d\n"
                  "  condition: %.*s\n"
                  "  %.*s\n\n",

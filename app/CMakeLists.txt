@@ -1,4 +1,6 @@
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+# Network is for QLocalServer alone: the socket scripts reach the open project
+# through. Nothing here talks to another machine.
+find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 
 qt_standard_project_setup()
 
@@ -8,6 +10,8 @@ qt_standard_project_setup()
 add_library(zaro_app_ui STATIC
     About.cpp
     About.h
+    ThirdPartyLicences.cpp
+    ThirdPartyLicences.h
     ActionRouter.cpp
     ActionRouter.h
     AudioStrip.cpp
@@ -28,6 +32,8 @@ add_library(zaro_app_ui STATIC
     CurveEditor.h
     DeliverPanel.cpp
     DeliverPanel.h
+    DockHost.cpp
+    DockHost.h
     Document.cpp
     Document.h
     EffectControls.cpp
@@ -60,6 +66,7 @@ add_library(zaro_app_ui STATIC
     MixerPanel.cpp
     MixerPanel.h
     PlaybackController.cpp
+    SystemMemory.cpp
     PlaybackController.h
     PreviewWindow.cpp
     PreviewWindow.h
@@ -70,6 +77,8 @@ add_library(zaro_app_ui STATIC
     Say.cpp
     ScopesPanel.cpp
     ScopesPanel.h
+    ScriptServer.cpp
+    ScriptServer.h
     SourceMonitor.cpp
     SourceMonitor.h
     StemsPanel.cpp
@@ -116,6 +125,45 @@ add_library(zaro_app_ui STATIC
     commands/Structure.h
     commands/Templates.cpp
     commands/Templates.h
+
+    inspector/AnglesGroup.cpp
+    inspector/AnglesGroup.h
+    inspector/AudioGroup.cpp
+    inspector/AudioGroup.h
+    inspector/ClipEdits.cpp
+    inspector/ClipEdits.h
+    inspector/ClipGroup.cpp
+    inspector/ClipGroup.h
+    inspector/ClipTarget.cpp
+    inspector/ClipTarget.h
+    inspector/ColourGroup.cpp
+    inspector/ColourGroup.h
+    inspector/EffectsGroup.cpp
+    inspector/EffectsGroup.h
+    inspector/Fields.cpp
+    inspector/Fields.h
+    inspector/GraphicGroup.cpp
+    inspector/GraphicGroup.h
+    inspector/KeyGroup.cpp
+    inspector/KeyGroup.h
+    inspector/MaskGroup.cpp
+    inspector/MaskGroup.h
+    inspector/MotionGroup.cpp
+    inspector/MotionGroup.h
+    inspector/NestedGroup.cpp
+    inspector/NestedGroup.h
+    inspector/ParamRows.cpp
+    inspector/ParamRows.h
+    inspector/ProcessingGroup.cpp
+    inspector/ProcessingGroup.h
+    inspector/SecondaryGroup.cpp
+    inspector/SecondaryGroup.h
+    inspector/TextGroup.cpp
+    inspector/TextGroup.h
+    inspector/TrackPage.cpp
+    inspector/TrackPage.h
+    inspector/TransitionPage.cpp
+    inspector/TransitionPage.h
 )
 
 target_link_libraries(zaro_app_ui
@@ -127,8 +175,11 @@ target_link_libraries(zaro_app_ui
         zaro::platform_qtext
         zaro::platform_ffmpeg
         zaro::platform_sdl
+        zaro::script
+        zaro::script_render
         zaro::warnings
         Qt6::Widgets
+        Qt6::Network
 )
 
 target_include_directories(zaro_app_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -222,9 +273,28 @@ install(TARGETS cutreel
 # Qt's own libraries and plugins are not on a user's machine, so the archive has
 # to carry them. windeployqt and macdeployqt know which ones; nothing else does.
 if(WIN32 OR APPLE)
+    # On Windows, without three things windeployqt adds by default, each a
+    # file nothing loads and a licence the notice would carry for nothing.
+    # CutReel draws with Direct3D 11 there (see GpuCompositor.cpp):
+    #   --no-opengl-sw            Qt's software OpenGL, 20 MB of Mesa and LLVM
+    #                             for programs that draw with OpenGL; CutReel
+    #                             never makes an OpenGL context.
+    #   --no-system-dxc-compiler  dxcompiler.dll and dxil.dll, the shader
+    #                             compiler Direct3D 12 uses; there is no D3D12
+    #                             path. d3dcompiler_47.dll, Direct3D 11's, stays.
+    #   --no-compiler-runtime     vc_redist.x64.exe, the runtime's installer,
+    #                             beside the runtime DLLs that
+    #                             InstallRequiredSystemLibraries already puts
+    #                             in bin/ (cmake/Packaging.cmake).
+    set(zaro_deploy_options "")
+    if(WIN32)
+        set(zaro_deploy_options DEPLOY_TOOL_OPTIONS
+            --no-opengl-sw --no-system-dxc-compiler --no-compiler-runtime)
+    endif()
     qt_generate_deploy_app_script(
         TARGET cutreel
         OUTPUT_SCRIPT zaro_deploy_script
+        ${zaro_deploy_options}
         NO_UNSUPPORTED_PLATFORM_ERROR)
     install(SCRIPT "${zaro_deploy_script}" COMPONENT runtime)
 endif()
@@ -241,6 +311,17 @@ if(APPLE)
     # OUTPUT_NAME. The script is given it rather than looking for one, so that
     # a bundle missing entirely is an error rather than a silent no-op.
     set(ZARO_APP_BUNDLE_NAME "cutreel.app")
+
+    # What macdeployqt copied into Contents/Frameworks from Homebrew, and on
+    # what terms, written into Contents/Resources -- before the repair below,
+    # whose signature has to be the last thing that touches the bundle. See
+    # scripts/bundled_notices.py, and the same step for Linux in
+    # cmake/Packaging.cmake.
+    set(ZARO_BUNDLED_PLATFORM macos)
+    configure_file("${CMAKE_SOURCE_DIR}/cmake/InstallBundledNotices.cmake.in"
+                   "${CMAKE_BINARY_DIR}/InstallBundledNotices.cmake" @ONLY)
+    install(SCRIPT "${CMAKE_BINARY_DIR}/InstallBundledNotices.cmake" COMPONENT runtime)
+
     configure_file("${CMAKE_SOURCE_DIR}/cmake/RepairMacBundle.cmake.in"
                    "${CMAKE_BINARY_DIR}/RepairMacBundle.cmake" @ONLY)
     install(SCRIPT "${CMAKE_BINARY_DIR}/RepairMacBundle.cmake" COMPONENT runtime)

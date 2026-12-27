@@ -206,7 +206,7 @@ elseif(APPLE)
 
     # What Finder titles the mounted volume, and what the eject entry in the
     # sidebar is called. CPACK_PACKAGE_FILE_NAME is the default and it is the
-    # file name -- CutReel-0.7.2-Darwin-arm64 -- which is right for a download
+    # file name -- CutReel-0.8.0-Darwin-arm64 -- which is right for a download
     # and wrong for a window title.
     set(CPACK_DMG_VOLUME_NAME "CutReel ${PROJECT_VERSION}")
 
@@ -242,7 +242,7 @@ else()
 
     # --- The .deb --------------------------------------------------------------
     # Lowercase, because a Debian package name has to be. The rest of CPack's
-    # naming is left to the generator, which spells it cutreel_0.7.2_amd64.deb.
+    # naming is left to the generator, which spells it cutreel_0.8.0_amd64.deb.
     set(CPACK_DEBIAN_PACKAGE_NAME "cutreel")
     set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
     set(CPACK_DEBIAN_PACKAGE_SECTION "video")
@@ -336,6 +336,16 @@ if(UNIX AND NOT APPLE)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallBundledRpath.cmake.in"
                    "${CMAKE_BINARY_DIR}/InstallBundledRpath.cmake" @ONLY)
     install(SCRIPT "${CMAKE_BINARY_DIR}/InstallBundledRpath.cmake" COMPONENT runtime)
+
+    # And what they are, and on what terms. THIRD-PARTY.md cannot say: they are
+    # whatever the distribution built, several dozen libraries under their own
+    # licences, most of which ask for their notice to go with the binary. The
+    # script asks dpkg which package each came from and copies its copyright
+    # file in; Help > Third-Party Licences lists what it wrote.
+    set(ZARO_BUNDLED_PLATFORM linux)
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallBundledNotices.cmake.in"
+                   "${CMAKE_BINARY_DIR}/InstallBundledNotices.cmake" @ONLY)
+    install(SCRIPT "${CMAKE_BINARY_DIR}/InstallBundledNotices.cmake" COMPONENT runtime)
 endif()
 
 # Nothing in the archive should be a test binary or a header.

@@ -70,3 +70,6 @@ Testing/
 
 # Generated media fixtures -- reproducible via testdata/generate.sh
 testdata/media/
+
+# Python bytecode, from running scripts/ and their tests.
+__pycache__/

@@ -37,6 +37,10 @@ public:
 
     [[nodiscard]] QSize sizeHint() const override;
 
+    /// Where the disc is drawn, in the widget's own coordinates. Public so a
+    /// test can press on a colour of the ring and see what the puck gives.
+    [[nodiscard]] QRect discRect() const;
+
 signals:
     /// Something moved. `committed` is false during a drag and true when the
     /// gesture ends, so the owner can merge a drag into one undo step.
@@ -54,7 +58,6 @@ private:
     /// the disc even when the pointer leaves it.
     enum class Grab { None, Disc, Master };
 
-    [[nodiscard]] QRect discRect() const;
     [[nodiscard]] QRect masterRect() const;
     void takeDisc(const QPoint& where);
     void takeMaster(const QPoint& where);

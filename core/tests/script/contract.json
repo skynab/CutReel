@@ -1,0 +1,1380 @@
+{
+  "version": {
+    "major": 1,
+    "minor": 5
+  },
+  "methods": [
+    {
+      "name": "api.version",
+      "since": "1.0",
+      "stable": true,
+      "summary": "The catalogue's version.",
+      "params": [],
+      "returns": "{major, minor}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "api.methods",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Every method, with its parameters.",
+      "params": [],
+      "returns": "{methods: [method]}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "project.open",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Open a project file in place of the one open now, and start its undo history afresh.",
+      "params": [
+        {
+          "name": "path",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": true
+    },
+    {
+      "name": "project.save",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Save the project, to its own file or to the path given, which becomes its file.",
+      "params": [
+        {
+          "name": "path",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "returns": "{path}",
+      "needsProjectFile": true
+    },
+    {
+      "name": "project.describe",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Every sequence, with its tracks, clips and markers, and every media file in the project.",
+      "params": [],
+      "returns": "{sequences: [sequence], media: [media], activeSequence}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "media.import",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Read a media file and add it to the project.",
+      "params": [
+        {
+          "name": "path",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "returns": "media",
+      "needsProjectFile": false
+    },
+    {
+      "name": "media.list",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Every media file in the project.",
+      "params": [],
+      "returns": "{media: [media]}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "sequences.create",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Add a sequence with no tracks.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "rate",
+          "type": "rate",
+          "required": true
+        },
+        {
+          "name": "width",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "height",
+          "type": "integer",
+          "required": true
+        }
+      ],
+      "returns": "{sequence}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "tracks.add",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Add a video or audio track to a sequence.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "kind",
+          "type": "enum:video|audio",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "returns": "{track}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "tracks.remove",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Remove a track and everything on it.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "tracks.setAudio",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Mute, solo, or set the gain and pan of a track; what is not given stays.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": true
+        },
+        {
+          "name": "muted",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "soloed",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "gainDb",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "pan",
+          "type": "number",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "tracks.setLocked",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Lock a track against edits, or unlock it.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": true
+        },
+        {
+          "name": "locked",
+          "type": "boolean",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "tracks.rename",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Name a track for what it holds.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.place",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Put part of a media file on a track: over what is there, or pushing it later. Times on the timeline must fall on the sequence's frames; sourceIn is taken to the nearest frame of the file.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": true
+        },
+        {
+          "name": "media",
+          "type": "id:media",
+          "required": true
+        },
+        {
+          "name": "at",
+          "type": "time",
+          "required": true
+        },
+        {
+          "name": "sourceIn",
+          "type": "time",
+          "required": false
+        },
+        {
+          "name": "duration",
+          "type": "time",
+          "required": false
+        },
+        {
+          "name": "mode",
+          "type": "enum:overwrite|insert",
+          "required": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "returns": "{clip}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.move",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Move a clip to a new start, and to another track if one is given; anything linked to it moves by the same amount.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "to",
+          "type": "time",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.trim",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Move one edge of a clip by delta; a ripple trim moves what follows it too.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "edge",
+          "type": "enum:in|out",
+          "required": true
+        },
+        {
+          "name": "delta",
+          "type": "time",
+          "required": true
+        },
+        {
+          "name": "ripple",
+          "type": "boolean",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.razor",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Cut the clip on a track at a time into two.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": true
+        },
+        {
+          "name": "at",
+          "type": "time",
+          "required": true
+        }
+      ],
+      "returns": "{clips: [left, right]}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.remove",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Remove clips, leaving gaps or, with ripple, closing them.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clips",
+          "type": "ids:clip",
+          "required": true
+        },
+        {
+          "name": "ripple",
+          "type": "boolean",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.link",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Link clips so they move, trim and are removed together.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clips",
+          "type": "ids:clip",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.unlink",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Break the link group a clip is in.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.setEnabled",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Switch a clip on or off without moving it.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.describe",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Everything a clip is set to: its place, transform, blend mode, sound, effects and keyframes, the keyframes at their times on the timeline.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        }
+      ],
+      "returns": "clip",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.setTransform",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Move, scale, rotate or fade a clip's picture; what is not given stays.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "positionX",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "positionY",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "scaleX",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "scaleY",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "rotation",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "anchorX",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "anchorY",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "opacity",
+          "type": "number",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.setBlendMode",
+      "since": "1.1",
+      "stable": true,
+      "summary": "How a clip's picture combines with what is under it.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "mode",
+          "type": "enum:normal|add|multiply|screen",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "clips.setAudio",
+      "since": "1.1",
+      "stable": true,
+      "summary": "A clip's gain in decibels and its pan from -1 to 1.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "gainDb",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "pan",
+          "type": "number",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "effects.add",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Add an effect to the end of a clip's stack, with any values that differ from its defaults.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "kind",
+          "type": "enum:blur|sharpen|distort",
+          "required": true
+        },
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "values",
+          "type": "numbers",
+          "required": false
+        }
+      ],
+      "returns": "{index}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "effects.update",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Switch an effect on or off, or change its values; it is named by its index in the stack.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "index",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "values",
+          "type": "numbers",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "effects.remove",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Remove an effect from a clip's stack; the ones after it move up one.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "index",
+          "type": "integer",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "keyframes.set",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Key a parameter of a clip at a time on the timeline inside the clip, replacing any keyframe already there.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "param",
+          "type": "enum:positionX|positionY|scaleX|scaleY|rotation|anchorX|anchorY|opacity|cropLeft|cropRight|cropTop|cropBottom|gainDb|pan|temperature|tint|exposure|contrast|saturation",
+          "required": true
+        },
+        {
+          "name": "at",
+          "type": "time",
+          "required": true
+        },
+        {
+          "name": "value",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "interpolation",
+          "type": "enum:hold|linear|bezier",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "keyframes.remove",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Remove the keyframe of a parameter at a time.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "clip",
+          "type": "id:clip",
+          "required": true
+        },
+        {
+          "name": "param",
+          "type": "enum:positionX|positionY|scaleX|scaleY|rotation|anchorX|anchorY|opacity|cropLeft|cropRight|cropTop|cropBottom|gainDb|pan|temperature|tint|exposure|contrast|saturation",
+          "required": true
+        },
+        {
+          "name": "at",
+          "type": "time",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "markers.add",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Add a marker; a duration of zero makes a one-frame marker.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "at",
+          "type": "time",
+          "required": true
+        },
+        {
+          "name": "duration",
+          "type": "time",
+          "required": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "colour",
+          "type": "integer",
+          "required": false
+        }
+      ],
+      "returns": "{marker}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "markers.update",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Change a marker's name, note or colour; the rest stays.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "marker",
+          "type": "id:marker",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "note",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "colour",
+          "type": "integer",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "markers.remove",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Remove a marker.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "marker",
+          "type": "id:marker",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "transitions.addDissolve",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Add a cross dissolve across the cut nearest a time; both clips need handles.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "track",
+          "type": "id:track",
+          "required": true
+        },
+        {
+          "name": "at",
+          "type": "time",
+          "required": true
+        },
+        {
+          "name": "duration",
+          "type": "time",
+          "required": true
+        }
+      ],
+      "returns": "{transition}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "transitions.remove",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Remove a transition.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "transition",
+          "type": "id:transition",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "transitions.setRange",
+      "since": "1.1",
+      "stable": true,
+      "summary": "Where a transition starts and how long it lasts; it has to stay across its cut.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "transition",
+          "type": "id:transition",
+          "required": true
+        },
+        {
+          "name": "start",
+          "type": "time",
+          "required": true
+        },
+        {
+          "name": "duration",
+          "type": "time",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "transitions.setKind",
+      "since": "1.1",
+      "stable": true,
+      "summary": "What kind of transition it is, and which way it moves.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "transition",
+          "type": "id:transition",
+          "required": true
+        },
+        {
+          "name": "kind",
+          "type": "enum:crossDissolve|wipe|slide|iris|zoom|push|dipToBlack",
+          "required": true
+        },
+        {
+          "name": "direction",
+          "type": "enum:right|left|down|up",
+          "required": false
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "transaction.begin",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Start gathering edits into one undo step. Transactions do not nest.",
+      "params": [],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "transaction.commit",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Keep the open transaction's edits.",
+      "params": [],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "transaction.abort",
+      "since": "1.0",
+      "stable": true,
+      "summary": "Undo every edit made since the transaction began.",
+      "params": [],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "render.start",
+      "since": "1.2",
+      "stable": true,
+      "summary": "Render a sequence, or the range from start to end of it, to a file. It runs as a job the script goes on while: render.progress and render.finished say how it goes. role renders one role's sound alone, a stem, alpha keeps the transparency, and bitDepth asks for bits a channel.",
+      "params": [
+        {
+          "name": "sequence",
+          "type": "id:sequence",
+          "required": true
+        },
+        {
+          "name": "path",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "start",
+          "type": "time",
+          "required": false
+        },
+        {
+          "name": "end",
+          "type": "time",
+          "required": false
+        },
+        {
+          "name": "audio",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "copy",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "videoCodec",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "audioCodec",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "bitRate",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "width",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "height",
+          "type": "integer",
+          "required": false
+        },
+        {
+          "name": "replace",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "role",
+          "type": "string",
+          "required": false,
+          "since": "1.4"
+        },
+        {
+          "name": "alpha",
+          "type": "boolean",
+          "required": false,
+          "since": "1.4"
+        },
+        {
+          "name": "bitDepth",
+          "type": "integer",
+          "required": false,
+          "since": "1.5"
+        }
+      ],
+      "returns": "{job, frames}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "render.status",
+      "since": "1.2",
+      "stable": true,
+      "summary": "How a render job stands.",
+      "params": [
+        {
+          "name": "job",
+          "type": "id:job",
+          "required": true
+        }
+      ],
+      "returns": "{job, state, path, framesDone, framesTotal, elapsedSeconds, error}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "render.cancel",
+      "since": "1.2",
+      "stable": true,
+      "summary": "Stop a render job. Nothing it wrote is left, and a file it would have replaced stays as it was.",
+      "params": [
+        {
+          "name": "job",
+          "type": "id:job",
+          "required": true
+        }
+      ],
+      "returns": "{}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "actions.list",
+      "since": "1.2",
+      "stable": true,
+      "summary": "The editor's actions a script may run, and whether this session can run them.",
+      "params": [],
+      "returns": "{actions: [{id, label, category}], runnable}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "actions.run",
+      "since": "1.2",
+      "stable": true,
+      "summary": "Run one of the editor's actions as its keystroke would: at the playhead, on the selection. What it would have shown in a message box comes back instead.",
+      "params": [
+        {
+          "name": "action",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "returns": "{messages: [{title, text, warning}]}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "editor.describe",
+      "since": "1.3",
+      "stable": true,
+      "summary": "Which sequence the editor shows, where its playhead is in that sequence's frames, and which clips are selected. Only in the editor.",
+      "params": [],
+      "returns": "{sequence, playhead, selection: [clip]}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "editor.setPlayhead",
+      "since": "1.3",
+      "stable": true,
+      "summary": "Put the editor's playhead on a frame of the sequence it shows, where actions.run acts.",
+      "params": [
+        {
+          "name": "at",
+          "type": "time",
+          "required": true
+        }
+      ],
+      "returns": "{sequence, playhead, selection}",
+      "needsProjectFile": false
+    },
+    {
+      "name": "editor.select",
+      "since": "1.3",
+      "stable": true,
+      "summary": "Select exactly these clips of the sequence the editor shows, the first as the one named first; none clears the selection.",
+      "params": [
+        {
+          "name": "clips",
+          "type": "ids:clip",
+          "required": false
+        }
+      ],
+      "returns": "{sequence, playhead, selection}",
+      "needsProjectFile": false
+    }
+  ],
+  "notifications": [
+    {
+      "name": "render.progress",
+      "since": "1.2",
+      "summary": "How far a render job has got. At most ten a second, and the first as soon as it starts.",
+      "params": [
+        {
+          "name": "job",
+          "type": "id:job",
+          "required": true
+        },
+        {
+          "name": "framesDone",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "framesTotal",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "elapsedSeconds",
+          "type": "number",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "render.finished",
+      "since": "1.2",
+      "summary": "A render job has ended. The last thing said about it; error is null unless it failed, and then has a code and a message.",
+      "params": [
+        {
+          "name": "job",
+          "type": "id:job",
+          "required": true
+        },
+        {
+          "name": "state",
+          "type": "enum:done|failed|cancelled",
+          "required": true
+        },
+        {
+          "name": "path",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "error",
+          "type": "error",
+          "required": false
+        },
+        {
+          "name": "framesEncoded",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "copied",
+          "type": "boolean",
+          "required": true
+        },
+        {
+          "name": "copyReason",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "textLayersSkipped",
+          "type": "integer",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "actions": [
+    "select-all",
+    "cut-clips",
+    "copy-clips",
+    "paste-clips",
+    "match-frame",
+    "make-subclip",
+    "delete-selected",
+    "ripple-delete",
+    "tool-select",
+    "tool-blade",
+    "tool-trim",
+    "tool-slip",
+    "tool-hand",
+    "toggle-snap",
+    "razor",
+    "add-dissolve",
+    "insert-from-source",
+    "overwrite-from-source",
+    "add-title",
+    "title-fade-in",
+    "title-fade-out",
+    "title-slide-on",
+    "title-typewriter",
+    "fit-music",
+    "add-marker",
+    "next-marker",
+    "previous-marker",
+    "resolve-comment",
+    "compare",
+    "match-shot",
+    "zoom-in",
+    "zoom-out",
+    "zoom-fit",
+    "safe-guides",
+    "reset-panels",
+    "play-pause",
+    "shuttle-back",
+    "shuttle-stop",
+    "shuttle-forward",
+    "step-back",
+    "step-forward",
+    "go-to-start",
+    "go-to-end",
+    "mark-in",
+    "mark-out",
+    "source-back",
+    "source-forward"
+  ],
+  "errors": [
+    {
+      "code": "parse-error",
+      "rpc": -32700
+    },
+    {
+      "code": "invalid-request",
+      "rpc": -32600
+    },
+    {
+      "code": "method-not-found",
+      "rpc": -32601
+    },
+    {
+      "code": "invalid-params",
+      "rpc": -32602
+    },
+    {
+      "code": "internal",
+      "rpc": -32603
+    },
+    {
+      "code": "invalid-state",
+      "rpc": -32000
+    },
+    {
+      "code": "not-found",
+      "rpc": -32000
+    },
+    {
+      "code": "unsupported",
+      "rpc": -32000
+    },
+    {
+      "code": "invalid-data",
+      "rpc": -32000
+    },
+    {
+      "code": "decode-failed",
+      "rpc": -32000
+    },
+    {
+      "code": "io",
+      "rpc": -32000
+    },
+    {
+      "code": "cancelled",
+      "rpc": -32000
+    },
+    {
+      "code": "unknown",
+      "rpc": -32000
+    },
+    {
+      "code": "already-exists",
+      "rpc": -32000
+    }
+  ]
+}

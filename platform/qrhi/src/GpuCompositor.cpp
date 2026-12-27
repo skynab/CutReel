@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 #include <QMatrix4x4>
@@ -24,6 +25,7 @@
 #define ZARO_HAS_VULKAN 0
 #endif
 
+#include "zaro/core/media/Rotation.h"
 #include "zaro/core/render/ColorCurveTable.h"
 #include "zaro/core/render/ColorPipeline.h"
 #include "zaro/core/render/Gamut.h"
@@ -254,8 +256,10 @@ void writeGrade(std::array<float, kUniformFloats>& uniformData, const render::Gr
 /// left the slot alone would inherit whatever the last present wrote and tone
 /// map a clip on its way into the frame rather than the frame on its way to the
 /// screen.
-void writeDisplay(std::array<float, kUniformFloats>& uniformData, float knee) {
+void writeDisplay(std::array<float, kUniformFloats>& uniformData, float knee,
+                  float encodeCurve = 0.0F) {
     uniformData[76] = knee;
+    uniformData[77] = encodeCurve;
 }
 
 void writeKeyer(std::array<float, kUniformFloats>& uniformData,
@@ -433,12 +437,18 @@ struct GpuCompositor::State {
     /// adopted this stays null and `rhi` points at someone else's.
     std::unique_ptr<QRhi> ownedRhi;
     QRhi* rhi{nullptr};
+    /// A cached frame expanded to float, for a device that cannot sample
+    /// RGBA16F. Kept so the fallback does not allocate a frame per frame.
+    render::RgbaImage expandedCache;
 
     // Presenting into an external target needs its own pipeline, because a
     // pipeline is tied to the render pass it was built for.
     std::unique_ptr<QRhiGraphicsPipeline> presentPipeline;
     /// Where the preview's highlights start rolling off. 1 is no rolloff.
     double presentKnee{1.0};
+    /// The curve a screen is shown the frame through, or none: see
+    /// `setPresentTransfer`.
+    std::optional<media::TransferFunction> presentTransfer;
     std::unique_ptr<QRhiShaderResourceBindings> presentBindings;
     std::unique_ptr<QRhiBuffer> presentUniforms;
     std::unique_ptr<QRhiBuffer> vertexBuffer;
@@ -810,12 +820,39 @@ Status GpuCompositor::draw(const render::RgbaImage& source, const model::Transfo
                            float lutAmount, const model::Mask* mask,
                            const render::KeyerConstants* keyer, const model::Vignette* vignette,
                            const model::Mask* wipe, const render::ColorCurveTable* hue) {
+    if (!source.isValid()) {
+        return Error{ErrorCode::InvalidData, "cannot draw an invalid image"};
+    }
+    return drawPixels(Pixels{source.row(0), source.width(), source.height(), false}, transform,
+                      blend, grade, curves, secondary, lut, lutAmount, mask, keyer, vignette, wipe,
+                      hue);
+}
+
+Status GpuCompositor::drawCached(const render::HalfImage& frame) {
+    State& state = *state_;
+    if (!frame.isValid()) {
+        return Error{ErrorCode::InvalidData, "cannot draw an invalid image"};
+    }
+    if (!state.rhi->isTextureFormatSupported(QRhiTexture::RGBA16F)) {
+        frame.expandInto(state.expandedCache);
+        return draw(state.expandedCache, model::Transform{});
+    }
+    return drawPixels(Pixels{frame.data(), frame.width(), frame.height(), true}, model::Transform{},
+                      BlendMode::Normal, {}, nullptr, nullptr, nullptr, 1.0F, nullptr, nullptr,
+                      nullptr, nullptr, nullptr);
+}
+
+Status GpuCompositor::drawPixels(const Pixels& source, const model::Transform& transform,
+                                 BlendMode blend, const render::GradeConstants& grade,
+                                 const render::CurveTable* curves,
+                                 const render::SecondaryConstants* secondary,
+                                 const render::LutTable* lut, float lutAmount,
+                                 const model::Mask* mask, const render::KeyerConstants* keyer,
+                                 const model::Vignette* vignette, const model::Mask* wipe,
+                                 const render::ColorCurveTable* hue) {
     State& state = *state_;
     if (!state.inFrame) {
         return Error{ErrorCode::Internal, "draw outside a frame"};
-    }
-    if (!source.isValid()) {
-        return Error{ErrorCode::InvalidData, "cannot draw an invalid image"};
     }
     if (transform.opacity <= 0.0 || transform.scaleX == 0.0 || transform.scaleY == 0.0) {
         return {};
@@ -827,17 +864,20 @@ Status GpuCompositor::draw(const render::RgbaImage& source, const model::Transfo
     }
 
     // Upload the source. RGBA32F straight from the working space, so nothing is
-    // quantised on the way to the GPU.
-    auto texture = std::unique_ptr<QRhiTexture>(
-        state.rhi->newTexture(QRhiTexture::RGBA32F, QSize(source.width(), source.height()), 1,
-                              QRhiTexture::UsedAsTransferSource));
+    // quantised on the way to the GPU -- or RGBA16F for a cached frame, which
+    // was quantised once already when it was stored.
+    auto texture = std::unique_ptr<QRhiTexture>(state.rhi->newTexture(
+        source.half ? QRhiTexture::RGBA16F : QRhiTexture::RGBA32F,
+        QSize(source.width, source.height), 1, QRhiTexture::UsedAsTransferSource));
     if (!texture->create()) {
         return Error{ErrorCode::Internal, "cannot allocate a source texture"};
     }
 
-    QImage staging(reinterpret_cast<const uchar*>(source.row(0)), source.width(), source.height(),
-                   source.width() * static_cast<int>(sizeof(render::Rgba)),
-                   QImage::Format_RGBA32FPx4);
+    const int pixelBytes = source.half ? 4 * static_cast<int>(sizeof(std::uint16_t))
+                                       : static_cast<int>(sizeof(render::Rgba));
+    QImage staging(static_cast<const uchar*>(source.data), source.width, source.height,
+                   source.width * pixelBytes,
+                   source.half ? QImage::Format_RGBA16FPx4 : QImage::Format_RGBA32FPx4);
     QRhiTextureSubresourceUploadDescription upload(staging.copy());
     QRhiTextureUploadDescription description({0, 0, upload});
 
@@ -855,8 +895,7 @@ Status GpuCompositor::draw(const render::RgbaImage& source, const model::Transfo
     matrix.scale(static_cast<float>(transform.scaleX), static_cast<float>(transform.scaleY));
     matrix.translate(static_cast<float>(-transform.anchorX),
                      static_cast<float>(-transform.anchorY));
-    matrix.scale(0.5F * static_cast<float>(source.width()),
-                 0.5F * static_cast<float>(source.height()));
+    matrix.scale(0.5F * static_cast<float>(source.width), 0.5F * static_cast<float>(source.height));
 
     auto uniforms = std::unique_ptr<QRhiBuffer>(
         state.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, kUniformBytes));
@@ -1182,16 +1221,23 @@ Status GpuCompositor::drawSource(const media::VideoFrame& source, const model::T
     const bool deep = format.bitsPerComponent > 8;
     const bool semiPlanar = format.planeCount == 2;
     const QSize sourceSize(source.width(), source.height());
+    // The stored picture turned the right way up, which is what pass one
+    // converts into: everything after it -- the transform, the crop, the
+    // anchor -- then works on an upright picture, as the CPU path's does. A
+    // quarter turn moves pixels onto pixels, so turning here, before anything
+    // is filtered, is exact.
+    const std::int32_t turn = source.rotation();
+    const QSize uprightSize = media::isSideways(turn) ? sourceSize.transposed() : sourceSize;
 
     // --- The staging surface for this draw ---------------------------------
     if (state.intermediateIndex >= state.intermediates.size()) {
         state.intermediates.emplace_back();
     }
     State::Intermediate& staging = state.intermediates[state.intermediateIndex++];
-    if (!staging.texture || staging.size != sourceSize) {
-        staging.size = sourceSize;
+    if (!staging.texture || staging.size != uprightSize) {
+        staging.size = uprightSize;
         staging.texture.reset(
-            state.rhi->newTexture(QRhiTexture::RGBA32F, sourceSize, 1, QRhiTexture::RenderTarget));
+            state.rhi->newTexture(QRhiTexture::RGBA32F, uprightSize, 1, QRhiTexture::RenderTarget));
         if (!staging.texture->create()) {
             return Error{ErrorCode::Unsupported, "this GPU cannot render to a float target"};
         }
@@ -1299,10 +1345,11 @@ Status GpuCompositor::drawSource(const media::VideoFrame& source, const model::T
     const YuvParameters parameters = parametersFor(source);
 
     QMatrix4x4 identity;
-    identity.ortho(-0.5F * static_cast<float>(sourceSize.width()),
-                   0.5F * static_cast<float>(sourceSize.width()),
-                   0.5F * static_cast<float>(sourceSize.height()),
-                   -0.5F * static_cast<float>(sourceSize.height()), -1.0F, 1.0F);
+    identity.ortho(-0.5F * static_cast<float>(uprightSize.width()),
+                   0.5F * static_cast<float>(uprightSize.width()),
+                   0.5F * static_cast<float>(uprightSize.height()),
+                   -0.5F * static_cast<float>(uprightSize.height()), -1.0F, 1.0F);
+    identity.rotate(static_cast<float>(turn), 0.0F, 0.0F, 1.0F);
     identity.scale(0.5F * static_cast<float>(sourceSize.width()),
                    0.5F * static_cast<float>(sourceSize.height()));
 
@@ -1365,7 +1412,7 @@ Status GpuCompositor::drawSource(const media::VideoFrame& source, const model::T
     cb->beginPass(staging.target.get(), QColor::fromRgbF(0, 0, 0, 0), {1.0F, 0}, batch);
     cb->setGraphicsPipeline(state.yuvPipelines[0].get());
     cb->setViewport(
-        {0, 0, static_cast<float>(sourceSize.width()), static_cast<float>(sourceSize.height())});
+        {0, 0, static_cast<float>(uprightSize.width()), static_cast<float>(uprightSize.height())});
     cb->setShaderResources(convertBindings.get());
     cb->setVertexInput(0, 1, &vertexInput);
     cb->draw(6);
@@ -1390,8 +1437,10 @@ Status GpuCompositor::drawSource(const media::VideoFrame& source, const model::T
     matrix.scale(static_cast<float>(transform.scaleX), static_cast<float>(transform.scaleY));
     matrix.translate(static_cast<float>(-transform.anchorX),
                      static_cast<float>(-transform.anchorY));
-    matrix.scale(0.5F * static_cast<float>(sourceSize.width()),
-                 0.5F * static_cast<float>(sourceSize.height()));
+    // The size the picture is, not the number of pixels holding it: a proxy
+    // goes up at its own size above and is drawn here at its original's.
+    matrix.scale(0.5F * static_cast<float>(source.displayWidth()),
+                 0.5F * static_cast<float>(source.displayHeight()));
 
     auto uniforms = std::unique_ptr<QRhiBuffer>(
         state.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, kUniformBytes));
@@ -1475,6 +1524,10 @@ Status GpuCompositor::drawSource(const media::VideoFrame& source, const model::T
 
 void GpuCompositor::setPresentKnee(double knee) {
     state_->presentKnee = knee;
+}
+
+void GpuCompositor::setPresentTransfer(std::optional<media::TransferFunction> transfer) {
+    state_->presentTransfer = transfer;
 }
 
 Status GpuCompositor::presentInto(::QRhiCommandBuffer* commandBuffer, ::QRhiRenderTarget* target) {
@@ -1593,7 +1646,11 @@ Status GpuCompositor::presentInto(::QRhiCommandBuffer* commandBuffer, ::QRhiRend
     // applied to it, and a second one would cut holes in the composite.
     writeKeyer(uniformData, nullptr);
     // The one place it is not 1: this is the frame reaching the screen.
-    writeDisplay(uniformData, static_cast<float>(state.presentKnee));
+    // One more than the shader's curve id, so zero can mean "leave it linear".
+    writeDisplay(uniformData, static_cast<float>(state.presentKnee),
+                 state.presentTransfer
+                     ? static_cast<float>(transferIdFor(*state.presentTransfer) + 1)
+                     : 0.0F);
     batch->updateDynamicBuffer(state.presentUniforms.get(), 0, kUniformBytes, uniformData.data());
 
     // Clear to opaque black: the bars either side of a letterboxed frame are

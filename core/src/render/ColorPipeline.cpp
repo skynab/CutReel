@@ -5,9 +5,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <utility>
 
+#include "zaro/core/Parallel.h"
 #include "zaro/core/render/Gamut.h"
 
 namespace zaro::render {
@@ -57,8 +59,15 @@ YuvScale scaleFor(ColorRange range, int bitDepth) {
     return {16.0F * scale, 1.0F / (219.0F * scale), 1.0F / (224.0F * scale)};
 }
 
+/// Written out rather than std::clamp, which returns a reference: in the
+/// per-pixel loops MSVC kept each value in memory to have something to refer
+/// to. Two selects, each exactly what one SSE max or min instruction does, so
+/// there is no branch for a picture's values to mispredict; nested, MSVC made
+/// branches of them. This form also sends NaN to 0, where std::clamp passes it
+/// through.
 float clamp01(float value) {
-    return std::clamp(value, 0.0F, 1.0F);
+    const float floored = value > 0.0F ? value : 0.0F;
+    return floored < 1.0F ? floored : 1.0F;
 }
 
 }  // namespace
@@ -275,30 +284,40 @@ namespace {
 /// smooth and bounded to [0,1], so a table with linear interpolation is
 /// accurate to far better than 8-bit quantisation at the price of an index and
 /// a multiply.
+///
+/// The lookup is written for the loop it sits in, three times a pixel: no
+/// branch, a 32-bit index, and the clamp in registers. MSVC turned the plainer
+/// form -- std::clamp, a size_t index, an early return at the top -- into a
+/// call with the value parked in memory, a branchy unsigned conversion, and a
+/// branch that the edges of a white title mispredicted; together they were most
+/// of the cost of an export's last step before the encoder.
 class TransferLut {
 public:
-    static constexpr std::size_t kSteps = 4096;
+    static constexpr std::int32_t kSteps = 4096;
 
     TransferLut(TransferFunction transfer, bool toLinearDirection) {
-        for (std::size_t i = 0; i <= kSteps; ++i) {
+        for (std::int32_t i = 0; i <= kSteps; ++i) {
             const auto value = static_cast<float>(i) / static_cast<float>(kSteps);
-            table_[i] = toLinearDirection ? toLinearScalar(value, transfer)
-                                          : fromLinearScalar(value, transfer);
+            table_[static_cast<std::size_t>(i)] = toLinearDirection
+                                                      ? toLinearScalar(value, transfer)
+                                                      : fromLinearScalar(value, transfer);
         }
+        // The top again, one past it: 1.0 reads a pair like every other value,
+        // with nothing to add, instead of needing a test of its own.
+        constexpr auto kTop = static_cast<std::size_t>(kSteps);
+        table_[kTop + 1] = table_[kTop];
     }
 
     [[nodiscard]] float operator()(float value) const noexcept {
-        const float scaled = std::clamp(value, 0.0F, 1.0F) * static_cast<float>(kSteps);
-        const auto index = static_cast<std::size_t>(scaled);
-        if (index >= kSteps) {
-            return table_[kSteps];
-        }
+        const float scaled = clamp01(value) * static_cast<float>(kSteps);
+        const auto index = static_cast<std::int32_t>(scaled);
         const float fraction = scaled - static_cast<float>(index);
-        return table_[index] + (table_[index + 1] - table_[index]) * fraction;
+        const float below = table_[static_cast<std::size_t>(index)];
+        return below + ((table_[static_cast<std::size_t>(index) + 1] - below) * fraction);
     }
 
 private:
-    std::array<float, kSteps + 1> table_{};
+    std::array<float, kSteps + 2> table_{};
 };
 
 /// One table per curve per direction, built once. There are a handful of curves
@@ -376,28 +395,31 @@ Status toLinear(const media::VideoFrame& source, RgbaImage& out) {
         // limited-range RGB file is not a thing cameras or editors produce.
         constexpr float kInv255 = 1.0F / 255.0F;
 
-        for (std::int32_t y = 0; y < height; ++y) {
-            const std::uint8_t* row =
-                source.plane(0) +
-                static_cast<std::size_t>(y) * static_cast<std::size_t>(source.stride(0));
-            Rgba* destination = out.row(y);
-            for (std::int32_t x = 0; x < width; ++x) {
-                const std::int32_t at = x * components;
-                const float r = rgbLut(static_cast<float>(row[at]) * kInv255);
-                const float g = rgbLut(static_cast<float>(row[at + 1]) * kInv255);
-                const float b = rgbLut(static_cast<float>(row[at + 2]) * kInv255);
-                // Straight alpha, as every RGBA still stores it. The compositor
-                // premultiplies where it needs to; doing it here would be doing
-                // it twice.
-                const float a = format.hasAlpha ? static_cast<float>(row[at + 3]) * kInv255 : 1.0F;
-                if (convertRgbGamut) {
-                    const auto converted = rgbGamut.apply(r, g, b);
-                    destination[x] = Rgba{converted[0], converted[1], converted[2], a};
-                } else {
-                    destination[x] = Rgba{r, g, b, a};
+        parallelRows(height, rowsWorthAPiece(width), [&](std::int32_t first, std::int32_t last) {
+            for (std::int32_t y = first; y < last; ++y) {
+                const std::uint8_t* row =
+                    source.plane(0) +
+                    static_cast<std::size_t>(y) * static_cast<std::size_t>(source.stride(0));
+                Rgba* destination = out.row(y);
+                for (std::int32_t x = 0; x < width; ++x) {
+                    const std::int32_t at = x * components;
+                    const float r = rgbLut(static_cast<float>(row[at]) * kInv255);
+                    const float g = rgbLut(static_cast<float>(row[at + 1]) * kInv255);
+                    const float b = rgbLut(static_cast<float>(row[at + 2]) * kInv255);
+                    // Straight alpha, as every RGBA still stores it. The compositor
+                    // premultiplies where it needs to; doing it here would be doing
+                    // it twice.
+                    const float a =
+                        format.hasAlpha ? static_cast<float>(row[at + 3]) * kInv255 : 1.0F;
+                    if (convertRgbGamut) {
+                        const auto converted = rgbGamut.apply(r, g, b);
+                        destination[x] = Rgba{converted[0], converted[1], converted[2], a};
+                    } else {
+                        destination[x] = Rgba{r, g, b, a};
+                    }
                 }
             }
-        }
+        });
         return {};
     }
 
@@ -449,110 +471,139 @@ Status toLinear(const media::VideoFrame& source, RgbaImage& out) {
     // Row pointers rather than a per-pixel accessor. sampleAt() carries
     // always-on bounds checks, which are the right thing everywhere except the
     // one place they run six million times a frame.
-    for (std::int32_t y = 0; y < height; ++y) {
-        const std::int32_t chromaY = y >> format.chromaShiftY;
-        const std::uint8_t* lumaRow =
-            source.plane(0) +
-            static_cast<std::size_t>(y) * static_cast<std::size_t>(source.stride(0));
-        const std::uint8_t* cbRow =
-            source.plane(1) +
-            static_cast<std::size_t>(chromaY) * static_cast<std::size_t>(source.stride(1));
-        const std::uint8_t* crRow =
-            semiPlanar ? nullptr
-                       : source.plane(2) + static_cast<std::size_t>(chromaY) *
-                                               static_cast<std::size_t>(source.stride(2));
+    parallelRows(height, rowsWorthAPiece(width), [&](std::int32_t first, std::int32_t last) {
+        for (std::int32_t y = first; y < last; ++y) {
+            const std::int32_t chromaY = y >> format.chromaShiftY;
+            const std::uint8_t* lumaRow =
+                source.plane(0) +
+                static_cast<std::size_t>(y) * static_cast<std::size_t>(source.stride(0));
+            const std::uint8_t* cbRow =
+                source.plane(1) +
+                static_cast<std::size_t>(chromaY) * static_cast<std::size_t>(source.stride(1));
+            const std::uint8_t* crRow =
+                semiPlanar ? nullptr
+                           : source.plane(2) + static_cast<std::size_t>(chromaY) *
+                                                   static_cast<std::size_t>(source.stride(2));
 
-        Rgba* destination = out.row(y);
-        for (std::int32_t x = 0; x < width; ++x) {
-            const std::int32_t chromaX = x >> format.chromaShiftX;
+            Rgba* destination = out.row(y);
+            for (std::int32_t x = 0; x < width; ++x) {
+                const std::int32_t chromaX = x >> format.chromaShiftX;
 
-            float rawY = readSample(lumaRow, x);
-            float rawCb = 0.0F;
-            float rawCr = 0.0F;
-            if (semiPlanar) {
-                // NV12 and P010 interleave Cb and Cr in one plane.
-                rawCb = readSample(cbRow, chromaX * 2);
-                rawCr = readSample(cbRow, chromaX * 2 + 1);
-            } else {
-                rawCb = readSample(cbRow, chromaX);
-                rawCr = readSample(crRow, chromaX);
-            }
-            if (deep) {
-                rawY *= deepShift;
-                rawCb *= deepShift;
-                rawCr *= deepShift;
-            }
+                float rawY = readSample(lumaRow, x);
+                float rawCb = 0.0F;
+                float rawCr = 0.0F;
+                if (semiPlanar) {
+                    // NV12 and P010 interleave Cb and Cr in one plane.
+                    rawCb = readSample(cbRow, chromaX * 2);
+                    rawCr = readSample(cbRow, chromaX * 2 + 1);
+                } else {
+                    rawCb = readSample(cbRow, chromaX);
+                    rawCr = readSample(crRow, chromaX);
+                }
+                if (deep) {
+                    rawY *= deepShift;
+                    rawCb *= deepShift;
+                    rawCr *= deepShift;
+                }
 
-            const float yy = (rawY - scale.lumaOffset) * scale.lumaScale;
-            // Chroma is centred on the midpoint of its range, not on zero.
-            const float cbCentred = (rawCb - midpoint) * scale.chromaScale;
-            const float crCentred = (rawCr - midpoint) * scale.chromaScale;
+                const float yy = (rawY - scale.lumaOffset) * scale.lumaScale;
+                // Chroma is centred on the midpoint of its range, not on zero.
+                const float cbCentred = (rawCb - midpoint) * scale.chromaScale;
+                const float crCentred = (rawCr - midpoint) * scale.chromaScale;
 
-            const float rPrime = yy + crToR * crCentred;
-            const float gPrime = yy - crToG * crCentred - cbToG * cbCentred;
-            const float bPrime = yy + cbToB * cbCentred;
+                const float rPrime = yy + crToR * crCentred;
+                const float gPrime = yy - crToG * crCentred - cbToG * cbCentred;
+                const float bPrime = yy + cbToB * cbCentred;
 
-            const float r = lut(rPrime);
-            const float g = lut(gPrime);
-            const float b = lut(bPrime);
-            if (convertGamut) {
-                const auto converted = gamut.apply(r, g, b);
-                destination[x] = Rgba{converted[0], converted[1], converted[2], 1.0F};
-            } else {
-                destination[x] = Rgba{r, g, b, 1.0F};
+                const float r = lut(rPrime);
+                const float g = lut(gPrime);
+                const float b = lut(bPrime);
+                if (convertGamut) {
+                    const auto converted = gamut.apply(r, g, b);
+                    destination[x] = Rgba{converted[0], converted[1], converted[2], 1.0F};
+                } else {
+                    destination[x] = Rgba{r, g, b, 1.0F};
+                }
             }
         }
-    }
+    });
     return {};
 }
 
 namespace {
 
-/// The one encode both public forms use, so the pixels they write cannot drift
-/// apart -- an export with alpha and one without have to agree about colour, or
-/// a graphic delivered both ways comes back two different pictures.
-Status toDisplay(const RgbaImage& source, std::uint8_t* destination, std::int32_t strideBytes,
+/// The nearest whole step to a value already clamped to [0, top].
+///
+/// Not std::lround, which MSVC makes a call into the C runtime: three of them
+/// a pixel, six million a 1080p frame, were most of the time an export spent
+/// on its own side of the encoder. Adding a half and truncating is the same
+/// rounding for anything that cannot be negative.
+template <typename Sample>
+Sample toStep(float scaled) {
+    return static_cast<Sample>(static_cast<std::int32_t>(scaled + 0.5F));
+}
+
+/// The one encode every public form uses, so the pixels they write cannot drift
+/// apart -- an export with alpha and one without have to agree about colour
+/// wherever the picture is solid, or a graphic delivered both ways comes back
+/// two different pictures. Where it is not solid they differ on purpose: one is
+/// straight, the other is over black. The same holds between depths: a 16-bit
+/// value is the same light as the 8-bit one, measured on a finer rule.
+template <typename Sample>
+Status toDisplay(const RgbaImage& source, Sample* destination, std::int32_t strideBytes,
                  TransferFunction transfer, bool withAlpha) {
+    constexpr float kTop = static_cast<float>(std::numeric_limits<Sample>::max());
     const std::int32_t components = withAlpha ? 4 : 3;
     if (!source.isValid()) {
         return Error{ErrorCode::InvalidData, "cannot encode an invalid image"};
     }
-    if (destination == nullptr || strideBytes < source.width() * components) {
+    if (destination == nullptr ||
+        strideBytes < source.width() * components * static_cast<std::int32_t>(sizeof(Sample)) ||
+        strideBytes % static_cast<std::int32_t>(sizeof(Sample)) != 0) {
         return Error{ErrorCode::InvalidData, "destination buffer is too small"};
     }
+    const std::size_t stride = static_cast<std::size_t>(strideBytes) / sizeof(Sample);
 
     const TransferLut& lut = lutFor(transfer, false);
 
-    for (std::int32_t y = 0; y < source.height(); ++y) {
-        const Rgba* pixels = source.row(y);
-        std::uint8_t* out =
-            destination + static_cast<std::size_t>(y) * static_cast<std::size_t>(strideBytes);
-        for (std::int32_t x = 0; x < source.width(); ++x) {
-            const Rgba& pixel = pixels[x];
-            // Un-premultiply against the composited alpha. Fully transparent
-            // pixels have no colour to recover, so they become black rather
-            // than a division by zero.
-            const float alpha = pixel.a;
-            const float inverse = alpha > 1e-6F ? 1.0F / alpha : 0.0F;
+    parallelRows(
+        source.height(), rowsWorthAPiece(source.width()),
+        [&](std::int32_t first, std::int32_t last) {
+            for (std::int32_t y = first; y < last; ++y) {
+                const Rgba* pixels = source.row(y);
+                Sample* out = destination + static_cast<std::size_t>(y) * stride;
+                for (std::int32_t x = 0; x < source.width(); ++x) {
+                    const Rgba& pixel = pixels[x];
+                    // With alpha, the colour is un-premultiplied against it: straight,
+                    // as every format with an alpha channel expects. Fully transparent
+                    // pixels have no colour to recover, so they become black rather
+                    // than a division by zero.
+                    //
+                    // Without, the colour stays as it is, which in a premultiplied
+                    // working space is the picture over black -- the same pixels as the
+                    // same graphic laid over a black solid. Dividing here too made a
+                    // half-transparent title come out solid, and the soft edge of every
+                    // letter over nothing come out at full strength.
+                    const float alpha = pixel.a;
+                    const float inverse = !withAlpha ? 1.0F : alpha > 1e-6F ? 1.0F / alpha : 0.0F;
 
-            const auto encode = [&](float value) {
-                return static_cast<std::uint8_t>(
-                    std::lround(clamp01(lut(clamp01(value * inverse))) * 255.0F));
-            };
-            out[(x * components) + 0] = encode(pixel.r);
-            out[(x * components) + 1] = encode(pixel.g);
-            out[(x * components) + 2] = encode(pixel.b);
-            if (withAlpha) {
-                // Straight alpha, and linear: coverage is not a light level, so
-                // the transfer curve has no business on it. Every format that
-                // carries an alpha channel -- ProRes 4444, PNG, QuickTime RLE
-                // -- expects it straight, which is why the colour above is
-                // divided by it rather than left premultiplied.
-                out[(x * components) + 3] =
-                    static_cast<std::uint8_t>(std::lround(clamp01(alpha) * 255.0F));
+                    const auto encode = [&](float value) {
+                        return toStep<Sample>(clamp01(lut(clamp01(value * inverse))) * kTop);
+                    };
+                    out[(x * components) + 0] = encode(pixel.r);
+                    out[(x * components) + 1] = encode(pixel.g);
+                    out[(x * components) + 2] = encode(pixel.b);
+                    if (withAlpha) {
+                        // Straight alpha, and linear: coverage is not a light level, so
+                        // the transfer curve has no business on it. Every format that
+                        // carries an alpha channel -- ProRes 4444, PNG, QuickTime RLE
+                        // -- expects it straight, which is why the colour above is
+                        // divided by it rather than left premultiplied.
+                        out[(x * components) + 3] = toStep<Sample>(clamp01(alpha) * kTop);
+                    }
+                }
             }
-        }
-    }
+        });
     return {};
 }
 
@@ -565,6 +616,16 @@ Status toDisplayRgb24(const RgbaImage& source, std::uint8_t* destination, std::i
 
 Status toDisplayRgba32(const RgbaImage& source, std::uint8_t* destination, std::int32_t strideBytes,
                        TransferFunction transfer) {
+    return toDisplay(source, destination, strideBytes, transfer, true);
+}
+
+Status toDisplayRgb48(const RgbaImage& source, std::uint16_t* destination, std::int32_t strideBytes,
+                      TransferFunction transfer) {
+    return toDisplay(source, destination, strideBytes, transfer, false);
+}
+
+Status toDisplayRgba64(const RgbaImage& source, std::uint16_t* destination,
+                       std::int32_t strideBytes, TransferFunction transfer) {
     return toDisplay(source, destination, strideBytes, transfer, true);
 }
 

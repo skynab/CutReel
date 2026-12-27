@@ -85,6 +85,9 @@ void ProgramMonitor::render(QRhiCommandBuffer* commandBuffer) {
     // from the sequence on every frame rather than set once, because the
     // delivery is an ordinary undoable edit and can change under us.
     compositor_->setPresentKnee(sequence_->output().highlightKnee);
+    // And through the same curve: Qt hands this widget's float buffer to the
+    // window as it is, so the curve is not applied anywhere after here.
+    compositor_->setPresentTransfer(sequence_->output().transfer);
     if (comparing_) {
         if (const Status status = renderComparison(commandBuffer); !status) {
             lastError_ = QString::fromStdString(status.error().toString());

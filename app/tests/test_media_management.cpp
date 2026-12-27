@@ -5,15 +5,18 @@
 
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMimeData>
+#include <QThread>
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <system_error>
 
 #include <catch2/catch_test_macros.hpp>
@@ -25,6 +28,7 @@
 #include "MediaBrowser.h"
 #include "ProgramMonitor.h"
 #include "ProjectBin.h"
+#include "ThumbnailCache.h"
 #include "TimelineWidget.h"
 
 // The suite was written inside main(), which had this at file scope; the
@@ -362,21 +366,38 @@ TEST_CASE("A proxy is swapped in for preview and ignored on export", "[gui]") {
     QApplication::processEvents();
     const double viaProxy = meanGray(settledGrab(window.monitor()));
 
-    // What was read, rather than what it looked like: the proxy is a
-    // faithful copy at a quarter of the width, so judging it by
-    // brightness would be judging the resampler. The decoded frame's
-    // size says which file the pixels came from and nothing else does.
+    // Which file was read: the decoded frame's own pixels say so, and
+    // nothing on screen does any more, because a proxy is drawn at the size
+    // of what it stands in for.
     const auto probeAt = zaro::time::RationalTime{brightFrame, sequence.frameRate()};
-    const auto mediaId = window.project().media().front().id;
-    auto small = window.frameSource().imageFor(mediaId, probeAt);
+    const auto& first = window.project().media().front();
+    auto small = window.frames()->sourceFrameFor(first.id, probeAt);
     if (!small) {
-        zaro::app::testing::failf("the proxy does not decode\n");
+        // With the reason: this has failed about one full run in five and
+        // never alone, and the bare message could not say whether the file
+        // was missing, held open, or read and refused.
+        zaro::app::testing::failf("the proxy does not decode: %s\n",
+                                  small.error().toString().c_str());
     }
     const std::int32_t proxyWidth = (*small)->width();
     std::printf("  proxies: %.1f from the original, %.1f from a %d-wide proxy\n", fromOriginal,
                 viaProxy, proxyWidth);
     if (proxyWidth != 96) {
         zaro::app::testing::failf("reading proxies gave a %d-wide picture\n", proxyWidth);
+    }
+    // And what it looks like: the same picture, softer. This read 0.09 of
+    // the original's brightness -- exactly the proxy's share of the frame's
+    // area -- while proxies were drawn at their own pixel size.
+    const zaro::media::VideoStreamInfo* video = first.info.primaryVideo();
+    REQUIRE(video != nullptr);
+    if ((*small)->displayWidth() != video->width || (*small)->displayHeight() != video->height) {
+        zaro::app::testing::failf("a proxy of a %dx%d clip is drawn at %dx%d\n", video->width,
+                                  video->height, (*small)->displayWidth(),
+                                  (*small)->displayHeight());
+    }
+    if (std::abs(viaProxy - fromOriginal) > fromOriginal * 0.1) {
+        zaro::app::testing::failf("the proxy previews at %.2f of the original's brightness\n",
+                                  viaProxy / fromOriginal);
     }
 
     // Back to the originals, which is also what export uses whatever
@@ -731,28 +752,35 @@ TEST_CASE("Making a proxy, then editing against it", "[gui]") {
         zaro::app::testing::failf("the proxy is a different length from the media\n");
     }
 
-    // And switching to proxies really reads the smaller file.
+    // And switching to proxies really reads the smaller file. Asked of the
+    // decoded frame, whose pixels are the file's: the picture is the
+    // original's size either way, because that is how big a proxy is drawn.
     const auto probeAt = zaro::time::RationalTime{3, zaro::time::rates::fps25};
     window.project().setUsingProxies(true);
     if (Status reopened = window.reopenMedia(); !reopened) {
         zaro::app::testing::failf("%s\n", reopened.error().toString().c_str());
     }
-    auto onProxy = window.frameSource().imageFor(heavyId, probeAt);
+    auto onProxy = window.frames()->sourceFrameFor(heavyId, probeAt);
     if (!onProxy) {
         zaro::app::testing::failf("the proxy does not decode\n");
     }
     const std::int32_t proxyWidth = (*onProxy)->width();
+    const std::int32_t proxyDrawnWidth = (*onProxy)->displayWidth();
     window.project().setUsingProxies(false);
     if (Status reopened = window.reopenMedia(); !reopened) {
         zaro::app::testing::failf("%s\n", reopened.error().toString().c_str());
     }
-    auto onOriginal = window.frameSource().imageFor(heavyId, probeAt);
+    auto onOriginal = window.frames()->sourceFrameFor(heavyId, probeAt);
     if (!onOriginal) {
         zaro::app::testing::failf("the original does not decode\n");
     }
     if (!(proxyWidth < (*onOriginal)->width())) {
         zaro::app::testing::failf("reading proxies gave the same size picture (%d vs %d)\n",
                                   proxyWidth, (*onOriginal)->width());
+    }
+    if (proxyDrawnWidth != (*onOriginal)->width()) {
+        zaro::app::testing::failf("a proxy of a %d-wide clip is drawn %d wide\n",
+                                  (*onOriginal)->width(), proxyDrawnWidth);
     }
 
     while (window.commands().canUndo()) {
@@ -962,6 +990,81 @@ TEST_CASE("Relinking a file that really moved", "[gui]") {
     QApplication::processEvents();
 }
 
+// Relinking a file an old project could not find when it was opened.
+TEST_CASE("A file missing since an old project opened is caught up when relinked", "[gui]") {
+    // The catch-up on opening reads each file again for what its project's
+    // build did not record -- but only the files that are there. One found
+    // later by relinking has clips set up against the stored pixels, and a
+    // phone clip stood up by hand would show turned twice until the project
+    // was reopened.
+    auto& window = zaro::app::testing::gui();
+    const zaro::app::testing::Rewind rewind;
+    const std::filesystem::path relinkRoot =
+        std::filesystem::temp_directory_path() / "zaro-selftest-relink-old";
+    zaro::app::testing::discard(relinkRoot);
+    std::filesystem::create_directories(relinkRoot / "found");
+    const std::filesystem::path found = relinkRoot / "found" / "rotated_texture.mp4";
+    std::filesystem::copy_file(zaro::app::testing::mediaFixture("rotated_texture.mp4"), found);
+
+    auto probed = zaro::platform::ffmpeg::probe(found.string());
+    if (!probed) {
+        zaro::app::testing::failf("%s (run testdata/generate.sh)\n",
+                                  probed.error().toString().c_str());
+    }
+    // As 0.7.2 saved it: no turn recorded, and nowhere it can be found.
+    zaro::model::MediaRef old;
+    old.path = (relinkRoot / "gone" / "rotated_texture.mp4").string();
+    old.name = "rotated_texture";
+    old.info = *probed;
+    old.info.revision = 1;
+    old.info.videoStreams.front().rotationDegrees = 0;
+    auto imported = zaro::edit::makeImportMedia(window.project(), old);
+    REQUIRE(imported);
+    window.commands().execute(window.project(), std::move(*imported));
+    const auto oldId = window.project().media().back().id;
+
+    const auto sequenceId = window.sequence()->id();
+    const auto trackId = window.sequence()->videoTracks().front().id();
+    const zaro::time::Rational rate = window.sequence()->frameRate();
+    zaro::model::Clip clip;
+    clip.id = window.project().ids().next<zaro::model::ClipTag>();
+    clip.source = oldId;
+    clip.sourceRange = zaro::time::TimeRange{zaro::time::RationalTime{0, rate},
+                                             zaro::time::RationalTime{10, rate}};
+    clip.timelineRange = zaro::time::TimeRange{zaro::time::RationalTime{5000, rate},
+                                               zaro::time::RationalTime{10, rate}};
+    clip.transform.rotationDegrees = 90.0;  // stood up by hand
+    const auto clipId = clip.id;
+    auto overwrite = zaro::edit::makeOverwrite(window.project(), {sequenceId, trackId}, clip);
+    REQUIRE(overwrite);
+    window.commands().execute(window.project(), std::move(*overwrite));
+    const auto turnOf = [&] {
+        const auto* placed =
+            window.project().findSequence(sequenceId)->findTrack(trackId)->find(clipId);
+        REQUIRE(placed != nullptr);
+        return placed->transform.rotationDegrees;
+    };
+
+    auto report = window.relinkMedia(relinkRoot.string());
+    if (!report) {
+        zaro::app::testing::failf("%s\n", report.error().toString().c_str());
+    }
+    REQUIRE(report->matches.size() == 1);
+    CHECK(window.project().findMedia(oldId)->info.revision == zaro::media::kProbeRevision);
+    CHECK(window.project().findMedia(oldId)->info.primaryVideo()->rotationDegrees == 90);
+    CHECK(turnOf() == 0.0);
+    // One step with the relink, and undone with it.
+    window.commands().undo(window.project());
+    CHECK(window.project().findMedia(oldId)->path == old.path);
+    CHECK(turnOf() == 90.0);
+
+    while (window.commands().canUndo()) {
+        window.commands().undo(window.project());
+    }
+    static_cast<void>(window.reopenMedia());
+    zaro::app::testing::discard(relinkRoot);
+}
+
 // The media browser: look through a folder, take what is wanted.
 TEST_CASE("The media browser imports what is wanted", "[gui]") {
     auto& window = zaro::app::testing::gui();
@@ -1102,8 +1205,8 @@ TEST_CASE("Files dropped on the media pane are imported", "[gui]") {
     const auto drag = [bin](const QList<QUrl>& urls) {
         QMimeData mime;
         mime.setUrls(urls);
-        QDragEnterEvent entering{QPoint{bin->width() / 2, bin->height() / 2}, Qt::CopyAction, &mime,
-                                 Qt::LeftButton, Qt::NoModifier};
+        QDragEnterEvent entering =
+            zaro::app::testing::dragEnterAt(QPoint{bin->width() / 2, bin->height() / 2}, &mime);
         QApplication::sendEvent(bin, &entering);
         return entering.isAccepted();
     };
@@ -1323,4 +1426,53 @@ TEST_CASE("Media pane rows show a frame of the file", "[gui]") {
     }
     QApplication::processEvents();
     zaro::app::testing::discard(posterRoot);
+}
+
+TEST_CASE("A proxy's thumbnails are the picture it stands in for", "[gui]") {
+    // A proxy of a phone's portrait clip made before proxies were made
+    // upright is the stored frame, on its side. The bin's poster and the
+    // filmstrip read the proxy when proxies are on, so without being told
+    // the picture they showed it sideways -- and as wide as the proxy is.
+    const std::string original = zaro::app::testing::mediaFixture("rotated_texture.mp4");
+    const std::string proxy = zaro::app::testing::mediaFixture("sideways_proxy.mp4");
+    if (!std::filesystem::exists(original) || !std::filesystem::exists(proxy)) {
+        SKIP("no rotation fixtures: run ./testdata/generate.sh");
+    }
+    auto probed = zaro::platform::ffmpeg::probe(original);
+    if (!probed || probed->primaryVideo() == nullptr) {
+        zaro::app::testing::failf("could not probe %s\n", original.c_str());
+    }
+    const media::PictureShape picture = probed->primaryVideo()->shape();
+
+    zaro::app::ThumbnailCache cache;
+    const time::RationalTime at{4, time::rates::fps25};
+    const auto thumbnail = [&](const std::string& path,
+                               const std::optional<media::PictureShape>& standIn) {
+        (void)cache.lookup(path, at, 64, standIn);
+        QElapsedTimer waited;
+        waited.start();
+        while (!cache.idle() && waited.elapsed() < 10000) {
+            QThread::msleep(5);
+        }
+        return cache.lookup(path, at, 64, standIn);
+    };
+
+    // The original, which carries its own turn, and the old proxy, told the
+    // picture it stands in for: the same 180x320 picture at 64 tall, bright at
+    // the top right.
+    for (const bool isProxy : {false, true}) {
+        const std::string& path = isProxy ? proxy : original;
+        const QImage image = thumbnail(path, isProxy ? std::optional{picture} : std::nullopt);
+        INFO(path);
+        REQUIRE_FALSE(image.isNull());
+        CHECK(image.width() == 36);
+        CHECK(image.height() == 64);
+        const auto lum = [&](int x, int y) { return qGray(image.pixel(x, y)); };
+        INFO("top left " << lum(9, 16) << ", top right " << lum(27, 16) << ", bottom left "
+                         << lum(9, 48) << ", bottom right " << lum(27, 48));
+        CHECK(lum(27, 16) > 150);
+        CHECK(lum(9, 16) < 100);
+        CHECK(lum(9, 48) < 100);
+        CHECK(lum(27, 48) < 100);
+    }
 }

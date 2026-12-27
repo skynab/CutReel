@@ -3,9 +3,12 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "zaro/core/Error.h"
+#include "zaro/core/model/AudioRole.h"
 #include "zaro/core/model/Project.h"
 #include "zaro/core/render/FrameCache.h"
 #include "zaro/core/render/FrameSource.h"
@@ -52,14 +55,75 @@ private:
     std::unique_ptr<State> state_;
 };
 
+/// What an output file holds, decided by the container its name chooses.
+///
+/// Three, because a delivery is three different things: a movie, the frames of
+/// one as pictures for a grade or a VFX pull, or its sound for a dub stage.
+/// Decided from the name rather than asked for, so every caller -- the Deliver
+/// panel, a script, the command-line renderer -- gets the same answer for the
+/// same file without having to be told.
+enum class OutputKind {
+    /// Picture and sound in one file: .mov, .mp4 and the like.
+    Movie,
+    /// A picture per frame -- .png, .tif, .jpg -- each named by its frame
+    /// number, which the path carries as `%06d` or similar. No sound: a
+    /// picture file has nowhere to put it.
+    Pictures,
+    /// Sound alone: .wav, .aif, .flac. No picture is rendered at all.
+    Sound,
+};
+
+/// What `path` would be written as.
+///
+/// Refused for a picture name with no frame number in it: one file written
+/// over once a frame, or an animated PNG nobody asked for, are the two things
+/// FFmpeg would otherwise make of `still.png`.
+[[nodiscard]] Result<OutputKind> outputKindFor(const std::string& path);
+
+/// The file one frame of a picture sequence goes to: `pattern` with `number`
+/// written into its frame number.
+[[nodiscard]] std::string pictureFramePath(const std::string& pattern, std::int64_t number);
+
+/// The depths a picture can be written at, in bits a channel.
+struct PictureDepths {
+    /// What the file is written at when nobody asks: 8 for H.264, H.265, PNG
+    /// and TIFF, 10 for ProRes. Zero when the file has no picture.
+    std::int32_t standard{0};
+    /// Every depth this build of FFmpeg can write it at, fewest bits first:
+    /// 8 and 16 for PNG and TIFF, 10 alone for ProRes, and for H.264 and H.265
+    /// whatever x264 and x265 were built for. Empty when the file has no
+    /// picture or there is no such encoder.
+    std::vector<std::int32_t> available;
+};
+
+/// What `path`, written with `videoCodec` (empty for the container's own) and
+/// with or without its coverage, can hold. The encoder's own answer -- the
+/// same function decides both -- so a depth offered is a depth that opens.
+[[nodiscard]] PictureDepths pictureDepthsFor(const std::string& path, const std::string& videoCodec,
+                                             bool alpha);
+
 /// Everything a render needs beyond the project itself.
 struct RenderRequest {
+    /// Where, and as what: see `OutputKind`. A picture sequence's frames are
+    /// numbered by where they sit in the sequence, so a range from the middle
+    /// is written under the numbers its frames have on the timeline.
     std::string outputPath;
     model::SequenceId sequence;
     /// First frame, and how many. A count of -1 means to the end.
     std::int64_t startFrame{0};
     std::int64_t frameCount{-1};
     bool includeAudio{true};
+    /// The sound of one role and nothing else: a stem. Empty is the whole mix.
+    /// What a stem is, and why the stems add up to the mix, is
+    /// `render::AudioGraph::setOnlyRole`. A stem is always mixed, never copied
+    /// from a source that may hold other roles' sound too.
+    std::optional<model::AudioRole> onlyRole;
+    /// Keep the picture's transparency: clear where nothing covers the frame,
+    /// rather than black. For a title, a lower third or a logo that somebody
+    /// else lays over their own picture. See `EncodeSettings::alpha` for which
+    /// files can hold it; the rest are refused. A picture with its transparency
+    /// is always drawn, never copied, and sound alone ignores it.
+    bool alpha{false};
     std::size_t cacheBudgetBytes{64u * 1024u * 1024u};
     /// Composite on the GPU where it is available. Falls back on its own.
     bool preferGpu{true};
@@ -83,6 +147,16 @@ struct RenderRequest {
     /// codecs that do not take a rate -- ProRes picks its own from the profile
     /// -- ignore it.
     std::int64_t videoBitRate{0};
+
+    /// Bits a channel to write the picture at. Zero is the file's own -- see
+    /// `PictureDepths::standard` -- which is what every caller got before there
+    /// was a choice. A depth the file cannot hold is refused when the encoder
+    /// opens, never padded out: see `pictureDepthsFor` for what can be.
+    ///
+    /// Whatever the depth, the working space reaches the encoder at 16 bits
+    /// whenever the file holds more than 8, so a ProRes is 10 bits of picture,
+    /// not 8 bits stored in 10.
+    std::int32_t bitDepth{0};
 
     /// What size to write, when it should not be the sequence's own. Zero --
     /// both of them -- keeps the sequence's frame size, which is what every
@@ -250,11 +324,12 @@ struct EncodeSettings {
 
     /// Keep the coverage, for delivering a graphic over nothing.
     ///
-    /// Only ProRes 4444 carries it here, which is what a title or a logo is
-    /// handed over as. Asked for on a codec that cannot hold an alpha channel
-    /// this is refused rather than ignored: an export that silently composites
-    /// a lower third onto black looks like it worked, and is discovered by
-    /// whoever tries to use it.
+    /// ProRes 4444 carries it, which is what a title or a logo is handed over
+    /// as, and so does a picture sequence whose format has an alpha channel:
+    /// PNG and TIFF do, JPEG does not. Asked for anywhere else this is refused
+    /// rather than ignored: an export that silently composites a lower third
+    /// onto black looks like it worked, and is discovered by whoever tries to
+    /// use it.
     bool alpha{false};
 
     /// What the deliverable is encoded through, and where its highlights start
@@ -266,6 +341,12 @@ struct EncodeSettings {
     /// exports the same file it always did.
     media::TransferFunction transfer{media::TransferFunction::BT709};
     double highlightKnee{1.0};
+
+    /// The number a picture sequence's first frame is written under.
+    std::int64_t firstFrameNumber{0};
+
+    /// Bits a channel; zero for the file's own. See `RenderRequest::bitDepth`.
+    std::int32_t bitDepth{0};
 };
 
 /// Writes a rendered sequence to a file.

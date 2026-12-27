@@ -45,8 +45,16 @@ if(MSVC AND DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
         # vcpkg built for this triplet and nothing else, they total a few tens
         # of megabytes, and the alternative is a dependency walk that has to be
         # right about transitive DLLs nobody names anywhere.
+        #
+        # All but pkgconf's. It is in vcpkg.json as a host tool, for finding
+        # FFmpeg when the build is configured, and its DLL lands in the same
+        # bin/ because the host and the target are both x64-windows here.
+        # Nothing CutReel runs loads it, and shipping it would put a library
+        # in the installer that the third-party notice does not list.
+        set(zaro_shipped_dlls ${zaro_vcpkg_dlls})
+        list(FILTER zaro_shipped_dlls EXCLUDE REGEX "/pkgconf[^/]*\\.dll$")
         include(GNUInstallDirs)
-        install(FILES ${zaro_vcpkg_dlls}
+        install(FILES ${zaro_shipped_dlls}
             DESTINATION "${CMAKE_INSTALL_BINDIR}"
             COMPONENT runtime)
     else()

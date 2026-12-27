@@ -1,6 +1,8 @@
 #include "ThumbnailCache.h"
 
+#include <QTransform>
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -43,7 +45,8 @@ ThumbnailCache::~ThumbnailCache() {
     }
 }
 
-QImage ThumbnailCache::lookup(const std::string& path, const time::RationalTime& at, int height) {
+QImage ThumbnailCache::lookup(const std::string& path, const time::RationalTime& at, int height,
+                              const std::optional<media::PictureShape>& standIn) {
     if (path.empty() || height <= 0) {
         return {};
     }
@@ -59,7 +62,7 @@ QImage ThumbnailCache::lookup(const std::string& path, const time::RationalTime&
         return {};
     }
     inFlight_.emplace(key, true);
-    queue_.push_back(Request{key, at});
+    queue_.push_back(Request{key, at, standIn});
     if (queue_.size() > kQueueLimit) {
         inFlight_.erase(queue_.front().key);
         queue_.pop_front();
@@ -75,6 +78,13 @@ void ThumbnailCache::dropPending() {
         inFlight_.erase(request.key);
     }
     queue_.clear();
+}
+
+bool ThumbnailCache::idle() const {
+    // In flight covers queued as well as being decoded: a request is entered
+    // there when it is queued and leaves only once its frame is stored.
+    const std::lock_guard lock{mutex_};
+    return inFlight_.empty();
 }
 
 void ThumbnailCache::clear() {
@@ -144,6 +154,11 @@ void ThumbnailCache::run() {
             emit ready();
             continue;
         }
+        // The same as the monitor: a proxy is shown as the picture it stands
+        // for. Not keyed on, because a file only ever stands in for one.
+        if (request.standIn) {
+            frame->standInFor(*request.standIn);
+        }
 
         render::RgbaImage linear;
         if (!render::toLinear(*frame, linear) || !linear.isValid()) {
@@ -164,10 +179,22 @@ void ThumbnailCache::run() {
 
         // Copied on the way into the QImage, because the vector is gone at the
         // end of this iteration, and scaled down straight away so the cache
-        // holds thumbnails rather than frames.
-        const QImage full{rgb.data(), wide, tall, stride, QImage::Format_RGB888};
-        store(request.key, full.scaledToHeight(request.key.height, Qt::SmoothTransformation)
-                               .convertToFormat(QImage::Format_RGB32));
+        // holds thumbnails rather than frames. To the picture's shape rather
+        // than the storage's, and the right way up, so anamorphic footage is
+        // not shown squeezed nor a phone's portrait video on its side. Qt
+        // turns clockwise for a positive angle, as the frame counts.
+        QImage full{rgb.data(), wide, tall, stride, QImage::Format_RGB888};
+        if (frame->rotation() != 0) {
+            full = full.transformed(QTransform().rotate(frame->rotation()));
+        }
+        const int thumbHeight = request.key.height;
+        const int thumbWidth =
+            std::max(1, static_cast<int>(std::lround(static_cast<double>(thumbHeight) *
+                                                     static_cast<double>(frame->displayWidth()) /
+                                                     static_cast<double>(frame->displayHeight()))));
+        store(request.key,
+              full.scaled(thumbWidth, thumbHeight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                  .convertToFormat(QImage::Format_RGB32));
         emit ready();
     }
 }

@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "zaro/core/media/AudioBuffer.h"
+#include "zaro/core/model/AudioRole.h"
 #include "zaro/core/model/Project.h"
 #include "zaro/core/model/Sequence.h"
 #include "zaro/core/render/AudioProcessor.h"
@@ -48,6 +50,22 @@ public:
     /// The project a nested clip's sequence is looked up in. Without it a
     /// nested clip contributes silence, the same way it draws nothing.
     void setProject(const model::Project* project) { project_ = project; }
+
+    /// Mix only the clips that carry one role, and leave every other out: a
+    /// stem. Nothing, the default, is the whole mix.
+    ///
+    /// **A stem is the mix with the other roles left out**, not a bus of its
+    /// own. The clips that stay go through exactly the faders, pans, automation
+    /// and processing they go through in the full mix, so the stems add up to
+    /// it -- except where a track's compressor hears more than one role. It
+    /// then reacts to less in each stem than to all of them together, which is
+    /// what compressing before the split does on any console patched that way.
+    ///
+    /// A nested clip with a role of its own is that role, all of it: somebody
+    /// said what the nest is. One with none is looked inside, so the dialogue
+    /// in a nested scene still lands in the dialogue stem.
+    void setOnlyRole(std::optional<model::AudioRole> role) { onlyRole_ = role; }
+    [[nodiscard]] std::optional<model::AudioRole> onlyRole() const noexcept { return onlyRole_; }
 
     /// The loudest sample in the last mix, per track and overall.
     ///
@@ -113,6 +131,7 @@ public:
 private:
     AudioSource* source_;
     const model::Project* project_{nullptr};
+    std::optional<model::AudioRole> onlyRole_;
     std::int32_t depth_{0};
     std::int32_t lastClipCount_{0};
     std::int32_t unreadable_{0};
@@ -129,6 +148,21 @@ private:
     /// thing no compressor on a channel strip does.
     std::map<std::uint64_t, TrackProcessor> clipProcessors_;
 };
+
+/// The roles a range of a sequence has sound of: the stems a delivery of it is
+/// made of. Dialogue, music, effects and ambience in that order, which is the
+/// order a dub stage lays them out in, and the unassigned last.
+///
+/// By the rules `AudioGraph::setOnlyRole` mixes by, so one stem per role listed
+/// here holds every clip the full mix plays, each in exactly one of them. A
+/// muted track or a disabled clip is not heard; a clip fading across the edge
+/// of the range is, for the part of its fade inside it. A nested clip with no
+/// role of its own is looked inside -- all of it rather than the part in the
+/// range, which can name a stem that turns out silent but never leaves one out.
+/// Without a project a nested clip is silence, as it is in the mix.
+[[nodiscard]] std::vector<model::AudioRole> rolesHeard(const model::Project* project,
+                                                       const model::Sequence& sequence,
+                                                       const time::TimeRange& range);
 
 /// Decibels to a linear factor. -inf and anything below the floor become
 /// silence rather than a denormal.

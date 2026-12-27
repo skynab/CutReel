@@ -5,6 +5,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -13,11 +14,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "zaro/core/edit/Operations.h"
+#include "zaro/core/media/ColorInfo.h"
 #include "zaro/core/media/VideoFrame.h"
 #include "zaro/core/model/Mask.h"
 #include "zaro/core/render/ColorPipeline.h"
 #include "zaro/core/render/Compositing.h"
+#include "zaro/core/render/RenderCache.h"
 #include "zaro/core/render/RenderGraph.h"
+#include "zaro/core/render/Resample.h"
 #include "zaro/core/render/ToneMap.h"
 #include "zaro/core/render/TransitionShape.h"
 #include "zaro/platform/qrhi/GpuCompositor.h"
@@ -968,6 +972,175 @@ TEST_CASE("The GPU and CPU render graphs agree across a dissolve", "[gpu][golden
     }
 }
 
+TEST_CASE("A decoded frame is drawn at its display size, not its pixel size", "[gpu][proxy]") {
+    // A proxy decodes smaller than the clip it stands in for, and drawing it
+    // at its own pixel size put a 960-wide stand-in for 1080p footage in half
+    // the frame. The provider says how big the picture is; the compositor
+    // draws it that big, and the CPU path -- which gets the same frame
+    // resized -- is the reference for what that looks like.
+    auto compositor = gpu();
+    if (!compositor) {
+        SKIP("no GPU backend on this machine");
+    }
+    INFO("backend: " << compositor->backendName());
+
+    media::VideoFrame frame = yuvPattern(16, 16, media::PixelFormat::YUV444P,
+                                         media::ColorRange::Limited, media::ColorMatrix::BT709);
+    const auto drawn = [&] {
+        RgbaImage out;
+        ZARO_REQUIRE_OK(compositor->beginFrame(32, 32));
+        ZARO_REQUIRE_OK(compositor->drawSource(frame, Transform{}, render::GradeConstants{},
+                                               BlendMode::Normal));
+        ZARO_REQUIRE_OK(compositor->endFrame(out));
+        return out;
+    };
+
+    // Without one, the frame's own pixels are its size: a 16-pixel picture in
+    // the middle of a 32-pixel frame, and the corners left empty.
+    const RgbaImage native = drawn();
+    CHECK(native.at(1, 1).a == Approx(0.0F).margin(1e-3));
+    CHECK(native.at(16, 16).a == Approx(1.0F).margin(1e-3));
+
+    frame.setDisplaySize(32, 32);
+    const RgbaImage stretched = drawn();
+    CHECK(stretched.at(1, 1).a == Approx(1.0F).margin(1e-3));
+    CHECK(stretched.at(30, 30).a == Approx(1.0F).margin(1e-3));
+
+    // Pixels that are not square, with nothing said about the size: the frame
+    // knows its own shape. Twice as wide as tall, so 16 stored pixels are a
+    // 32-wide picture of 16 rows.
+    media::VideoFrame wide = yuvPattern(16, 16, media::PixelFormat::YUV444P,
+                                        media::ColorRange::Limited, media::ColorMatrix::BT709);
+    wide.setPixelAspect(time::Rational{2, 1});
+    RgbaImage anamorphic;
+    ZARO_REQUIRE_OK(compositor->beginFrame(32, 32));
+    ZARO_REQUIRE_OK(
+        compositor->drawSource(wide, Transform{}, render::GradeConstants{}, BlendMode::Normal));
+    ZARO_REQUIRE_OK(compositor->endFrame(anamorphic));
+    CHECK(anamorphic.at(1, 16).a == Approx(1.0F).margin(1e-3));
+    CHECK(anamorphic.at(30, 16).a == Approx(1.0F).margin(1e-3));
+    CHECK(anamorphic.at(16, 1).a == Approx(0.0F).margin(1e-3));
+
+    RgbaImage converted;
+    ZARO_REQUIRE_OK(render::toLinear(frame, converted));
+    RgbaImage resized{32, 32};
+    render::resizeInto(converted, resized);
+    RgbaImage cpuOut{32, 32};
+    render::drawTransformed(resized, cpuOut, Transform{}, BlendMode::Normal);
+    const Difference difference = compare(cpuOut, stretched, 1);
+    INFO("worst " << difference.worst << " at " << difference.worstX << "," << difference.worstY
+                  << ", mean " << difference.mean);
+    CHECK(difference.mean < 0.02F);
+}
+
+TEST_CASE("A frame stored on its side is drawn the right way up", "[gpu][rotation]") {
+    // A phone's portrait video is stored sideways. The GPU turns it in the
+    // pass that converts it, before anything is filtered, and has to land on
+    // what the CPU path's exact turn makes -- bright quadrant and all.
+    auto compositor = gpu();
+    if (!compositor) {
+        SKIP("no GPU backend on this machine");
+    }
+    INFO("backend: " << compositor->backendName());
+
+    // 16 across, 8 down, bright only in the stored top-left quadrant.
+    media::VideoFrame frame = media::VideoFrame::allocate(16, 8, media::PixelFormat::YUV444P);
+    frame.setColor(media::ColorInfo{media::ColorPrimaries::BT709, media::TransferFunction::BT709,
+                                    media::ColorMatrix::BT709, media::ColorRange::Limited});
+    for (std::size_t plane = 0; plane < 3; ++plane) {
+        for (std::int32_t y = 0; y < 8; ++y) {
+            std::uint8_t* line =
+                frame.plane(plane) +
+                static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.stride(plane));
+            for (std::int32_t x = 0; x < 16; ++x) {
+                line[x] = plane != 0         ? std::uint8_t{128}
+                          : (x < 8 && y < 4) ? std::uint8_t{220}
+                                             : std::uint8_t{30};
+            }
+        }
+    }
+
+    for (const std::int32_t turn : {90, 180, 270}) {
+        INFO("turned " << turn);
+        frame.setRotation(turn);
+        const std::int32_t wide = frame.displayWidth();
+        const std::int32_t tall = frame.displayHeight();
+
+        RgbaImage converted;
+        ZARO_REQUIRE_OK(render::toLinear(frame, converted));
+        const RgbaImage upright = render::rotatedClockwise(converted, turn);
+        RgbaImage cpuOut{wide, tall};
+        render::drawTransformed(upright, cpuOut, Transform{}, BlendMode::Normal);
+
+        ZARO_REQUIRE_OK(compositor->beginFrame(wide, tall));
+        ZARO_REQUIRE_OK(compositor->drawSource(frame, Transform{}, render::GradeConstants{},
+                                               BlendMode::Normal));
+        RgbaImage gpuOut;
+        ZARO_REQUIRE_OK(compositor->endFrame(gpuOut));
+
+        const Difference difference = compare(cpuOut, gpuOut, 1);
+        INFO("worst " << difference.worst << " at " << difference.worstX << "," << difference.worstY
+                      << ", mean " << difference.mean);
+        CHECK(difference.worst < 0.01F);
+    }
+
+    // And where a clockwise quarter turn puts the bright quadrant: top right.
+    frame.setRotation(90);
+    ZARO_REQUIRE_OK(compositor->beginFrame(8, 16));
+    ZARO_REQUIRE_OK(
+        compositor->drawSource(frame, Transform{}, render::GradeConstants{}, BlendMode::Normal));
+    RgbaImage shown;
+    ZARO_REQUIRE_OK(compositor->endFrame(shown));
+    CHECK(shown.at(6, 2).g > 0.4F);
+    CHECK(shown.at(1, 2).g < 0.1F);
+    CHECK(shown.at(6, 13).g < 0.1F);
+}
+
+TEST_CASE("The GPU graph plays a pre-rendered frame instead of decoding", "[gpu][cache]") {
+    // The regression this guards: the render cache was filled by the Render
+    // menu and read only by the CPU fallback, so the monitor -- which is the
+    // GPU graph -- decoded and composited every frame live regardless, and a
+    // pre-render made no difference whatever to playback.
+    auto compositor = gpu();
+    if (!compositor) {
+        SKIP("no GPU backend on this machine");
+    }
+    INFO("backend: " << compositor->backendName());
+
+    zaro::testing::Fixture f;
+    f.sequence().setSize(16, 16);
+    REQUIRE(
+        f.run(zaro::edit::makeOverwrite(f.project, f.on(f.v1), f.clip(0, 50, 500, f.longMedia))));
+
+    SolidSourceProvider provider;
+    provider.define(f.longMedia, 60);
+    zaro::render::RenderCache cache;
+    zaro::platform::qrhi::GpuRenderGraph graph{*compositor, provider};
+    graph.setProject(&f.project);
+    graph.setRenderCache(&cache);
+
+    // A frame nothing on the timeline could have produced, so drawing it can
+    // only mean it came from the cache.
+    const auto at = f.at(10);
+    const Rgba marker{0.25F, 0.0F, 2.0F, 1.0F};
+    cache.insert(f.sequence().id(), at, zaro::render::frameRecipe(&f.project, f.sequence(), at),
+                 filled(16, 16, marker), 1, 0);
+
+    RgbaImage shown;
+    ZARO_REQUIRE_OK(graph.compositeInto(f.sequence(), at, shown));
+    CHECK(provider.requests.empty());
+    CHECK(shown.at(8, 8).r == Approx(marker.r).margin(1e-3));
+    CHECK(shown.at(8, 8).b == Approx(marker.b).margin(1e-3));
+    CHECK(graph.lastClipCount() == 1);
+
+    // After an edit that reaches this frame the render is stale, and the
+    // picture is composited live again rather than served out of date.
+    f.project.setUsingProxies(true);
+    ZARO_REQUIRE_OK(graph.compositeInto(f.sequence(), at, shown));
+    CHECK_FALSE(provider.requests.empty());
+    CHECK(shown.at(8, 8).b != Approx(marker.b).margin(1e-3));
+}
+
 TEST_CASE("The GPU grade agrees with the CPU reference", "[gpu][golden][grade]") {
     // The two implementations of the grade are separate code, and a correction
     // honoured on export but not in preview -- or applied slightly differently
@@ -1794,6 +1967,71 @@ TEST_CASE("The presented frame rolls off its highlights like the encoder does",
         RgbaImage plain;
         ZARO_REQUIRE_OK(compositor->presentToImage(32, 1, plain));
         CHECK(plain.at(31, 0).g >= 0.99F);
+    }
+}
+
+TEST_CASE("A screen is shown the numbers the file will hold", "[gpu][golden][display]") {
+    // A screen shows values as they are. The monitor presents into a float
+    // buffer Qt puts in the window untouched, so before the present pass
+    // encoded, the linear working space reached the screen as it was: a frame
+    // of footage measured a median of 68 on the monitor against 130 in its
+    // export. Every curve a sequence can be delivered through is checked here
+    // against the encoder's own 8-bit result.
+    auto compositor = gpu();
+    if (!compositor) {
+        SKIP("no GPU backend on this machine");
+    }
+    INFO("backend: " << compositor->backendName());
+
+    // A ramp from black to white, and last a half-covered white, which the
+    // encoder now shows over black.
+    constexpr std::int32_t kWidth = 33;
+    RgbaImage source{kWidth, 1};
+    for (std::int32_t x = 0; x < kWidth - 1; ++x) {
+        const auto value = static_cast<float>(x) / static_cast<float>(kWidth - 2);
+        source.at(x, 0) = Rgba{value, value * 0.5F, value * 0.25F, 1.0F};
+    }
+    source.at(kWidth - 1, 0) = Rgba{0.5F, 0.5F, 0.5F, 0.5F};
+
+    ZARO_REQUIRE_OK(compositor->beginFrame(kWidth, 1));
+    ZARO_REQUIRE_OK(compositor->draw(source, Transform{}, BlendMode::Normal));
+    ZARO_REQUIRE_OK(compositor->endFrameOnGpu());
+
+    for (const media::TransferFunction transfer : media::allTransferFunctions()) {
+        if (transfer == media::TransferFunction::Unknown) {
+            continue;
+        }
+        INFO("curve: " << media::toString(transfer));
+        std::vector<std::uint8_t> expected(static_cast<std::size_t>(kWidth) * 3U);
+        ZARO_REQUIRE_OK(render::toDisplayRgb24(source, expected.data(), kWidth * 3, transfer));
+
+        compositor->setPresentTransfer(transfer);
+        RgbaImage presented;
+        ZARO_REQUIRE_OK(compositor->presentToImage(kWidth, 1, presented));
+        int worst = 0;
+        for (std::int32_t x = 0; x < kWidth; ++x) {
+            const Rgba& shown = presented.at(x, 0);
+            const float channels[3] = {shown.r, shown.g, shown.b};
+            for (std::size_t c = 0; c < 3; ++c) {
+                const int on = static_cast<int>(std::lround(channels[c] * 255.0F));
+                const int file = expected[(static_cast<std::size_t>(x) * 3U) + c];
+                worst = std::max(worst, std::abs(on - file));
+            }
+            // Over black, so opaque.
+            CHECK(shown.a == 1.0F);
+        }
+        INFO("worst difference " << worst << " of 255");
+        CHECK(worst <= 1);
+    }
+
+    SECTION("and with no curve, as a readback wants, the frame stays linear") {
+        compositor->setPresentTransfer(std::nullopt);
+        RgbaImage linear;
+        ZARO_REQUIRE_OK(compositor->presentToImage(kWidth, 1, linear));
+        CHECK(std::abs(linear.at(16, 0).r - source.at(16, 0).r) < 0.002F);
+        // The present has always been over its opaque black clear, so the
+        // half-covered white is linear 0.5 there too -- just not encoded.
+        CHECK(std::abs(linear.at(kWidth - 1, 0).r - 0.5F) < 0.002F);
     }
 }
 

@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "zaro/core/Environment.h"
+#include "zaro/platform/ffmpeg/FFmpegMedia.h"
 
 #include "FrameGrab.h"
 #include "PreviewWindow.h"
@@ -211,6 +212,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         project = loaded->project;
+        zaro::platform::ffmpeg::catchUpSavedProbes(project);
         if (project.findSequence(project.activeSequence()) == nullptr) {
             zaro::app::warn(nullptr, "Cannot open the project",
                             "This project has no active sequence.");
@@ -228,7 +230,7 @@ int main(int argc, char** argv) {
                         QString::fromStdString(status.error().toString()));
         return 1;
     }
-    window.resize(960, 620);
+    // At the size restoreWorkspace gave it: the last one, or a first run's.
     window.show();
 
     if (quitTest) {

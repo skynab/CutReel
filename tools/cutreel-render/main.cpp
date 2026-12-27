@@ -11,9 +11,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <string>
 
 #include "zaro/core/io/ProjectIo.h"
+#include "zaro/core/model/AudioRole.h"
 #include "zaro/core/render/AudioGraph.h"
 #include "zaro/core/render/RenderGraph.h"
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
@@ -25,14 +27,24 @@
 namespace {
 
 void printUsage() {
-    std::puts("usage: cutreel-render <project.cutreel> <output.mov|.mp4> [options]");
+    std::puts("usage: cutreel-render <project.cutreel> <output> [options]");
+    std::puts("");
+    std::puts("  The output's name says what is written: a movie (.mov, .mp4), the sound");
+    std::puts("  alone (.wav), or a picture per frame (shot_%06d.png).");
     std::puts("");
     std::puts("  --start <frame>   first frame to render (default 0)");
     std::puts("  --frames <n>      how many frames (default: the whole sequence)");
     std::puts("  --no-audio        render picture only");
+    std::puts("  --role <name>     the sound of one role alone, a stem: dialogue, music,");
+    std::puts("                    effects, ambience or unassigned");
+    std::puts("  --alpha           keep the transparency: clear where nothing covers the");
+    std::puts("                    frame (ProRes 4444 in .mov, or a PNG or TIFF sequence)");
     std::puts("  --video-codec <n> FFmpeg encoder name (default: the container's)");
     std::puts("  --audio-codec <n> FFmpeg encoder name (default: the container's)");
     std::puts("  --bit-rate <n>    picture bits per second (default: the encoder's)");
+    std::puts("  --bit-depth <n>   bits a channel: 8 or 16 for a PNG or TIFF sequence, 8 or");
+    std::puts("                    10 for H.264 or H.265 where the encoder was built for it");
+    std::puts("                    (default: the file's own; ProRes is always 10)");
     std::puts("  --width <n>       write this wide, scaled down from the finished frame");
     std::puts("  --height <n>      write this tall (either alone keeps the sequence's shape)");
     std::puts("  --no-copy         re-encode even where the export is a piece of one file");
@@ -62,11 +74,14 @@ int main(int argc, char** argv) {
     // its budget when scrubbing, not here.
     std::size_t cacheMegabytes = 64;
     bool includeAudio = true;
+    std::optional<zaro::model::AudioRole> onlyRole;
+    bool alpha = false;
     bool quiet = false;
     bool allowCopy = true;
     std::string videoCodec;
     std::string audioCodec;
     std::int64_t videoBitRate = 0;
+    std::int32_t bitDepth = 0;
     std::int32_t width = 0;
     std::int32_t height = 0;
 
@@ -80,12 +95,26 @@ int main(int argc, char** argv) {
             cacheMegabytes = static_cast<std::size_t>(std::atoll(argv[++i]));
         } else if (arg == "--no-audio") {
             includeAudio = false;
+        } else if (arg == "--role" && i + 1 < argc) {
+            zaro::model::AudioRole role{};
+            if (!zaro::model::audioRoleFromString(argv[++i], role)) {
+                std::fprintf(stderr,
+                             "cutreel-render: '%s' is not a role: dialogue, music, effects, "
+                             "ambience or unassigned\n",
+                             argv[i]);
+                return 2;
+            }
+            onlyRole = role;
+        } else if (arg == "--alpha") {
+            alpha = true;
         } else if (arg == "--video-codec" && i + 1 < argc) {
             videoCodec = argv[++i];
         } else if (arg == "--audio-codec" && i + 1 < argc) {
             audioCodec = argv[++i];
         } else if (arg == "--bit-rate" && i + 1 < argc) {
             videoBitRate = std::atoll(argv[++i]);
+        } else if (arg == "--bit-depth" && i + 1 < argc) {
+            bitDepth = static_cast<std::int32_t>(std::atoll(argv[++i]));
         } else if (arg == "--width" && i + 1 < argc) {
             width = static_cast<std::int32_t>(std::atoll(argv[++i]));
         } else if (arg == "--height" && i + 1 < argc) {
@@ -107,6 +136,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cutreel-render: %s\n", loaded.error().toString().c_str());
         return 1;
     }
+    zaro::platform::ffmpeg::catchUpSavedProbes(loaded->project);
     const zaro::model::Project& project = loaded->project;
     const zaro::model::Sequence* sequence = project.findSequence(project.activeSequence());
     if (sequence == nullptr) {
@@ -129,11 +159,14 @@ int main(int argc, char** argv) {
     request.startFrame = startFrame;
     request.frameCount = frameCount;
     request.includeAudio = includeAudio;
+    request.onlyRole = onlyRole;
+    request.alpha = alpha;
     request.cacheBudgetBytes = cacheMegabytes * 1024u * 1024u;
     request.allowCopy = allowCopy;
     request.videoCodec = videoCodec;
     request.audioCodec = audioCodec;
     request.videoBitRate = videoBitRate;
+    request.bitDepth = bitDepth;
     request.width = width;
     request.height = height;
 

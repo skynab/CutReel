@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QString>
 
 namespace zaro::app {
 
@@ -16,6 +17,18 @@ namespace zaro::app {
 /// be told where the complete corresponding source for it is, and a person who
 /// was given only an installer has nowhere else to look. That is why this is a
 /// dialog with a link in it and not a paragraph in the README.
+/// Where CutReel's own source lives: the repository.
+///
+/// Not kSupportUrl: that one is an invitation and this one is an obligation,
+/// and they would go to the same place today only by coincidence.
+[[nodiscard]] QString sourceUrl();
+
+/// Where the complete source for this build is: this version's release page,
+/// which carries CutReel's source as "Source code" and every library's in
+/// CutReel-<version>-third-party-source.tar. That is the GPL's source offer,
+/// which the About box and the Third-Party Licences window both make.
+[[nodiscard]] QString releaseUrl();
+
 class About : public QDialog {
     Q_OBJECT
 

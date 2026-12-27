@@ -2,7 +2,7 @@ name: Release
 
 # Tag a commit to cut a release:
 #
-#   git tag v0.7.2 && git push origin v0.7.2
+#   git tag v0.8.0 && git push origin v0.8.0
 #
 # The three platform archives are built, attached to a *draft* GitHub release,
 # and left there. Publishing is a person's decision, not a workflow's -- a tag
@@ -31,8 +31,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # macOS is pinned to a version, as in ci.yml, so a new
+        # image arrives when this file says so rather than under a build:
+        # `macos-latest` is macOS 26 now. macos-14 was retired on 2026-11-02,
+        # and from then GitHub refused the label before finding a machine.
+        # Each macOS row showed as cancelled a second after it was queued,
+        # with the reason only in the run's annotations.
         include:
-          - { name: macos,   os: macos-14,     preset: release }
+          - { name: macos,   os: macos-15,     preset: release }
           - { name: linux,   os: ubuntu-24.04, preset: release }
           - { name: windows, os: windows-2022, preset: windows-release }
 
@@ -42,10 +48,10 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
 
       # Ninja comes with every runner image this workflow uses -- 1.13.2 on
-      # ubuntu-24.04, macos-14 and windows-2022 alike -- so it is taken from
-      # there rather than installed. The action that used to do it,
-      # gha-setup-ninja, is one of the node20 actions GitHub now warns about,
-      # and it was fetching a tool already on the machine.
+      # ubuntu-24.04 and windows-2022, as it was on the retired macos-14 -- so
+      # it is taken from there rather than installed. The action that used to
+      # do it, gha-setup-ninja, is one of the node20 actions GitHub now warns
+      # about, and it was fetching a tool already on the machine.
       #
       # Checked rather than assumed: if an image ever stops shipping it, this
       # says so here instead of at Configure, where the failure is about
@@ -237,6 +243,11 @@ jobs:
           ls -l "$mount"
           codesign --display --verbose=2 "$mount/cutreel.app"
           codesign --verify --deep --strict --verbose "$mount/cutreel.app"
+          # The notice of what the bundle carries from Homebrew, inside the
+          # signature just checked. scripts/bundled_notices.py wrote it, and
+          # warned on the packaging step about any library it could not trace.
+          test -s "$mount/cutreel.app/Contents/Resources/BUNDLED.md"
+          cat "$mount/cutreel.app/Contents/Resources/BUNDLED.md"
           echo "--- Gatekeeper's verdict, for the record ---"
           spctl --assess --type execute --verbose=4 "$mount/cutreel.app" || true
 
@@ -246,6 +257,35 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: pwsh scripts/build-msi-bundle.ps1 -BuildDir build/${{ matrix.preset }}
+
+      # GPL-3.0 section 6: whoever is given the installer can get the complete
+      # corresponding source. CutReel's own is the release's "Source code";
+      # this gathers every library's -- vcpkg's ports with the patches they
+      # apply, and Qt's -- into one archive beside the installer, so the offer
+      # does not rest on each project's site keeping that version. The script
+      # checks every file against vcpkg's record of the build and Qt's
+      # published hashes, and fails rather than attach something that differs.
+      #
+      # A build restored from the cache downloaded no sources, so they are
+      # fetched first. Into a scratch install root: vcpkg would see the real
+      # one as complete and download nothing. Download mode halts each
+      # portfile once its source is in, so nothing is built. The vcpkg named
+      # by path is the one the build's toolchain file used; vcvars puts Visual
+      # Studio's own on PATH and in VCPKG_ROOT, with another downloads folder.
+      - name: Gather the third-party source (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows `
+            --only-downloads "--vcpkg-root=$env:VCPKG_INSTALLATION_ROOT" `
+            "--x-install-root=${{ runner.temp }}/vcpkg-downloads-only"
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg could not download the ports' sources" }
+          python scripts/release_sources.py `
+            --vcpkg-root "$env:VCPKG_INSTALLATION_ROOT" `
+            --installed vcpkg_installed/x64-windows `
+            --qt-version "$env:QT_VERSION" `
+            --out "build/${{ matrix.preset }}"
+          if ($LASTEXITCODE -ne 0) { throw "the third-party source could not be gathered" }
 
       # The one thing a failed `cpack -G WIX` does not tell you is what WiX
       # said. CPack prints "Problem running WiX. Please check '.../wix.log'"
@@ -278,7 +318,8 @@ jobs:
           # CPack drops the archive in the build tree next to everything else.
           find "build/${{ matrix.preset }}" -maxdepth 1 \
             \( -name 'CutReel-*.dmg' -o -name 'CutReel-*.exe' \
-               -o -name 'cutreel_*.deb' \) -exec cp {} dist/ \;
+               -o -name 'cutreel_*.deb' -o -name 'CutReel-*-third-party-source.tar' \) \
+            -exec cp {} dist/ \;
           ls -l dist
           # An empty upload is a green job that shipped nothing, which is worse
           # than a red one.
@@ -320,17 +361,32 @@ jobs:
           else
             # --notes-file with --generate-notes is not a contradiction: the
             # REST API prepends a supplied body to the notes it generates, so
-            # the draft opens with how to install each package -- and with the
-            # macOS Gatekeeper dialog explained before somebody meets it --
-            # followed by the usual generated changelog.
+            # the draft opens with what is new, if this version has notes of
+            # its own, then how to install each package -- with the macOS and
+            # Windows warnings explained before somebody meets them -- and
+            # then the usual generated changelog. That changelog lists pull
+            # requests, and a release is one, from dev to main, so what is new
+            # is written by hand in .github/release-notes/<version>.md.
+            #
+            # A trial tag such as v0.8.0-rc.1 reads 0.8.0's notes.
             #
             # Only on create. A re-run against an existing tag uploads the
             # files and leaves the body alone, because by then the body may
             # have been edited by hand.
+            version="${TAG#v}"
+            version="${version%%-*}"
+            notes="$RUNNER_TEMP/release-notes.md"
+            if [ -f ".github/release-notes/$version.md" ]; then
+              echo "Release notes: .github/release-notes/$version.md"
+              cat ".github/release-notes/$version.md" .github/release-notes-preamble.md > "$notes"
+            else
+              echo "::warning::No .github/release-notes/$version.md; the draft has only the install notes and the changelog"
+              cp .github/release-notes-preamble.md "$notes"
+            fi
             gh release create "$TAG" dist/* \
               --draft \
               --title "CutReel $TAG" \
-              --notes-file .github/release-notes-preamble.md \
+              --notes-file "$notes" \
               --generate-notes
           fi
           echo "Draft release $TAG is ready; publish it from the Releases page."

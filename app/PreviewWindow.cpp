@@ -23,6 +23,7 @@
 
 #include <QContextMenuEvent>
 #include <QDir>
+#include <QDockWidget>
 #include <QFont>
 #include <QFontDatabase>
 #include <QGridLayout>
@@ -31,14 +32,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
-#include <QPointer>
 #include <QProgressDialog>
 #include <QRegularExpression>
-#include <QSet>
 #include <QSlider>
 #include <QStackedWidget>
-#include <QTabBar>
-#include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <cstdint>
@@ -57,6 +54,7 @@
 #include "ClipStrip.h"
 #include "ColorManagement.h"
 #include "DeliverPanel.h"
+#include "DockHost.h"
 #include "EffectControls.h"
 #include "FrameThumb.h"
 #include "GalleryPanel.h"
@@ -70,7 +68,10 @@
 #include "ProgramMonitor.h"
 #include "ProjectBin.h"
 #include "ScopesPanel.h"
+#include "ScriptServer.h"
 #include "StemsPanel.h"
+#include "SystemMemory.h"
+#include "ThirdPartyLicences.h"
 #include "ThumbnailCache.h"
 #include "TimelineWidget.h"
 #include "TitleOverlay.h"
@@ -79,6 +80,12 @@
 
 namespace zaro::app {
 namespace {
+
+/// What one frame of this sequence costs in the render cache.
+std::size_t cachedFrameBytes(const model::Sequence& sequence) {
+    return static_cast<std::size_t>(std::max(0, sequence.width())) *
+           static_cast<std::size_t>(std::max(0, sequence.height())) * 4 * sizeof(std::uint16_t);
+}
 
 QString appName() {
     return QString::fromUtf8(kAppName.data(), static_cast<qsizetype>(kAppName.size()));
@@ -94,115 +101,6 @@ QString versionText() {
 /// shot ever needs at once. See PreviewWindow::analyseInBackground.
 constexpr std::size_t kAnalysisCacheBytes = 64u * 1024u * 1024u;
 
-/// Passed to `dockHost_->saveState()`/`restoreState()` alongside each
-/// workspace's blob. `restoreState` refuses a blob saved under a different
-/// version on its own, so a real change to which docks exist or how they
-/// nest is retired by bumping this number, the same way the old `-vN` suffix
-/// on `layoutKey`'s string had to be bumped by hand.
-constexpr int kDockStateVersion = 1;
-
-/// Right-click and double-click on the tabs of a tabbed dock group.
-///
-/// Qt's own way to pull a tab out -- drag it clear of the strip -- did not
-/// start a drag here when tried (measured: a vertical and a diagonal drag out
-/// of the strip both only reordered or selected the tab), which left a panel
-/// docked onto another one with no way to separate them once its own header
-/// was folded into the strip. So the strip gets a menu (Float, Close) and
-/// double-click floats, the same gesture a header already answers to.
-class DockTabBarFilter : public QObject {
-public:
-    DockTabBarFilter(std::function<QDockWidget*(quintptr)> resolve,
-                     std::function<void(QDockWidget*)> dragOut, QObject* parent)
-        : QObject{parent}, resolve_{std::move(resolve)}, dragOut_{std::move(dragOut)} {}
-
-protected:
-    bool eventFilter(QObject* watched, QEvent* event) override {
-        auto* bar = qobject_cast<QTabBar*>(watched);
-        if (bar == nullptr) {
-            return false;
-        }
-        if (synthesizing_) {
-            return false;
-        }
-        if (event->type() == QEvent::MouseButtonPress) {
-            auto* mouse = static_cast<QMouseEvent*>(event);
-            pressed_ = mouse->button() == Qt::LeftButton
-                           ? dockAt(bar, bar->tabAt(mouse->position().toPoint()))
-                           : nullptr;
-            pulledOff_ = false;
-        } else if (event->type() == QEvent::MouseMove && pressed_ != nullptr) {
-            // Pulled clear of the strip, up or down: Qt's own version of this
-            // never started (see the class comment), so this is it. A sideways
-            // drag stays with the tab bar, which reorders the tabs.
-            const QPoint pos = static_cast<QMouseEvent*>(event)->position().toPoint();
-            constexpr int kPast = 12;
-            if (!pulledOff_ && (pos.y() < -kPast || pos.y() > bar->height() + kPast)) {
-                pulledOff_ = true;
-                // The strip is mid-way through moving a tab; let it finish
-                // before it loses the tab, or it is left thinking a drag is on.
-                QMouseEvent release(QEvent::MouseButtonRelease, QPointF{pos},
-                                    QPointF{bar->mapToGlobal(pos)}, Qt::LeftButton, Qt::NoButton,
-                                    Qt::NoModifier);
-                synthesizing_ = true;
-                QCoreApplication::sendEvent(bar, &release);
-                synthesizing_ = false;
-                dragOut_(pressed_);
-            }
-            if (pulledOff_) {
-                return true;
-            }
-        } else if (event->type() == QEvent::MouseButtonRelease && pulledOff_) {
-            pulledOff_ = false;
-            return true;
-        }
-        if (event->type() == QEvent::MouseButtonDblClick) {
-            auto* mouse = static_cast<QMouseEvent*>(event);
-            if (QDockWidget* dock = dockAt(bar, bar->tabAt(mouse->position().toPoint()))) {
-                floatLater(dock, mouse->globalPosition().toPoint());
-                return true;
-            }
-        } else if (event->type() == QEvent::ContextMenu) {
-            auto* menu = static_cast<QContextMenuEvent*>(event);
-            QDockWidget* dock = dockAt(bar, bar->tabAt(menu->pos()));
-            if (dock == nullptr) {
-                return false;
-            }
-            QMenu popup;
-            QAction* floatIt = popup.addAction(QObject::tr("Float"));
-            QAction* close = popup.addAction(QObject::tr("Close"));
-            close->setEnabled(dock->features().testFlag(QDockWidget::DockWidgetClosable));
-            QAction* chosen = popup.exec(menu->globalPos());
-            if (chosen == floatIt) {
-                floatLater(dock, menu->globalPos());
-            } else if (chosen == close) {
-                QTimer::singleShot(0, dock, [dock] { dock->close(); });
-            }
-            return true;
-        }
-        return false;
-    }
-
-private:
-    [[nodiscard]] QDockWidget* dockAt(QTabBar* bar, int index) const {
-        return index < 0 ? nullptr : resolve_(bar->tabData(index).value<quintptr>());
-    }
-
-    /// Deferred a turn: floating takes the tab out of the very strip whose
-    /// event is still being handled.
-    static void floatLater(QDockWidget* dock, QPoint where) {
-        QTimer::singleShot(0, dock, [dock, where] {
-            dock->setFloating(true);
-            dock->move(where - QPoint(60, 12));
-        });
-    }
-
-    std::function<QDockWidget*(quintptr)> resolve_;
-    std::function<void(QDockWidget*)> dragOut_;
-    QPointer<QDockWidget> pressed_;
-    bool pulledOff_{false};
-    bool synthesizing_{false};
-};
-
 }  // namespace
 
 PreviewWindow::PreviewWindow(model::Project project, io::LoadedProject loaded, std::string path) {
@@ -210,8 +108,14 @@ PreviewWindow::PreviewWindow(model::Project project, io::LoadedProject loaded, s
     // marks it so.
     document_.adopt(std::move(project), std::move(loaded), std::move(path));
     sequenceId_ = document_.project().activeSequence();
+    // At the sequence's rate, as everywhere else the playhead is set: a time
+    // made with none is at 24, which only reads the same at frame zero.
+    position_ = time::RationalTime{0, document_.project().findSequence(sequenceId_)->frameRate()};
+    renderCache_.setBudgetBytes(app::renderCacheBudgetBytes());
 
     createPanels();
+    // Before the commands, which name it; it listens only when allowed to.
+    scripts_ = new app::ScriptServer{document_.project(), document_.commands(), this};
 
     // Everything the window can do lives in a menu. It used to live in a
     // row of eighteen buttons under the picture, which was fine while there
@@ -232,7 +136,15 @@ PreviewWindow::PreviewWindow(model::Project project, io::LoadedProject loaded, s
     wireWorkspacePanels();
     buildWindowLayout();
     wireEditingSignals();
+    wireScripts();
     startTimers();
+
+    // Once every panel exists, so that nothing is redrawn for one that does
+    // not. From here on every change to the project reaches `showEdit`,
+    // whoever made it and whether or not they said so.
+    mediaShown_ = document_.project().media().size();
+    sequencesShown_ = document_.project().sequences().size();
+    document_.commands().setChangeListener([this] { projectChanged(); });
 
     // Last, so that nothing can be let go of over a window that is still being
     // put together. A project dropped anywhere on it opens, which is the
@@ -257,11 +169,7 @@ void PreviewWindow::createPanels() {
     monitor_->installEventFilter(this);
     connect(maskOverlay_, &app::MaskOverlay::edited, this, [this] {
         renderCache_.clear();
-        monitor_->update();
-        timeline_->update();
-        effects_->refresh();
-        updateCacheBar();
-        updateTitle();
+        showEdit(maskOverlay_);
     });
 
     // The title's box, on the same terms as the mask handles: a transparent
@@ -271,11 +179,7 @@ void PreviewWindow::createPanels() {
     titleOverlay_ = new app::TitleOverlay(monitor_, monitor_);
     connect(titleOverlay_, &app::TitleOverlay::edited, this, [this] {
         renderCache_.clear();
-        monitor_->update();
-        timeline_->update();
-        effects_->refresh();
-        updateCacheBar();
-        updateTitle();
+        showEdit(titleOverlay_);
     });
 
     // The burn-in: what the frame is, over the frame. Below the mask
@@ -340,17 +244,10 @@ void PreviewWindow::createPanels() {
             [this] { clearStabilisation(); });
     scopes_ = new app::ScopesPanel(this);
     mixer_ = adopting(new app::MixerPanel(this));
-    // Asked, not guessed.
-    //
-    // This was 250, then 300, each time to stop the column being squeezed
-    // until the value fields ran off the edge of it -- and each time a
-    // number chosen by eye rather than measured. The rows want 383, so a cap
-    // of 330 cut every field short at every window size: "0.0 p" for "0.0 px",
-    // a rotation with its degree sign gone. `EffectControls` measures its own
-    // widest row now, so the only thing left to decide here is how much room
-    // above that the dock may give it -- floated or docked, the constraint
-    // is the same.
-    effects_->setMaximumWidth(effects_->minimumWidth() + 30);
+    // No width cap. `EffectControls` sets its own floor from its widest row,
+    // and above that its sliders take the extra room. A ceiling here used to
+    // stop the panel short of its dock: widen the dock past the cap and the
+    // difference showed up as a blank strip down the right-hand side.
 
     // Monitor and parameters side by side, transport under them, timeline
     // across the bottom.
@@ -368,8 +265,9 @@ void PreviewWindow::createPanels() {
     loudness_ = new app::LoudnessPanel(this);
     stems_ = adopting(new app::StemsPanel(this));
     channel_ = adopting(new app::ChannelPanel(this));
+    // A floor and no ceiling, for the reason Effect Controls has none: a dock
+    // wider than a capped panel shows the difference as a blank strip.
     channel_->setMinimumWidth(280);
-    channel_->setMaximumWidth(320);
 
     gallery_ = new app::GalleryPanel(this);
     clipStrip_ = adopting(new app::ClipStrip(this));
@@ -387,37 +285,13 @@ void PreviewWindow::createPanels() {
     source_->setMinimumWidth(source_->minimumSizeHint().width());
 }
 
-QDockWidget* PreviewWindow::makeDock(const char* objectName, const QString& title, QWidget* content,
-                                     bool closable, QWidget* headerTools) {
-    auto* dock = new QDockWidget(title, this);
-    // saveState()/restoreState() key a dock by this name, not by pointer or
-    // position -- an unnamed dock is one they silently fail to restore.
-    dock->setObjectName(QString::fromUtf8(objectName));
-    // Wrapped rather than set directly: Qt draws no border on a docked
-    // QDockWidget, so the card's lower outline and rounded corners belong to
-    // this frame (see #dock-body in Theme.cpp).
-    auto* body = new QFrame(dock);
-    body->setObjectName("dock-body");
-    auto* bodyLayout = new QVBoxLayout(body);
-    bodyLayout->setContentsMargins(1, 0, 1, 1);
-    bodyLayout->setSpacing(0);
-    bodyLayout->addWidget(content);
-    dock->setWidget(body);
-    QDockWidget::DockWidgetFeatures features =
-        QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable;
-    if (closable) {
-        features |= QDockWidget::DockWidgetClosable;
-    }
-    dock->setFeatures(features);
-    std::function<void()> onClose;
-    if (closable) {
-        onClose = [dock] { dock->close(); };
-    }
-    dock->setTitleBarWidget(chrome::buildDockHeader(dock, title, onClose, headerTools));
-    return dock;
-}
-
 void PreviewWindow::buildViewerLayout() {
+    using Pane = app::DockHost::Pane;
+    // The dock host first: every panel below goes into one of its docks. It
+    // joins the window's layout in buildWindowLayout, as page 0 of the
+    // workspace stack.
+    dockHost_ = new app::DockHost(this);
+
     // Source and program side by side, each shown or not on its own.
     //
     // Two toggles rather than two tabs, as the design draws them: comparing
@@ -453,8 +327,8 @@ void PreviewWindow::buildViewerLayout() {
     programLayout->addWidget(mixer_, 1);
     programLayout->addWidget(clipStrip_);
     programLayout->addWidget(buildTransportBar());
-    dockProgram_ = makeDock("dock-program", tr("Preview"), programColumn, true,
-                            chrome::liftFirstRow(programColumn));
+    dockHost_->addPane(Pane::Program, tr("Preview"), programColumn, true,
+                       chrome::liftFirstRow(programColumn));
 
     auto* leftColumn = new QWidget(this);
     leftColumn->setObjectName("audio-side");
@@ -467,7 +341,7 @@ void PreviewWindow::buildViewerLayout() {
     leftLayout->addWidget(stems_);
     leftLayout->addStretch(1);
     bars_.audioSide = leftColumn;
-    dockAudioSide_ = makeDock("dock-audio-side", tr("Levels"), bars_.audioSide);
+    dockHost_->addPane(Pane::AudioSide, tr("Levels"), bars_.audioSide);
 
     // The grading palette is the Color room's left column: the wheels, the
     // bars and the ramps, stacked. It used to run along the bottom, which is
@@ -482,11 +356,10 @@ void PreviewWindow::buildViewerLayout() {
     palette_->addPage(tr("Gallery"), app::icons::Glyph::Camera, gallery_->stillsPage());
     palette_->addPage(tr("LUTs"), app::icons::Glyph::FolderOpen, gallery_->lutsPage());
     gallery_->hide();
-    dockPalette_ =
-        makeDock("dock-palette", tr("Color"), palette_, true, chrome::liftFirstRow(palette_));
+    dockHost_->addPane(Pane::Palette, tr("Color"), palette_, true, chrome::liftFirstRow(palette_));
 
     // The media pane.
-    dockBin_ = makeDock("dock-bin", tr("Project"), bin_, true, chrome::liftFirstRow(bin_));
+    dockHost_->addPane(Pane::Bin, tr("Project"), bin_, true, chrome::liftFirstRow(bin_));
 
     // Scopes: read while grading, beside the picture rather than off in the
     // parameter column, which is where the design used to put them, fixed at
@@ -497,8 +370,7 @@ void PreviewWindow::buildViewerLayout() {
     // vectorscope or a waveform read at a sliver of its old width is an
     // instrument nobody can actually read.
     scopes_->setMinimumWidth(280);
-    dockScopes_ =
-        makeDock("dock-scopes", tr("Scopes"), scopes_, true, chrome::liftFirstRow(scopes_));
+    dockHost_->addPane(Pane::Scopes, tr("Scopes"), scopes_, true, chrome::liftFirstRow(scopes_));
 
     // The grade chain sits over the parameters it navigates. The two used to
     // share one fixed column with no drag handle between them on purpose --
@@ -518,7 +390,9 @@ void PreviewWindow::buildViewerLayout() {
     // every control below this line is going to write to.
     auto* targetRow = new QWidget(bars_.nodesBox);
     auto* targetLayout = new QHBoxLayout(targetRow);
-    targetLayout->setContentsMargins(0, 0, 0, 0);
+    // Inset from the left, because this row is lifted into the dock header
+    // and would otherwise sit hard against the card's edge.
+    targetLayout->setContentsMargins(10, 0, 0, 0);
     targetLayout->setSpacing(6);
     auto* targetCaption = new QLabel(tr("Grading"), targetRow);
     targetCaption->setObjectName("section-label");
@@ -578,14 +452,14 @@ void PreviewWindow::buildViewerLayout() {
             &PreviewWindow::applyInputLut);
     connect(colorManagement_, &app::ColorManagement::deliveryChosen, this,
             [this](const model::Sequence::Output& wanted) { setDelivery(wanted); });
-    dockGradeChain_ = makeDock("dock-grade-chain", tr("Grade Chain"), bars_.nodesBox, true,
-                               chrome::liftFirstRow(bars_.nodesBox));
+    dockHost_->addPane(Pane::GradeChain, tr("Grade Chain"), bars_.nodesBox, true,
+                       chrome::liftFirstRow(bars_.nodesBox));
 
-    dockEffects_ =
-        makeDock("dock-effects", tr("Effects"), effects_, true, chrome::liftFirstRow(effects_));
+    dockHost_->addPane(Pane::Effects, tr("Effects"), effects_, true,
+                       chrome::liftFirstRow(effects_));
 
-    dockChannel_ = makeDock("dock-channel", tr("Channel Strip"), channel_, true,
-                            chrome::liftFirstRow(channel_));
+    dockHost_->addPane(Pane::Channel, tr("Channel Strip"), channel_, true,
+                       chrome::liftFirstRow(channel_));
 
     // Floors, so no panel can be squeezed to a sliver by its neighbours. A
     // scope four pixels tall or a mixer with no meter is worse than one
@@ -616,11 +490,7 @@ void PreviewWindow::wireWorkspacePanels() {
 
     connect(mixer_, &app::MixerPanel::pickedChanged, this,
             [this](zaro::model::TrackId track) { channel_->setTrack(track); });
-    connect(channel_, &app::ChannelPanel::edited, this, [this] {
-        mixer_->refresh();
-        timeline_->update();
-        updateTitle();
-    });
+    connect(channel_, &app::ChannelPanel::edited, this, [this] { showEdit(channel_); });
     connect(loudness_, &app::LoudnessPanel::measureRequested, this, [this] { measureProgramme(); });
 
     // Picking a stem is how somebody asks "where is the music": it goes to
@@ -638,13 +508,7 @@ void PreviewWindow::wireWorkspacePanels() {
 
     connect(palette_, &app::ColorPalette::edited, this, [this] {
         renderCache_.clear();
-        monitor_->update();
-        timeline_->update();
-        effects_->refresh();
-        clipStrip_->refresh();
-        refreshGradeChain();
-        refreshInstruments();
-        updateTitle();
+        showEdit(palette_);
     });
 
     // A still is a reference frame: grabbing one records where it came
@@ -703,7 +567,6 @@ void PreviewWindow::wireWorkspacePanels() {
     connect(source_, &app::SourceMonitor::overwriteRequested, this,
             [this] { placeFromSource(edit::PlaceMode::Overwrite); });
     connect(bin_, &app::ProjectBin::edited, this, [this] {
-        bars_.scrubber->setRange(0, static_cast<int>(liveSequence()->duration().frames()));
         // A file can now leave the project while the source viewer is showing
         // it. Left up, it is a monitor scrubbing through something the project
         // no longer has -- and every edit offered under it, Insert and Over
@@ -713,7 +576,7 @@ void PreviewWindow::wireWorkspacePanels() {
             source_->clear();
             setSourceShown(false);
         }
-        // Through `afterEdit`, like every other thing that changes the project.
+        // Through `showEdit`, like every other thing that changes the project.
         //
         // This redrew the panels and stopped there, so the one fact it did not
         // carry was that there was now something to save: double-clicking a
@@ -722,8 +585,8 @@ void PreviewWindow::wireWorkspacePanels() {
         // Nothing was lost -- closing writes the recovery file either way --
         // but the readout somebody uses to decide whether to press Save was
         // telling them they had already pressed it.
-        afterEdit();
-        refresh();
+        document_.commands().breakMerge();
+        showEdit(bin_);
     });
     // A file imported into a session already running has no decoder until the
     // media source is opened again: it resolves every path in the project once,
@@ -753,77 +616,21 @@ void PreviewWindow::wireWorkspacePanels() {
 }
 
 void PreviewWindow::buildWindowLayout() {
-    // An embedded QMainWindow, used purely for its dock-area machinery --
-    // drag, drop, float, tab, and versioned save/restore keyed by each
-    // dock's object name. It has a parent, so it is an ordinary child widget
-    // here rather than a top-level window; PreviewWindow's own title bar,
-    // tool bar and status bar, built below, are untouched by this.
-    dockHost_ = new QMainWindow(this);
-    dockHost_->setDockNestingEnabled(true);
-    // Without these the bottom dock area only runs under the centre column,
-    // stopping short of whatever is docked to the left -- the timeline used
-    // to span the full window width under everything, and should still.
-    dockHost_->setCorner(Qt::BottomLeftCorner, Qt::BottomDockWidgetArea);
-    dockHost_->setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
-    // The panels are cards floating on a darker well, six pixels apart, as
-    // the docking mockup draws them -- the well shows through the gutters
-    // (see #dock-host and QMainWindow::separator in Theme.cpp).
-    dockHost_->setObjectName("dock-host");
-    // A tabbed group's strip belongs above its panel, as the mockup's group
-    // headers are; Qt's default puts it underneath.
-    dockHost_->setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
-    dockHost_->setContentsMargins(6, 6, 6, 6);
-    // The dock a keyboard focus sits inside is the "focused" one: its header
-    // underline and card border pick up the accent, as in the mockup.
-    connect(qApp, &QApplication::focusChanged, dockHost_, [this](QWidget*, QWidget* now) {
-        QDockWidget* focused = nullptr;
-        for (QWidget* w = now; w != nullptr && focused == nullptr; w = w->parentWidget()) {
-            focused = qobject_cast<QDockWidget*>(w);
-        }
-        if (focused == nullptr) {
-            return;
-        }
-        for (QDockWidget* dock : allDocks()) {
-            const bool on = dock == focused;
-            if (dock->property("focused").toBool() == on) {
-                continue;
-            }
-            dock->setProperty("focused", on);
-            // Only the header's own widgets and the card itself: the panel
-            // inside has nothing keyed to this property, and re-polishing a
-            // whole inspector on every click would be pure cost.
-            QList<QWidget*> restyle{dock, dock->widget()};
-            if (QWidget* header = dock->titleBarWidget()) {
-                restyle << header << header->findChildren<QWidget*>();
-            }
-            for (QWidget* w : restyle) {
-                w->style()->unpolish(w);
-                w->style()->polish(w);
-            }
-        }
-    });
-
     bars_.timelinePane = buildTimelinePane();
     // Movable and floatable like every other panel, but not closeable: no
     // workspace has ever let the timeline be taken down, and giving it a
     // close button would be a new way to lose it with no obvious way back.
-    dockTimeline_ = makeDock("dock-timeline", tr("Timeline"), bars_.timelinePane,
-                             /*closable=*/false, bars_.timelineTools);
+    QDockWidget* timelineDock =
+        dockHost_->addPane(app::DockHost::Pane::Timeline, tr("Timeline"), bars_.timelinePane,
+                           /*closable=*/false, bars_.timelineTools);
     // Qt greys a dock's Panes-menu entry unless the dock is closable. The
     // timeline gets no close button in its header (above), but the menu is
     // how it is put away and brought back.
-    dockTimeline_->setFeatures(dockTimeline_->features() | QDockWidget::DockWidgetClosable);
+    timelineDock->setFeatures(timelineDock->features() | QDockWidget::DockWidgetClosable);
 
-    applyDefaultDockLayout();
-    // Whenever a dock moves, joins or leaves a tab group, or is shown or hidden.
-    // Deferred a turn: Qt has not finished rearranging when these fire.
-    const auto resync = [this] { QTimer::singleShot(0, this, [this] { syncDockHeaders(); }); };
-    for (QDockWidget* dock : allDocks()) {
-        connect(dock, &QDockWidget::dockLocationChanged, this, resync);
-        connect(dock, &QDockWidget::topLevelChanged, this, resync);
-        connect(dock, &QDockWidget::visibilityChanged, this, resync);
-    }
-    connect(dockHost_, &QMainWindow::tabifiedDockWidgetActivated, this, resync);
+    // All nine exist now: the default arrangement, and the headers kept in
+    // step with it from here on.
+    dockHost_->finishPanes();
 
     // Deliver is not a rearrangement of the edit panels, it is a different
     // screen: presets, settings and a render queue, with no timeline. So it
@@ -845,179 +652,6 @@ void PreviewWindow::buildWindowLayout() {
     layout->addWidget(buildStatusBar());
 
     buildDockMenuActions();
-}
-
-void PreviewWindow::dragOutDock(QDockWidget* dock) {
-    // Deferred a turn: floating takes the tab out of the strip whose event is
-    // still being handled.
-    QTimer::singleShot(0, dock, [dock] {
-        dock->setFloating(true);
-        // The full header, at once: syncDockHeaders waits for the button to
-        // come up, and the drag is carried by this header.
-        if (QWidget* header = dock->titleBarWidget()) {
-            header->setProperty("collapsed", false);
-            header->setVisible(true);
-            for (const char* name : {"dock-header-tab", "dock-header-close"}) {
-                if (QWidget* part = header->findChild<QWidget*>(name)) {
-                    part->setVisible(true);
-                }
-            }
-            header->updateGeometry();
-        }
-        // Once the floating window has been laid out and shown.
-        QTimer::singleShot(30, dock, [dock] { chrome::beginDockDrag(dock, QPoint{60, 15}); });
-    });
-}
-
-void PreviewWindow::syncDockHeaders() {
-    // Qt makes a tab strip when a group forms and drops it when it dissolves,
-    // so this is where a new one is found (see DockTabBarFilter).
-    for (QTabBar* bar : dockHost_->findChildren<QTabBar*>(QString{}, Qt::FindDirectChildrenOnly)) {
-        // Otherwise a long tab name is cut short ("Grade Ch...") with the
-        // strip empty beside it.
-        bar->setElideMode(Qt::ElideNone);
-        if (!bar->property("dockTabHook").toBool()) {
-            bar->setProperty("dockTabHook", true);
-            bar->installEventFilter(new DockTabBarFilter(
-                [this](quintptr id) -> QDockWidget* {
-                    for (QDockWidget* dock : allDocks()) {
-                        if (reinterpret_cast<quintptr>(dock) == id) {
-                            return dock;
-                        }
-                    }
-                    return nullptr;
-                },
-                [this](QDockWidget* dock) { dragOutDock(dock); }, bar));
-        }
-    }
-    // Never mid-drag: querying tab groups while Qt holds a gap item in place
-    // of the dragged dock crashed inside QMainWindow's layout (Qt6Widgets,
-    // access violation, redocking panes). Try again once the button is up.
-    if (QApplication::mouseButtons() != Qt::NoButton) {
-        QTimer::singleShot(50, this, [this] { syncDockHeaders(); });
-        return;
-    }
-    for (QDockWidget* dock : allDocks()) {
-        QWidget* header = dock->titleBarWidget();
-        if (header == nullptr) {
-            continue;
-        }
-        // "Checked" rather than visible: the tabs behind the current one are
-        // hidden by Qt but still logically shown, while a dock a workspace
-        // has put away is unchecked.
-        bool sharesStrip = false;
-        for (QDockWidget* other : dockHost_->tabifiedDockWidgets(dock)) {
-            sharesStrip = sharesStrip || other->toggleViewAction()->isChecked();
-        }
-        // Three states. Alone (or floating) the header is whole. Sharing a
-        // tab strip, the strip already names the panel and closes it, so the
-        // name and close button go -- and a header with a panel's own row
-        // lifted into it (see chrome::liftFirstRow) keeps just that row,
-        // since the panel is unusable without it; one without folds away.
-        const bool whole = dock->isFloating() || !sharesStrip;
-        const bool keepRow = !whole && header->property("hasTools").toBool();
-        const bool show = whole || keepRow;
-        header->setVisible(show);
-        for (const char* name : {"dock-header-tab", "dock-header-close"}) {
-            if (QWidget* part = header->findChild<QWidget*>(name)) {
-                part->setVisible(whole);
-            }
-        }
-        // Hidden is not enough: the dock still reserves the header's
-        // sizeHint for its title area, leaving a blank band under the tab
-        // strip (see DockHeader in Widgets.cpp).
-        header->setProperty("collapsed", !show);
-        header->updateGeometry();
-    }
-}
-
-void PreviewWindow::applyDefaultDockLayout() {
-    // A floating dock ignores addDockWidget/splitDockWidget silently rather
-    // than rejoining the layout -- measured directly, driving reset-panels
-    // on a panel that had been dragged out left it floating right where it
-    // was, the one case "reset" most needs to undo. Un-floating every dock
-    // first, before rebuilding the arrangement below, is what makes this
-    // call a real reset rather than one that works only when nothing has
-    // been pulled out.
-    // Which were up going in: removing a dock from the layout hides it, and
-    // what the workspace has put away has to stay away while the arrangement
-    // is sized (below) -- shown for the sizing and hidden afterwards, a
-    // hidden group's minimum height still counted and grew the whole window
-    // past the screen, taking the timeline with it.
-    QSet<QDockWidget*> wasUp;
-    for (QDockWidget* dock : allDocks()) {
-        if (!dock->isHidden()) {
-            wasUp.insert(dock);
-        }
-        dock->setFloating(false);
-    }
-    // Then out of the layout altogether, so what is built below starts from
-    // an empty tree rather than being grafted onto whatever grouping the
-    // panes were dragged into -- the state the restoreState below, and one
-    // that crashed, would otherwise have to make sense of. They come back
-    // visible or not by the workspace's own rules (setWorkspace) and the
-    // show() below.
-    for (QDockWidget* dock : allDocks()) {
-        dockHost_->removeDockWidget(dock);
-    }
-    // A first-pass approximation of the old fixed arrangement -- audio side
-    // | palette | bin, tabbed together since at most one of the three is
-    // ever visible in a given workspace; the viewer; the grade chain over
-    // the parameters, tabbed with scopes and the channel strip; the timeline
-    // the full width of the bottom. Not a pixel-parity goal, just somewhere
-    // sane to start before anybody has dragged anything.
-    dockHost_->addDockWidget(Qt::LeftDockWidgetArea, dockBin_);
-    dockHost_->splitDockWidget(dockBin_, dockProgram_, Qt::Horizontal);
-    dockHost_->splitDockWidget(dockProgram_, dockGradeChain_, Qt::Horizontal);
-    dockHost_->splitDockWidget(dockGradeChain_, dockEffects_, Qt::Vertical);
-    dockHost_->tabifyDockWidget(dockBin_, dockPalette_);
-    dockHost_->tabifyDockWidget(dockBin_, dockAudioSide_);
-    dockHost_->tabifyDockWidget(dockGradeChain_, dockScopes_);
-    dockHost_->tabifyDockWidget(dockEffects_, dockChannel_);
-    dockHost_->addDockWidget(Qt::BottomDockWidgetArea, dockTimeline_);
-    // Back up as they were, so `resizeDocks` -- which ignores a hidden dock,
-    // and left the timeline a sliver when they were all hidden -- sees the
-    // arrangement the workspace will show. The viewer is always up: no
-    // workspace puts it away (Audio swaps its picture for the mixer inside
-    // the same dock), so nothing else would bring a closed one back.
-    for (QDockWidget* dock : allDocks()) {
-        if (wasUp.contains(dock) || dock == dockProgram_) {
-            dock->show();
-        }
-    }
-    // The ratios the deleted splitters' stretch factors used to hold: the
-    // viewer three times as wide as either side column, and the panel row
-    // three units tall against the timeline's two. `resizeDocks` wants every
-    // dock in the split named, not just the one that differs, or the sizes
-    // it does not mention are left to whatever Qt's own even split gives
-    // them.
-    dockHost_->resizeDocks({dockBin_, dockProgram_, dockGradeChain_}, {1, 3, 1}, Qt::Horizontal);
-    dockHost_->resizeDocks({dockProgram_, dockTimeline_}, {3, 2}, Qt::Vertical);
-    // Built incrementally above, a nested split can be left reporting sane,
-    // in-bounds geometry for a dock that still does not actually paint --
-    // measured directly, on a column produced by a split-inside-a-split
-    // (dockEffects_ under dockGradeChain_) specifically, on a genuinely
-    // fresh settings file. Round-tripping the whole arrangement through
-    // `saveState`/`restoreState` once, immediately after building it,
-    // forces `QMainWindow` to commit a real layout pass the same way
-    // restoring a previously-saved workspace already does -- which is why
-    // *that* path never showed the bug, only the from-scratch one.
-    dockHost_->restoreState(dockHost_->saveState(kDockStateVersion), kDockStateVersion);
-    // Reset Panels run from an already-large custom layout (as opposed to
-    // the from-scratch case the round-trip above fixes) can leave stale
-    // pixels from `monitor_` -- a QRhiWidget -- composited into the backing
-    // store where docks now smaller than before used to be: measured
-    // directly, the old frame stayed visibly bled across the Grade
-    // Chain/Scopes tab strip and the Inspector dock until an unrelated
-    // workspace switch forced a genuine full repaint. Nudging `monitor_`'s
-    // own size was not enough to reproduce that repaint. Nudging the
-    // top-level window's was, but it also briefly un-maximizes a maximized
-    // window by a pixel, leaving a sliver of desktop showing at the edge --
-    // measured directly as well. `dockHost_` is a plain child widget, not
-    // the top-level, so nudging it forces the same full repaint of the dock
-    // area without touching the real window's geometry at all.
-    dockHost_->resize(dockHost_->size() + QSize(1, 0));
-    dockHost_->resize(dockHost_->size() - QSize(1, 0));
 }
 
 void PreviewWindow::wireEditingSignals() {
@@ -1056,25 +690,16 @@ void PreviewWindow::wireEditingSignals() {
                                          &document_.commands());
             });
     connect(scopes_, &app::ScopesPanel::measurementNeeded, this, [this] { refreshInstruments(); });
-    connect(mixer_, &app::MixerPanel::edited, this, [this] {
-        // Mute and solo change the picture as well as the sound: a muted
-        // video track stops being composited.
-        monitor_->update();
-        timeline_->update();
-        refreshInstruments();
-    });
+    // Mute and solo change the picture as well as the sound: a muted video
+    // track stops being composited.
+    connect(mixer_, &app::MixerPanel::edited, this, [this] { showEdit(mixer_); });
     connect(effects_, &app::EffectControls::keyframesChanged, this,
             [this] { timeline_->update(); });
     // A nested clip's way in. Which sequence the window is showing is a
     // decision about the whole window, so the panel asks rather than does.
     connect(effects_, &app::EffectControls::openSequenceRequested, this,
             [this](model::SequenceId id) { setActiveSequence(id); });
-    connect(effects_, &app::EffectControls::edited, this, [this] {
-        // A parameter change alters the picture at the current playhead.
-        monitor_->update();
-        timeline_->update();
-        refreshInstruments();
-    });
+    connect(effects_, &app::EffectControls::edited, this, [this] { showEdit(effects_); });
 
     // The two panels drive each other: scrubbing the timeline moves the
     // picture, and playback moves the playhead.
@@ -1098,22 +723,7 @@ void PreviewWindow::wireEditingSignals() {
             [this](const QStringList& paths, const QPoint& at) { importDropped(paths, at); });
     connect(timeline_, &app::TimelineWidget::toolChanged, this, [this] { updateChrome(); });
     connect(timeline_, &app::TimelineWidget::snapChanged, this, [this] { updateChrome(); });
-    connect(timeline_, &app::TimelineWidget::edited, this, [this] {
-        // Undo can change a clip's parameters as well as its position, so
-        // the panel has to re-read rather than trust what it last wrote.
-        effects_->refresh();
-        mixer_->refresh();
-        // An edit can change the duration, and can change what is under the
-        // playhead, so both the scrubber and the picture need refreshing.
-        bars_.scrubber->setRange(0, static_cast<int>(liveSequence()->duration().frames()));
-        monitor_->update();
-        refresh();
-        // An edit invalidates whatever it shows on, so the bar has to be
-        // re-read rather than left claiming a range that no longer renders
-        // to what is cached.
-        updateCacheBar();
-        updateTitle();
-    });
+    connect(timeline_, &app::TimelineWidget::edited, this, [this] { showEdit(timeline_); });
 
     connect(bars_.playButton, &QPushButton::clicked, this, [this] { togglePlay(); });
     connect(bars_.scrubber, &QSlider::sliderMoved, this, [this](int value) {
@@ -1148,6 +758,18 @@ void PreviewWindow::wireEditingSignals() {
     connect(&playback_, &PlaybackController::playingChanged, this, [this](bool playing) {
         if (bars_.playButton != nullptr) {
             bars_.playButton->setText(playing ? kPauseGlyph : kPlayGlyph);
+        }
+        // The thumbnail is not composited while playing (see
+        // refreshInstruments), so it says it is holding a frame rather than
+        // sitting still beside a running timecode as though it were live.
+        if (thumb_ != nullptr) {
+            thumb_->setHeld(playing);
+        }
+        if (!playing && !shuttingDown_.load(std::memory_order_relaxed)) {
+            // The playhead stops where it is, so nothing else will ask, and the
+            // scopes and the thumbnail would go on showing the frame playback
+            // started from until the next seek.
+            refreshInstruments();
         }
         // Said at the moment somebody presses play and nothing happens, which
         // is when the question is being asked. Once per session: it is a fact
@@ -1232,6 +854,27 @@ void PreviewWindow::exportFinalCut() {
 
 void PreviewWindow::importFinalCut() {
     if (auto read = interchange::importFinalCut(this)) {
+        adoptImported(std::move(read->project), read->format, read->lost, read->sourceFolder);
+    }
+}
+
+void PreviewWindow::exportEdl() {
+    // A list holds one picture track: the one somebody has a clip selected
+    // on, or else the first.
+    model::TrackId video;
+    if (const model::Sequence* sequence = document_.project().findSequence(sequenceId_)) {
+        for (const model::Track& track : sequence->videoTracks()) {
+            if (track.id() == selectedTrack_) {
+                video = selectedTrack_;
+            }
+        }
+    }
+    rememberExportFolder(
+        interchange::exportEdl(this, document_.project(), sequenceId_, video, exportFolder()));
+}
+
+void PreviewWindow::importEdl() {
+    if (auto read = interchange::importEdl(this, document_.project().findSequence(sequenceId_))) {
         adoptImported(std::move(read->project), read->format, read->lost, read->sourceFolder);
     }
 }
@@ -1385,12 +1028,8 @@ void PreviewWindow::clearStabilisation() {
         return;
     }
     document_.commands().execute(document_.project(), std::move(*built));
-    document_.commands().breakMerge();
     renderCache_.clear();
-    monitor_->update();
-    effects_->refresh();
-    updateCacheBar();
-    updateTitle();
+    afterEdit();
 }
 
 void PreviewWindow::checkMissingMedia(bool announce) {
@@ -1541,8 +1180,6 @@ void PreviewWindow::animateTitle(commands::TitleMotion motion) {
         app::warn(this, "Title", QString::fromStdString(animated.error().toString()));
         return;
     }
-    effects_->refresh();
-    timeline_->update();
     afterEdit();
 }
 
@@ -1666,13 +1303,18 @@ void PreviewWindow::renderMenu() {
     }
     const time::TimeRange visible = timeline_->layout().visibleRange(sequence->frameRate());
     switch (chrome::renderMenu(visible.isEmpty() ? 0 : visible.duration().frames(),
-                               renderCache_.count(), renderCache_.byteSize())) {
+                               sequence->duration().frames(), renderCache_.count(),
+                               renderCache_.byteSize(), renderCache_.budgetBytes(),
+                               cachedFrameBytes(*sequence), sequence->frameRate().toDouble())) {
         case chrome::RenderChoice::ClearCache:
             renderCache_.clear();
             updateCacheBar();
             break;
         case chrome::RenderChoice::RenderVisible:
             renderVisibleRange();
+            break;
+        case chrome::RenderChoice::RenderSequence:
+            renderWholeSequence();
             break;
         case chrome::RenderChoice::None:
             break;
@@ -1722,8 +1364,7 @@ void PreviewWindow::loudnessMenu() {
             document_.commands().execute(document_.project(), std::move(*built));
         }
     }
-    document_.commands().breakMerge();
-    mixer_->refresh();
+    afterEdit();
 }
 
 void PreviewWindow::captionsMenu() {
@@ -1783,10 +1424,7 @@ void PreviewWindow::applyCaptions(const model::CaptionTrack& captions) {
         return;
     }
     document_.commands().execute(document_.project(), std::move(*built));
-    document_.commands().breakMerge();
-    monitor_->update();
-    timeline_->update();
-    refreshInstruments();
+    afterEdit();
 }
 
 void PreviewWindow::setActiveSequence(model::SequenceId id) {
@@ -1872,12 +1510,68 @@ commands::Context PreviewWindow::editContext() {
 
 void PreviewWindow::afterEdit() {
     document_.commands().breakMerge();
-    renderCache_.clear();
-    monitor_->update();
-    timeline_->update();
-    effects_->refresh();
-    updateCacheBar();
+    showEdit();
+}
+
+void PreviewWindow::showEdit(const QObject* current) {
+    editPending_ = false;
     updateTitle();
+    const model::Sequence* sequence = liveSequence();
+    if (sequence == nullptr) {
+        return;
+    }
+    // An edit can change the duration, and what is under the playhead.
+    bars_.scrubber->setRange(0, static_cast<int>(sequence->duration().frames()));
+    refresh();
+    monitor_->update();
+    // Whoever made the edit, the timeline's selection has to name where its
+    // clips are now: an undo straight through the stack moved a selected clip
+    // back to its old row and left the selection on the new one, and the next
+    // trim of that clip was refused without a word.
+    timeline_->reconcileSelection();
+    timeline_->update();
+    // The cache is not emptied here. Every cached frame carries the recipe it
+    // was made from, so an edit makes stale exactly the frames it touches and
+    // no others -- which is what lets a render survive a trim at the other end
+    // of the timeline. Emptying it here threw every render away the moment
+    // anything at all was changed. The bar is re-read, so that it stops
+    // claiming a range that no longer renders to what is cached.
+    updateCacheBar();
+    // Undo can change a clip's parameters as well as its position, so the
+    // panels re-read rather than trust what they last wrote.
+    if (current != effects_) {
+        effects_->refresh();
+    }
+    if (current != mixer_) {
+        mixer_->refresh();
+    }
+    clipStrip_->refresh();
+    refreshGradeChain();
+    // The bin lists every file and sequence, and re-reading it loses its
+    // selection, so it is re-read only when there is something new to list.
+    const std::size_t media = document_.project().media().size();
+    const std::size_t sequences = document_.project().sequences().size();
+    if ((media != mediaShown_ || sequences != sequencesShown_) && current != bin_) {
+        bin_->refresh();
+    }
+    mediaShown_ = media;
+    sequencesShown_ = sequences;
+    // Last, because it composites the frame on the CPU: the scopes measure the
+    // picture the edit made, not the one from before it. Nothing when they are
+    // hidden or the transport is running.
+    refreshInstruments();
+}
+
+void PreviewWindow::projectChanged() {
+    if (editPending_) {
+        return;
+    }
+    editPending_ = true;
+    QTimer::singleShot(0, this, [this] {
+        if (editPending_) {
+            showEdit();
+        }
+    });
 }
 
 void PreviewWindow::afterMediaChange() {
@@ -1888,11 +1582,110 @@ void PreviewWindow::afterMediaChange() {
         app::warn(this, "Media", QString::fromStdString(reopened.error().toString()));
     }
     renderCache_.clear();
-    monitor_->update();
-    timeline_->update();
+    // Always, not only when the count changed: a relinked or proxied file is
+    // the same file in the list, with a different mark beside it.
     bin_->refresh();
-    updateCacheBar();
-    updateTitle();
+    showEdit(bin_);
+}
+
+void PreviewWindow::wireScripts() {
+    script::Editor editor;
+    // As its keystroke would, and with what it would have said in a box
+    // handed back instead: nobody at the editor asked to be shown it, and
+    // the script cannot dismiss it.
+    editor.run = [this](std::string_view id) -> Result<std::vector<script::ActionMessage>> {
+        app::Listening listening;
+        if (!trigger(std::string{id})) {
+            return Error{ErrorCode::Unsupported, std::string{id} + " does nothing in this window"};
+        }
+        std::vector<script::ActionMessage> said;
+        for (const app::Said& each : listening.take()) {
+            said.push_back(script::ActionMessage{each.title.toStdString(), each.text.toStdString(),
+                                                 each.warning});
+        }
+        return said;
+    };
+    editor.view = [this] {
+        return script::EditorView{sequenceId_, position_, timeline_->selection()};
+    };
+    // Stopped first, as stepping a frame stops it: a playhead put somewhere
+    // while playing would be somewhere else by the time anything acted there.
+    editor.setPlayhead = [this](const time::RationalTime& at) {
+        stop();
+        setPosition(at);
+    };
+    editor.select = [this](const std::vector<edit::ClipRef>& clips) {
+        // Everything let go of first -- clips, a track, a transition -- so what
+        // is left selected is what the script named and nothing else.
+        timeline_->selectTransition({}, {});
+        for (std::size_t i = 0; i < clips.size(); ++i) {
+            if (i == 0) {
+                timeline_->selectOnly(clips[i].track, clips[i].clip);
+            } else {
+                timeline_->selectAlso(clips[i].track, clips[i].clip);
+            }
+        }
+    };
+    scripts_->setEditor(std::move(editor));
+    connect(
+        scripts_, &app::ScriptServer::edited, this,
+        [this](bool mediaChanged, bool /*sequencesChanged*/) { afterScriptEdit(mediaChanged); });
+    connect(scripts_, &app::ScriptServer::transactionChanged, this,
+            [this](bool open) { showScriptBusy(open); });
+}
+
+void PreviewWindow::allowScripts(bool on) {
+    QAction* item = actions_.find("allow-scripts");
+    if (Status listening = scripts_->setListening(on); !listening) {
+        // The tick taken back: an item saying scripts can connect while
+        // nothing listens is the one thing this menu must not say.
+        if (item != nullptr) {
+            const QSignalBlocker quiet{item};
+            item->setChecked(false);
+        }
+        app::warn(this, "Scripts", QString::fromStdString(listening.error().message()));
+        return;
+    }
+    if (item != nullptr) {
+        item->setToolTip(on ? "Scripts connect at " + scripts_->fullServerName() : QString{});
+    }
+}
+
+void PreviewWindow::afterScriptEdit(bool mediaChanged) {
+    if (mediaChanged) {
+        // A file the sources do not know about cannot be drawn, and one they
+        // still hold after an abort took it away should be let go of.
+        afterMediaChange();
+        checkMissingMedia();
+    }
+    // What undo does after it has changed the project under the panels: the
+    // timeline lets go of what is gone, and its `edited` reaches `showEdit`.
+    timeline_->afterExternalEdit();
+}
+
+void PreviewWindow::showScriptBusy(bool open) {
+    if (!open) {
+        if (scriptBusy_ != nullptr) {
+            scriptBusy_->hide();
+        }
+        return;
+    }
+    if (scriptBusy_ == nullptr) {
+        scriptBusy_ = new QMessageBox{QMessageBox::Information, "Script",
+                                      "A script is making changes. They become one undo step "
+                                      "when it finishes.",
+                                      QMessageBox::NoButton, this};
+        scriptBusy_->addButton("Stop the Script", QMessageBox::RejectRole);
+        scriptBusy_->setWindowModality(Qt::WindowModal);
+        // Stopping is undoing what it has done so far; the script is told
+        // when it next asks for something.
+        connect(scriptBusy_, &QMessageBox::finished, this, [this] {
+            if (scripts_ != nullptr) {
+                scripts_->abortTransaction();
+            }
+        });
+    }
+    scriptBusy_->show();
 }
 
 void PreviewWindow::updateMeters() {
@@ -1974,8 +1767,7 @@ Result<platform::ffmpeg::ProxySummary> PreviewWindow::buildProxy(model::MediaRef
 Result<bool> PreviewWindow::toggleCommentHere() {
     auto toggled = commands::toggleCommentHere(editContext());
     if (toggled) {
-        timeline_->update();
-        updateTitle();
+        afterEdit();
     }
     return toggled;
 }
@@ -2037,11 +1829,7 @@ app::Transcript* PreviewWindow::showTranscript() {
         transcript_ = adopting(new app::Transcript(this));
         connect(transcript_, &app::Transcript::edited, this, [this] {
             renderCache_.clear();
-            timeline_->update();
-            monitor_->update();
-            updateCacheBar();
-            updateTitle();
-            refresh();
+            showEdit(transcript_);
         });
         connect(transcript_, &app::Transcript::scrubbed, this,
                 [this](time::RationalTime at) { setPosition(at); });
@@ -2204,7 +1992,6 @@ void PreviewWindow::pasteAtPlayhead() {
     }
     document_.commands().execute(document_.project(), std::move(*built));
     document_.commands().breakMerge();
-    renderCache_.clear();
     afterEdit();
 }
 
@@ -2228,10 +2015,12 @@ void PreviewWindow::largestSourceSize(std::int32_t& width, std::int32_t& height)
             if (video == nullptr) {
                 continue;
             }
-            if (static_cast<std::int64_t>(video->width) * video->height >
+            // The picture's size, not the storage's: a sequence made to match
+            // HDV is 1920 wide, not 1440.
+            if (static_cast<std::int64_t>(video->displayWidth()) * video->displayHeight() >
                 static_cast<std::int64_t>(width) * height) {
-                width = video->width;
-                height = video->height;
+                width = video->displayWidth();
+                height = video->displayHeight();
             }
         }
     }
@@ -2344,7 +2133,8 @@ void PreviewWindow::frameRateMenu() {
                 if (video == nullptr) {
                     continue;
                 }
-                const auto area = static_cast<std::int64_t>(video->width) * video->height;
+                const auto area =
+                    static_cast<std::int64_t>(video->displayWidth()) * video->displayHeight();
                 if (area > sourceArea) {
                     sourceArea = area;
                     sourceRate = video->frameRate;
@@ -2466,6 +2256,11 @@ void PreviewWindow::newProject() {
 
 void PreviewWindow::adopt(model::Project project, io::LoadedProject loaded, std::string path,
                           bool readOnly) {
+    // A script editing the project that is about to go would go on editing
+    // its replacement, with ids that name nothing in it.
+    if (scripts_ != nullptr) {
+        scripts_->disconnectScript();
+    }
     document_.autosave();
     stop();
     document_.adopt(std::move(project), std::move(loaded), std::move(path));
@@ -2491,9 +2286,11 @@ void PreviewWindow::adopt(model::Project project, io::LoadedProject loaded, std:
     }
     effects_->setSelection(model::TrackId{}, model::ClipId{});
     timeline_->setCachedSpans({});
-    updateTitle();
-    refresh();
-    monitor_->update();
+    // Shown as any change to the project is. Rebinding has already given the
+    // bin the new project's files.
+    mediaShown_ = document_.project().media().size();
+    sequencesShown_ = document_.project().sequences().size();
+    showEdit(bin_);
     // Last, and announced: the panels are bound and the marks have somewhere
     // to land. A project that opens onto a black monitor because its footage
     // has moved should say so rather than leave it to be worked out.
@@ -2514,7 +2311,7 @@ bool PreviewWindow::save() {
             // could carry on. The window title already carries
             // "[read only]", which is where a state belongs; a refusal does
             // not also need to interrupt.
-            std::fprintf(stderr, "zaro: %s\n", written.error().message().c_str());
+            std::fprintf(stderr, "cutreel: %s\n", written.error().message().c_str());
             return false;
         }
         app::warn(this, "Save", QString::fromStdString(written.error().toString()));
@@ -2710,13 +2507,49 @@ void PreviewWindow::updateCacheBar() {
 
 void PreviewWindow::renderVisibleRange() {
     const model::Sequence* sequence = liveSequence();
-    if (sequence == nullptr || media_ == nullptr) {
+    if (sequence == nullptr) {
         return;
     }
-    const time::TimeRange visible = timeline_->layout().visibleRange(sequence->frameRate());
-    if (visible.isEmpty()) {
+    renderRange(timeline_->layout().visibleRange(sequence->frameRate()));
+}
+
+void PreviewWindow::renderWholeSequence() {
+    const model::Sequence* sequence = liveSequence();
+    if (sequence == nullptr) {
         return;
     }
+    renderRange(time::TimeRange{time::RationalTime{0, sequence->frameRate()},
+                                sequence->duration().rescaledTo(sequence->frameRate())});
+}
+
+void PreviewWindow::renderRange(const time::TimeRange& requested) {
+    const model::Sequence* sequence = liveSequence();
+    if (sequence == nullptr || media_ == nullptr || requested.isEmpty()) {
+        return;
+    }
+    // Clipped to the sequence: past the end is black, and caching black
+    // crowds out frames somebody is actually going to play.
+    const time::TimeRange whole{time::RationalTime{0, sequence->frameRate()},
+                                sequence->duration().rescaledTo(sequence->frameRate())};
+    const auto clipped = requested.rescaledTo(sequence->frameRate()).intersection(whole);
+    if (!clipped || clipped->isEmpty()) {
+        return;
+    }
+    // Never more than the cache holds. It is least recently used, so a render
+    // longer than the budget evicts its own beginning to make room for its end
+    // and then plays back choppy from the start -- all that time spent caching
+    // the half nobody reaches first.
+    const std::size_t frameBytes = cachedFrameBytes(*sequence);
+    const auto capacity =
+        static_cast<std::int64_t>(frameBytes > 0 ? renderCache_.budgetBytes() / frameBytes : 0);
+    if (capacity <= 0) {
+        return;
+    }
+    const bool truncated = clipped->duration().frames() > capacity;
+    const time::TimeRange visible =
+        truncated ? time::TimeRange{clipped->start(),
+                                    time::RationalTime{capacity, clipped->start().rate()}}
+                  : *clipped;
     QProgressDialog progress("Rendering…", "Cancel", 0,
                              static_cast<int>(visible.duration().frames()), this);
     progress.setWindowModality(Qt::WindowModal);
@@ -2740,6 +2573,13 @@ void PreviewWindow::renderVisibleRange() {
         return;
     }
     updateCacheBar();
+    if (truncated && !stats->cancelled) {
+        app::say(
+            this, "Render",
+            QString("The render cache holds about %1 seconds at this frame size, so only the "
+                    "first %1 seconds of the range were rendered.")
+                .arg(static_cast<double>(capacity) / sequence->frameRate().toDouble(), 0, 'f', 0));
+    }
 }
 
 Status PreviewWindow::openMedia() {
@@ -2958,6 +2798,7 @@ void PreviewWindow::bindPlaybackActions() {
 }
 
 void PreviewWindow::bindCommands() {
+    actions_.bindToggle("allow-scripts", [this](bool on) { allowScripts(on); });
     actions_.bind("new-project", [this] { newProject(); });
     actions_.bind("open-project", [this] { openDialog(); });
     actions_.bind("save-project", [this] { static_cast<void>(save()); });
@@ -2988,6 +2829,8 @@ void PreviewWindow::bindCommands() {
     actions_.bind("import-premiere", [this] { importPremiere(); });
     actions_.bind("export-finalcut", [this] { exportFinalCut(); });
     actions_.bind("import-finalcut", [this] { importFinalCut(); });
+    actions_.bind("export-edl", [this] { exportEdl(); });
+    actions_.bind("import-edl", [this] { importEdl(); });
     actions_.bind("save-template", [this] { saveTemplateDialog(); });
     actions_.bind("place-template", [this] { placeTemplateDialog(); });
     actions_.bind("close-window", [this] { close(); });
@@ -3003,6 +2846,8 @@ void PreviewWindow::bindCommands() {
     actions_.bind("razor", [this] { timeline_->razorAtPlayhead(); });
     actions_.bind("add-dissolve", [this] { timeline_->addDissolveAtPlayhead(); });
     actions_.bind("render-range", [this] { renderMenu(); });
+    actions_.bind("render-visible", [this] { renderVisibleRange(); });
+    actions_.bind("render-sequence", [this] { renderWholeSequence(); });
     // One binding per key, here, rather than a second copy in the timeline's
     // own key handler. Bound on the window so they work wherever the focus is:
     // Delete used to do nothing unless the timeline had been clicked first.
@@ -3083,13 +2928,17 @@ void PreviewWindow::bindCommands() {
     // then goes through setWorkspace as usual so the visibility, the tabs
     // and the newly-reset arrangement are saved and applied together.
     actions_.bind("reset-panels", [this] {
-        applyDefaultDockLayout();
+        dockHost_->applyDefaultLayout();
         setWorkspace(workspace_);
     });
     actions_.bind("hotkeys", [this] { showHotkeys(); });
     actions_.bind("about", [this] {
         app::About about{this};
         about.exec();
+    });
+    actions_.bind("third-party", [this] {
+        app::ThirdPartyLicences licences{this};
+        licences.exec();
     });
 }
 
@@ -3106,6 +2955,8 @@ void PreviewWindow::buildMenus() {
             windowMenu_ = bar->addMenu("Panes");
             QMenu* help = bar->addMenu("Help");
             menuItem(help, "hotkeys");
+            help->addSeparator();
+            menuItem(help, "third-party");
             menuItem(help, "about");
         });
 }
@@ -3114,12 +2965,12 @@ void PreviewWindow::buildDockMenuActions() {
     // toggleViewAction() is a checkable QAction a QDockWidget already keeps
     // in sync with its own shown/hidden/floating state -- no manual
     // aboutToShow resync needed, unlike panelAction below. The timeline is
-    // here too: it has no close button (see makeDock), but the menu is its
-    // way to be put away and to come back.
-    for (QDockWidget* dock : allDocks()) {
+    // here too: it has no close button (see buildWindowLayout), but the menu
+    // is its way to be put away and to come back.
+    for (QDockWidget* dock : dockHost_->docks()) {
         windowMenu_->addAction(dock->toggleViewAction());
     }
-    // Not a dock: the mixer is a plain sub-widget of dockProgram_'s content,
+    // Not a dock: the mixer is a plain sub-widget of the Program dock's content,
     // swapped for the viewer well by workspace rather than placed anywhere
     // of its own (see buildViewerLayout), so it keeps the older, hand-written
     // toggle instead of a QDockWidget's ready-made one.
@@ -3130,7 +2981,9 @@ void PreviewWindow::buildDockMenuActions() {
 
 chrome::Hooks PreviewWindow::chromeHooks() {
     chrome::Hooks hooks;
-    hooks.chooseWorkspace = [this](const QString& name) { chooseLayout(name); };
+    // A tab brings the workspace back as it was left; the Layout menu is the
+    // way to put its panes back in their default places (chooseLayout).
+    hooks.chooseWorkspace = [this](const QString& name) { setWorkspace(name); };
     hooks.chooseTool = [this](app::TimelineWidget::Tool tool) { timeline_->setTool(tool); };
     hooks.showSource = [this](bool on) { setSourceShown(on); };
     hooks.showProgram = [this](bool on) { setProgramShown(on); };
@@ -3189,18 +3042,6 @@ void PreviewWindow::setProgramShown(bool on) {
     syncViewers();
 }
 
-QString PreviewWindow::layoutKey(const QString& workspace) {
-    // One key per workspace now, holding one QMainWindow::saveState() blob
-    // for the whole dock host -- which pane is where, tabbed with what,
-    // floating and at what geometry. Unlike the old per-splitter blobs this
-    // is keyed by each dock's object name rather than by its position in a
-    // list, so a pane added, removed or reordered does not by itself make a
-    // saved layout stale. Retiring a stale layout on a real shape change is
-    // `kDockStateVersion`'s job now, passed alongside this key to
-    // saveState()/restoreState() -- bump that constant instead of this string.
-    return QString("workspace/%1/dock").arg(workspace);
-}
-
 namespace {
 
 /// Where highlights start rolling off. The same four the delivery menu offers,
@@ -3236,13 +3077,9 @@ void PreviewWindow::applyInputLut(const QString& path) {
     if (auto built = edit::makeSetMediaGrade(document_.project(), media->id, media->color,
                                              media->wheels, wanted)) {
         document_.commands().execute(document_.project(), std::move(*built));
-        document_.commands().breakMerge();
     }
     renderCache_.clear();
-    monitor_->update();
-    clipStrip_->refresh();
-    refreshInstruments();
-    updateTitle();
+    afterEdit();
 }
 
 void PreviewWindow::setGradeTarget(app::ColorPalette::GradeTarget target) {
@@ -3251,7 +3088,7 @@ void PreviewWindow::setGradeTarget(app::ColorPalette::GradeTarget target) {
     // names cuts, the bin names files.
     const bool gradingFile = target == app::ColorPalette::GradeTarget::MediaFile;
     if (workspace_ == "Color") {
-        dockBin_->setVisible(gradingFile);
+        dockHost_->dock(app::DockHost::Pane::Bin)->setVisible(gradingFile);
         clipStrip_->setVisible(!gradingFile);
     }
     // The chain and the scopes are reading the other grade now, so everything
@@ -3319,13 +3156,13 @@ void PreviewWindow::chooseLayout(const QString& name) {
     if (name == "Deliver") {
         return;
     }
-    applyDefaultDockLayout();
+    dockHost_->applyDefaultLayout();
     // Again, as reset-panels does: rebuilding the arrangement can show docks
     // this workspace keeps put away, and a same-name call re-applies which
     // are up without restoring anything.
     setWorkspace(name);
     QSettings settings = makeSettings();
-    settings.setValue(layoutKey(workspace_), dockHost_->saveState(kDockStateVersion));
+    dockHost_->saveLayout(settings, workspace_);
 }
 
 void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
@@ -3349,7 +3186,7 @@ void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
     // back to it finds every dock where it was.
     if (dockHost_ != nullptr && !workspace_.isEmpty()) {
         QSettings settings = makeSettings();
-        settings.setValue(layoutKey(workspace_), dockHost_->saveState(kDockStateVersion));
+        dockHost_->saveLayout(settings, workspace_);
     }
     workspace_ = name;
     const bool colour = name == "Color";
@@ -3371,9 +3208,11 @@ void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
     // gesture that opens a file anywhere else.
     const bool gradingFile =
         colour && palette_->target() == app::ColorPalette::GradeTarget::MediaFile;
-    dockBin_->setVisible((!colour && !deliver && !audio) || gradingFile);
-    dockEffects_->setVisible(!deliver && !audio);
-    dockScopes_->setVisible(colour);
+    using Pane = app::DockHost::Pane;
+    const auto showPane = [this](Pane pane, bool on) { dockHost_->dock(pane)->setVisible(on); };
+    showPane(Pane::Bin, (!colour && !deliver && !audio) || gradingFile);
+    showPane(Pane::Effects, !deliver && !audio);
+    showPane(Pane::Scopes, colour);
     mixer_->setVisible(audio);
     // Color is a different room: the gallery replaces the bin and the grade
     // chain sits over the parameters. The timeline stays, though -- a colourist
@@ -3381,13 +3220,13 @@ void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
     // comes next and how long it is. The shot strip is the quick way along it
     // and sits under the viewer; the timeline underneath is the cut itself.
     clipStrip_->setVisible(colour && !gradingFile);
-    dockGradeChain_->setVisible(colour);
-    dockPalette_->setVisible(colour);
-    dockTimeline_->setVisible(!deliver);
+    showPane(Pane::GradeChain, colour);
+    showPane(Pane::Palette, colour);
+    showPane(Pane::Timeline, !deliver);
     // Audio is a console: the mixer takes the centre, the loudness meter
     // and the channel's chain take the sides, and the picture stands down.
-    dockAudioSide_->setVisible(audio);
-    dockChannel_->setVisible(audio);
+    showPane(Pane::AudioSide, audio);
+    showPane(Pane::Channel, audio);
     bars_.viewerWell->setVisible(!audio && !deliver);
     bars_.viewerBar->setVisible(!audio && !deliver);
     if (audio) {
@@ -3409,13 +3248,11 @@ void PreviewWindow::setWorkspace(const QString& name, bool restoreLayout) {
          entry != bars_.workspaceActions.constEnd(); ++entry) {
         entry.value()->setChecked(entry.key() == name);
     }
-    if (switchingWorkspace && restoreLayout) {
-        QSettings settings = makeSettings();
-        if (const auto state = settings.value(layoutKey(name)).toByteArray(); !state.isEmpty()) {
-            dockHost_->restoreState(state, kDockStateVersion);
-        }
+    // Deliver is a page with no panes on it, so there is nothing to put back.
+    if (switchingWorkspace && restoreLayout && !deliver) {
+        dockHost_->restoreLayout(makeSettings(), name);
     }
-    QTimer::singleShot(0, this, [this] { syncDockHeaders(); });
+    dockHost_->syncHeadersLater();
     updateChrome();
 }
 
@@ -3589,7 +3426,7 @@ void PreviewWindow::saveWorkspace() {
     // arrangement restored into a different set of visible panels is a
     // collapsed bin and a mixer four pixels tall.
     settings.setValue("workspace/current", workspace_);
-    settings.setValue(layoutKey(workspace_), dockHost_->saveState(kDockStateVersion));
+    dockHost_->saveLayout(settings, workspace_);
 }
 
 void PreviewWindow::restoreWorkspace() {
@@ -3599,6 +3436,11 @@ void PreviewWindow::restoreWorkspace() {
     if (const auto geometry = settings.value("window/geometry").toByteArray();
         !geometry.isEmpty()) {
         restoreGeometry(geometry);
+    } else {
+        // A first run's size. It used to be set by main after this, which
+        // undid the restore for anybody who did not keep the window maximised:
+        // it came back 960 by 620 whatever size they had left it.
+        resize(960, 620);
     }
     const QString wanted = settings.value("workspace/current", "Edit").toString();
     // Always through setWorkspace, so the panels, the tabs and the dock
@@ -3609,6 +3451,14 @@ void PreviewWindow::restoreWorkspace() {
 
 void PreviewWindow::shutDown() {
     shuttingDown_.store(true, std::memory_order_relaxed);
+    // A script's transaction is rolled back below, and there is nothing left
+    // to show it on.
+    document_.commands().setChangeListener({});
+    // Before the document, which the server edits: as a child object it would
+    // otherwise outlive it, and abort a script's transaction on a project
+    // that is already gone.
+    delete scripts_;
+    scripts_ = nullptr;
     stop();
     if (waveformThread_.joinable()) {
         waveformThread_.join();
@@ -3645,11 +3495,7 @@ void PreviewWindow::placeFromSource(edit::PlaceMode mode) {
         return;
     }
     document_.commands().execute(document_.project(), std::move(*built));
-    document_.commands().breakMerge();
-    bars_.scrubber->setRange(0, static_cast<int>(liveSequence()->duration().frames()));
-    timeline_->update();
-    monitor_->update();
-    refresh();
+    afterEdit();
 }
 
 void PreviewWindow::startWaveforms() {
@@ -3730,8 +3576,19 @@ void PreviewWindow::refreshInstruments() {
         }
         return;
     }
+    // Through the delivery, as the encoder and the monitor take it: rolled
+    // off, then encoded on its curve. The scopes measure what is going out
+    // (ADR-010), and the thumbnail is a picture of the programme, so both
+    // read the frame as the file will hold it -- not on BT.709 with the
+    // highlights clipped, which was what they showed whatever the delivery
+    // said.
+    const model::Sequence::Output& output = liveSequence()->output();
+    if (output.highlightKnee < 1.0) {
+        render::toneMap(*frame, static_cast<float>(output.highlightKnee));
+    }
     if (wantScopes) {
         render::ScopeOptions options;
+        options.transfer = output.transfer;
         options.waveformColumns = std::max(64, scopes_->width());
         // Every second row. The shape of a waveform does not change for
         // being measured at half the vertical resolution, and this is
@@ -3740,11 +3597,12 @@ void PreviewWindow::refreshInstruments() {
         scopes_->setScopes(render::measure(*frame, options));
     }
     if (wantThumb) {
-        showThumbnail(*frame);
+        showThumbnail(*frame, output.transfer);
     }
 }
 
-void PreviewWindow::showThumbnail(const render::RgbaImage& frame) {
+void PreviewWindow::showThumbnail(const render::RgbaImage& frame,
+                                  media::TransferFunction transfer) {
     const int wide = frame.width();
     const int tall = frame.height();
     if (wide <= 0 || tall <= 0) {
@@ -3754,7 +3612,7 @@ void PreviewWindow::showThumbnail(const render::RgbaImage& frame) {
     const int stride = wide * 3;
     std::vector<std::uint8_t> rgb(static_cast<std::size_t>(stride) *
                                   static_cast<std::size_t>(tall));
-    if (!render::toDisplayRgb24(frame, rgb.data(), stride)) {
+    if (!render::toDisplayRgb24(frame, rgb.data(), stride, transfer)) {
         thumb_->clearFrame();
         return;
     }
@@ -3930,14 +3788,8 @@ void PreviewWindow::applyLookToSelection(const QString& path) {
         return;
     }
     document_.commands().execute(document_.project(), std::move(*built));
-    document_.commands().breakMerge();
     renderCache_.clear();
-    effects_->refresh();
-    clipStrip_->refresh();
-    refreshGradeChain();
-    monitor_->update();
-    refreshInstruments();
-    updateTitle();
+    afterEdit();
 }
 
 void PreviewWindow::refresh() {

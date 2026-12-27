@@ -20,13 +20,15 @@ QString fromView(std::string_view text) {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
 }
 
-/// Where the source for this build is.
-///
-/// Not kSupportUrl: that one is an invitation and this one is an obligation,
-/// and they would go to the same place today only by coincidence.
-const QString kSourceUrl = "https://github.com/skynab/CutReel";
-
 }  // namespace
+
+QString sourceUrl() {
+    return "https://github.com/skynab/CutReel";
+}
+
+QString releaseUrl() {
+    return QString("%1/releases/tag/v%2").arg(sourceUrl(), fromView(kVersion));
+}
 
 About::About(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QString("About %1").arg(fromView(kAppName)));
@@ -74,8 +76,9 @@ About::About(QWidget* parent) : QDialog(parent) {
         QString("This build is distributed under the <b>GNU General Public License, "
                 "version 3 or later</b>. CutReel's own source is Apache-2.0; the binary is "
                 "GPL because it includes x264, x265 and a GPL build of FFmpeg.<br><br>"
-                "Complete source for this build: <a href=\"%1\">%1</a>")
-            .arg(kSourceUrl),
+                "Complete source for this build, CutReel's and the libraries': "
+                "<a href=\"%1\">%1</a>")
+            .arg(releaseUrl()),
         this);
     licence->setWordWrap(true);
     licence->setTextFormat(Qt::RichText);

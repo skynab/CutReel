@@ -19,6 +19,8 @@
 #include "zaro/core/model/Project.h"
 #include "zaro/core/time/RationalTime.h"
 #include "zaro/core/time/TimeRange.h"
+#include "zaro/ui/ClipDrag.h"
+#include "zaro/ui/DropPlacement.h"
 #include "zaro/ui/SequenceBinding.h"
 #include "zaro/ui/TimelineLayout.h"
 
@@ -140,6 +142,25 @@ public:
     /// so a menu item and a key press are the same action rather than two
     /// implementations of it.
     void undo();
+    /// The project changed under the timeline without it -- a script edited
+    /// it. What undo does afterwards: let go of a selection that names clips
+    /// that are gone, and say the cut changed so every panel re-reads.
+    void afterExternalEdit();
+    /// Keep the selection naming where its clips are, after any edit.
+    ///
+    /// The selection holds a track beside each clip, and a drag acts on that
+    /// track. An edit made around the timeline -- an undo through the stack
+    /// rather than through `undo()` here, a script -- can move a selected clip
+    /// to another row and leave the selection naming the old one; pressing the
+    /// clip found it selected by its id and kept the stale row, and the trim
+    /// that followed was aimed at a row the clip was not on, refused, and
+    /// silently did nothing. So each entry is re-pointed at the row its clip is
+    /// on now, and dropped if the clip is gone. Repaired rather than dropped:
+    /// the timeline's own cross-row move runs its command before it updates
+    /// the selection, and dropping would lose the clip being moved.
+    ///
+    /// Says so, through the usual announcement, only when anything changed.
+    void reconcileSelection();
     void redo();
     void razorAtPlayhead();
     void addDissolveAtPlayhead();
@@ -336,38 +357,8 @@ private:
     /// on a row that does not exist yet.
     [[nodiscard]] QString nextTrackBadge(model::TrackKind kind) const;
 
-    /// What a drop at a given point would do.
-    ///
-    /// Worked out on every mouse-move so the panel can draw it, and worked out
-    /// again on the drop rather than trusted: conforming an empty sequence to
-    /// the first file changes the frame rate the start time is expressed in.
-    struct DropSpot {
-        /// One clip's destination.
-        struct Landing {
-            model::TrackKind kind{model::TrackKind::Video};
-            /// The track it joins. Invalid when a new one is wanted, which is
-            /// what happens when the clip would land on top of something.
-            model::TrackId track;
-            bool newTrack{false};
-        };
-        /// Where the pointer put it: the half of the take somebody aimed at.
-        Landing at;
-        /// Where the other half of the take goes.
-        ///
-        /// A file with both streams arrives as two clips, linked -- the
-        /// arrangement `cutreel-cut` writes and the one the mixer can hear, since
-        /// the audio graph reads clips on audio tracks and nothing else. So a
-        /// take dropped on a picture row puts its sound on a sound row, and a
-        /// take dropped on a sound row puts its picture on a picture row: the
-        /// pointer chooses where one half lands, not which halves come in.
-        /// Empty only when the file has nothing to put on the other side.
-        std::optional<Landing> partner;
-        time::RationalTime start{};
-        time::RationalTime duration{};
-    };
-    /// The top edge of the sound block, or -- with `past` -- the empty space
-    /// under the last row of all, which is where a new sound row would open.
-    [[nodiscard]] std::int32_t soundBlockTop(bool past = false) const;
+    /// What a drop at a given point would do. See `ui::dropSpotAt`.
+    using DropSpot = ui::DropSpot;
     /// `startAt` overrides where the clip begins, for placing a run of files
     /// end to end: only the first of them lands where the pointer was, and the
     /// rest follow it. Everything else the spot decides -- which row, whether
@@ -376,10 +367,6 @@ private:
     [[nodiscard]] std::optional<DropSpot> dropSpotFor(
         const MediaDrag& dragged, const QPoint& at,
         const std::optional<time::RationalTime>& startAt = std::nullopt);
-    /// Which track of its kind a clip of this length would land on at this
-    /// time: the one asked for, or a new one when that is taken or locked.
-    [[nodiscard]] DropSpot::Landing landingFor(model::TrackKind kind, model::TrackId wanted,
-                                               const time::TimeRange& range) const;
     /// Where the ghost for a landing is drawn: the clip's own body on an
     /// existing row, or the strip a new row would occupy.
     [[nodiscard]] QRectF dropPreviewRect(const DropSpot& spot,
@@ -411,7 +398,7 @@ private:
     /// conventions people arrive with, and neither is reachable from the
     /// other -- an edge is not a body.
     void beginDrag(const ui::TimelineLayout::Hit& hit, int x, bool alt);
-    /// Follow the pointer with the clip being dragged.
+    /// Follow the pointer with the clip being dragged. See `ui::moveTargetAt`.
     ///
     /// `y` as well as `x`: a clip may be moved to another row of its own kind,
     /// which is the only thing the vertical half of the gesture can mean.
@@ -421,13 +408,7 @@ private:
     /// Leave the clips where they are and put copies of them where the drag
     /// ended. What an Alt-drag does; see `duplicating_`.
     void commitDuplicate();
-    /// Everything the gesture acts on: what is selected, plus anything linked
-    /// to any of it, with duplicates removed.
-    ///
-    /// A drag already carries a link group with it -- that is how sound
-    /// follows picture -- so a duplicate has to as well, or Alt-dragging a
-    /// take would leave a copy of the picture with no sound under it.
-    [[nodiscard]] std::vector<edit::ClipRef> selectionWithPartners() const;
+    /// Follow the pointer with the edge being dragged. See `ui::trimEdit`.
     void updateTrim(double x);
     void finishDrag();
 
@@ -606,6 +587,10 @@ private:
     /// a drag acts on. The set is unchanged; only which of them leads it.
     void makePrimary(const ui::TimelineLayout::Hit& hit);
     void toggleSelected(const ui::TimelineLayout::Hit& hit);
+
+    /// Re-point each selected clip at the row it is on, dropping the gone;
+    /// whether anything changed. See reconcileSelection.
+    bool relocateSelection();
     void announceSelection();
     void removeSelection(bool ripple);
 
@@ -645,24 +630,6 @@ private:
     /// three are exclusive.
     TransitionRef transitionSelected_;
 
-    /// The transition edge under the pointer, if there is one.
-    ///
-    /// Tested before clips, the way keyframes are: a dissolve is drawn over
-    /// the cut between two clips, so its edges sit on top of clip bodies and a
-    /// clip-first test would never let one be grabbed.
-    struct TransitionHit {
-        model::TrackId track;
-        model::TransitionId transition;
-        bool atStart{false};
-    };
-    [[nodiscard]] std::optional<TransitionHit> transitionEdgeAt(int x, int y) const;
-    /// The transition whose *body* is under the pointer, if there is one.
-    ///
-    /// Tested after the edges and before the clips. Pressing the middle of a
-    /// span is picking it and pressing near an end is grabbing that end, so
-    /// the edges have to win; both have to beat the clips, for the reason
-    /// `transitionEdgeAt` already gives.
-    [[nodiscard]] std::optional<TransitionRef> transitionBodyAt(int x, int y) const;
     /// Take the picked transition off its track. Nothing when none is picked.
     void removeSelectedTransition();
     /// What a transition can do, on its own right-click.
@@ -692,15 +659,12 @@ private:
     /// gesture, the vertical half of what the keyframe lane's diamond already
     /// does horizontally -- so it is read once, at the press, from
     /// `TimelineLayout::GainPointHit` rather than re-read from the pointer's x
-    /// on every move. `animated` says whether the clip already carries a
-    /// `GainDb` curve at the time of the press: if it does not, the drag
-    /// changes the clip's plain gain instead of starting one, so nudging a
-    /// clip's overall level does not silently turn it into an animated one.
+    /// on every move. Whether the drag keys the gain or changes the clip's
+    /// plain gain is `ui::gainEdit`'s decision, made from the clip itself.
     struct GainDrag {
         model::TrackId track;
         model::ClipId clip;
         time::RationalTime time;
-        bool animated{false};
     };
     GainDrag gainDrag_;
     void updateGainPoint(int y);
@@ -795,19 +759,8 @@ private:
     /// on -- that is what makes it a move and not a swap -- so performing one
     /// per mouse-move cut every clip the pointer merely travelled over, and
     /// only the last of those cuts was ever asked for. Nothing is committed
-    /// until the button comes up.
-    struct MovePreview {
-        bool active{false};
-        /// The row it would land on, which is the row it came from unless the
-        /// pointer reached another one of its kind.
-        model::TrackId track;
-        /// Where it would start, after snapping.
-        time::RationalTime start{};
-        /// How far it would move, which is what anything linked or
-        /// multi-selected shifts by.
-        time::RationalTime delta{};
-    };
-    MovePreview movePreview_;
+    /// until the button comes up. Empty when no clip is being dragged.
+    std::optional<ui::MoveTarget> movePreview_;
     /// Where the file currently being dragged over the panel would land, and
     /// what it carries. Empty whenever nothing is hovering.
     std::optional<DropSpot> dropSpot_;

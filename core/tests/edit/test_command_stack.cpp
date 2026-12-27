@@ -259,3 +259,92 @@ TEST_CASE("Snapshot cost is proportional to the sequence, not the history", "[ed
     // by exactly these two counts -- so it is gone rather than restated.
     CHECK(perClip < 2 * sizeof(model::Clip));
 }
+
+TEST_CASE("A group is one undo step even when its edits cannot merge", "[edit][undo][merge]") {
+    // An import is a project edit and a cut is a sequence edit, and no merge
+    // can combine the two. A group that split at the first of them would make
+    // "import these and lay them out" two undo steps, or five.
+    Fixture f;
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(0, 50))));
+    const model::Project before = f.project;
+    const std::size_t position = f.stack.position();
+
+    model::MediaRef imported;
+    imported.path = "/media/imported.mov";
+    imported.name = "imported.mov";
+    model::Sequence other{f.project.ids().next<model::SequenceTag>(), "Other", time::rates::fps25};
+    other.setSize(1920, 1080);
+    {
+        edit::CommandStack::Group group{f.stack};
+        REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v2), f.clip(0, 20))));
+        REQUIRE(f.run(edit::makeImportMedia(f.project, imported)));
+        REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(60, 20))));
+        REQUIRE(f.run(edit::makeAddSequence(f.project, std::move(other))));
+    }
+    const model::Project after = f.project;
+
+    CHECK(f.stack.position() == position + 1);
+    CHECK(f.stack.undoDescription() == "Add sequence Other");
+    CHECK(f.stack.snapshotBytes() > 0);
+
+    REQUIRE(f.stack.undo(f.project));
+    CHECK(f.project == before);
+    REQUIRE(f.stack.redo(f.project));
+    CHECK(f.project == after);
+}
+
+// The window redraws from this, so that no panel, script or menu command has to
+// remember to tell it. What has to hold is that every change is reported --
+// a merge as much as a new step, and a save mark, which changes nothing in the
+// project but changes what the title says -- and that nothing else is: an undo
+// with nothing to undo would otherwise redraw the whole window for no reason.
+TEST_CASE("The stack says when the project or its history changes", "[edit][undo]") {
+    Fixture f;
+    int calls = 0;
+    std::size_t positionSeen = 0;
+    f.stack.setChangeListener([&] {
+        ++calls;
+        positionSeen = f.stack.position();
+    });
+
+    REQUIRE(f.run(edit::makeOverwrite(f.project, f.on(f.v1), f.clip(0, 50))));
+    CHECK(calls == 1);
+    // Told once the change is made, so what it reads is the new state.
+    CHECK(positionSeen == 1);
+
+    const model::ClipId id = f.track(f.v1).clips()[0].id;
+    REQUIRE(f.run(edit::makeMove(f.project, f.on(f.v1), id, f.v1, f.at(10))));
+    REQUIRE(f.run(edit::makeMove(f.project, f.on(f.v1), id, f.v1, f.at(20))));
+    // The second move merged into the first: no new step, and still a change.
+    CHECK(f.stack.depth() == 2);
+    CHECK(calls == 3);
+
+    REQUIRE(f.stack.undo(f.project));
+    CHECK(calls == 4);
+    CHECK(positionSeen == 1);
+    REQUIRE(f.stack.redo(f.project));
+    CHECK(calls == 5);
+    CHECK(positionSeen == 2);
+
+    SECTION("an undo or redo with nothing to do is not a change") {
+        CHECK_FALSE(f.stack.redo(f.project));
+        REQUIRE(f.stack.undo(f.project));
+        REQUIRE(f.stack.undo(f.project));
+        CHECK_FALSE(f.stack.undo(f.project));
+        CHECK(calls == 7);
+    }
+
+    SECTION("a save mark and a clear are changes") {
+        f.stack.markSaved();
+        CHECK(calls == 6);
+        f.stack.clear();
+        CHECK(calls == 7);
+    }
+
+    SECTION("an empty listener stops the calls") {
+        f.stack.setChangeListener({});
+        REQUIRE(f.stack.undo(f.project));
+        f.stack.markSaved();
+        CHECK(calls == 5);
+    }
+}

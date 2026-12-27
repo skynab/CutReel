@@ -699,7 +699,26 @@ json encode(const model::MediaRef& ref) {
         if (video->isStill) {
             cached["still"] = true;
         }
+        // The shape of its pixels, for the same reason as its size: the
+        // sequence made for this media and the frame the source monitor shows
+        // it in are its picture's shape, and a project reopened without this
+        // would put HDV back at 1440 wide. Written only when the pixels are
+        // not square, so no existing project file changes.
+        if (video->pixelAspect != time::Rational{1, 1}) {
+            cached["pixelAspect"] = encode(video->pixelAspect);
+        }
+        // And which way up it is, for the same reason: a phone's portrait
+        // video is stored sideways, and only this says it is portrait.
+        if (video->rotationDegrees != 0) {
+            cached["rotationDegrees"] = video->rotationDegrees;
+        }
     }
+    // What the two above being absent means. Without it, a project saved
+    // before they were kept reads as every clip square and upright -- a
+    // phone's portrait clip as landscape -- for as long as it is opened. As
+    // the probe has it rather than as this build would, so one brought back
+    // from an older build, and not yet probed again, still says so.
+    cached["revision"] = ref.info.revision;
     if (const media::AudioStreamInfo* audio = ref.info.primaryAudio()) {
         cached["audioSampleRate"] = encode(audio->sampleRate);
         cached["audioChannels"] = audio->channelCount;

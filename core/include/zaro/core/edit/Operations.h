@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -534,8 +535,15 @@ struct PastedClip {
 ///
 /// The digest is recomputed from the new file, so a relink that landed on the
 /// right thing leaves the project able to find it again next time.
-[[nodiscard]] Result<CommandPtr> makeRelinkMedia(model::Project& project, model::MediaRefId media,
-                                                 const std::string& path);
+///
+/// `fresh` is the new file's probe, for a media whose saved probe is older than
+/// this build's: a file missing when its project was opened was never caught
+/// up, and its clips were never carried over to the picture as it is drawn now.
+/// Given, that happens in the same step (model::catchUpSavedProbe), so undoing
+/// the relink undoes it too.
+[[nodiscard]] Result<CommandPtr> makeRelinkMedia(
+    model::Project& project, model::MediaRefId media, const std::string& path,
+    std::optional<media::MediaInfo> fresh = std::nullopt);
 
 /// Pin a clip to another, so it follows that clip's position and scale.
 ///
@@ -781,6 +789,13 @@ struct TransitionSettings {
 /// file system and belongs on whichever thread the caller chooses rather than
 /// inside a command.
 [[nodiscard]] Result<CommandPtr> makeImportMedia(model::Project& project, model::MediaRef media);
+
+/// Add a sequence to the project.
+///
+/// The caller builds it -- name, rate, size, any tracks -- with an id from the
+/// project. A project with no sequence open yet opens on this one; otherwise
+/// the one somebody is looking at stays in front.
+[[nodiscard]] Result<CommandPtr> makeAddSequence(model::Project& project, model::Sequence sequence);
 
 /// How many clips, across every sequence, read this file.
 ///

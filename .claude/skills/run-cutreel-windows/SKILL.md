@@ -183,25 +183,35 @@ real texture. Two fixtures look like failures and are not:
 
 ```bash
 build/windows-release/bin/zaro_core_tests.exe
+build/windows-release/bin/zaro_media_tests.exe
 build/windows-release/bin/zaro_app_tests.exe
 ```
 
 `zaro_app_tests.exe` drives a real window: it needs `~/devtools/Qt/6.9.3/msvc2022_64/bin`
 on `PATH` and a real platform plugin (not offscreen).
 
-`zaro_core_tests` is deterministic: 790/790 green on `dev` at 4cf0e1e, and any
-failure there is real.
+`zaro_core_tests` is deterministic: 1003 passed and 2 marked to fail, on `dev`
+at ad1d529, and any other failure there is real. `zaro_media_tests` was 92
+passed, 1 skipped.
 
-**`zaro_app_tests` is non-deterministic, and three runs is not enough.**
-Measured repeatedly on 2026-09-02: the failure count sits at **2 or 3**, and
-the variation is *not* ordering — two runs with `--order decl`, the same fixed
-order, gave 2 and 3. The intermittent case is "Multi-selection, driven as a
-rubber band", which passes **8/8 when run alone** and only wobbles inside the
-full suite. Mask tracking and the cut-snap case fail nearly always.
+**`zaro_app_tests` ran clean in 8 runs out of 8 on 2026-12-20 (ad1d529)**:
+132 cases in about 92 seconds. One skip is expected now and then -- the
+shuttle case skips when no audio device is free. It was not always like this:
+through most of 2026 a full run sat at two or three failures, and anything
+written about this suite before that date assumes it.
 
-A three-run sample happened to give 2/2/2 twice in that session and was twice
-treated as ground truth; both times it was luck. At a ~1-in-3 rate three
-samples cannot tell "always 2" from "usually 2".
+The last of those, "Multi-selection, driven as a rubber band", is worth
+knowing as a pattern. The timeline's filmstrips are read straight from the
+thumbnail cache, which a worker thread fills, so **two paints of the timeline
+or the bin can differ with no event between them**: a thumbnail landed. A test
+that compares two paints takes `steadyGrab` (GuiFixture.h) first, which waits
+for the cache to go idle and the picture to stop changing. Monitor grabs are
+not exposed the same way: `grabFramebuffer` draws a frame of its own from the
+monitor's current state.
+
+So a failure here is now worth taking seriously. Still run it six or more
+times before calling one a regression: the suite is timing-sensitive by
+nature, and three samples cannot tell a 1-in-3 failure from a clean case.
 
 **The cheap decisive test is a filter, not a rebuild.** To find out whether a
 test *you* added is responsible, run the same binary with it excluded:
@@ -215,5 +225,5 @@ stash-rebuild-compare cycle had failed to settle in three attempts.
 
 For a real regression hunt, use six or more runs a side and compare
 distributions rather than counts. Every app-test failure reports through
-`GuiFixture.cpp(175)`, so grep the message, not the line — and note that a
+`failf` in `GuiFixture.cpp`, so grep the message, not the line — and note that a
 grep like `^[A-Z][a-z]` silently misses "A cut snaps…".

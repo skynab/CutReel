@@ -43,11 +43,12 @@ public:
     /// How to draw text. Set by whoever owns a font engine.
     void setTextRasterizer(render::TextRasterizer* rasterizer) { text_ = rasterizer; }
 
-    /// Where the CPU fallback memoises its frames.
+    /// Where rendered-ahead frames are kept.
     ///
-    /// The GPU path never reads this, and does not need to: it is already fast.
-    /// What is slow is the whole-frame CPU composite an adjustment layer
-    /// forces, and that is what a cached frame replaces.
+    /// Read first on every frame: a current cached frame is drawn as it is,
+    /// which is what makes a pre-rendered range play smoothly. The CPU fallback
+    /// an adjustment layer forces also memoises into it, so a heavy stack is
+    /// slow once rather than every time.
     void setRenderCache(render::RenderCache* cache) {
         cache_ = cache;
         if (nested_ != nullptr) {
@@ -109,6 +110,11 @@ private:
     render::RgbaImage generated_;
     /// A second buffer, so both halves of a transition can be generated.
     render::RgbaImage generatedB_;
+    /// Titles for the same two sides, and the caption, kept between frames:
+    /// a title that has not changed is not drawn again.
+    render::TextLayer title_;
+    render::TextLayer titleB_;
+    render::TextLayer caption_;
 
     /// Draw one side of a transition, whether its picture is read or made.
     ///
@@ -117,7 +123,8 @@ private:
     /// clip whose media cannot be read is treated as a gap.
     bool drawTransitionSide(const model::Clip& clip, const model::Sequence& sequence,
                             const model::Transform& transform, const time::RationalTime& at,
-                            render::RgbaImage& scratch, const model::Mask* wipe);
+                            render::RgbaImage& scratch, render::TextLayer& title,
+                            const model::Mask* wipe);
     const model::Project* project_{nullptr};
     render::FrameSource* nestedSource_{nullptr};
     std::unique_ptr<render::RenderGraph> nested_;

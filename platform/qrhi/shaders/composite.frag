@@ -60,7 +60,7 @@ layout(std140, binding = 0) uniform Block {
     // The display pass: fitting the finished frame into what the screen can
     // show. Only the present pass sets this; a composite draw leaves it at 1,
     // which is no rolloff at all.
-    vec4 display;     // x: highlight knee
+    vec4 display;     // x: highlight knee, y: 1 + the curve to encode through, 0 for none
     // The three wheels, as an ASC CDL. Must agree with render::gradePixel.
     vec4 cdlSlope;
     vec4 cdlOffset;
@@ -454,6 +454,58 @@ float rolloff(float v, float knee)
     return knee + headroom * (above / (above + headroom));
 }
 
+float log10Of(float v)
+{
+    return log2(v) * 0.30102999566398;
+}
+
+// Linear light to the curve a sequence is delivered through: the inverse of
+// curveToLinear in composite_yuv.frag, with the same ids. Must agree with
+// render::fromLinearScalar. It is checked against it. Given 0..1, as the CPU's
+// table is, so a power never sees a negative.
+float curveFromLinear(float v, int id)
+{
+    if (id == 1) {          // Linear
+        return v;
+    } else if (id == 2) {   // sRGB
+        return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055;
+    } else if (id == 3) {   // Gamma 2.2
+        return pow(v, 1.0 / 2.2);
+    } else if (id == 4) {   // Gamma 2.8
+        return pow(v, 1.0 / 2.8);
+    } else if (id == 5) {   // SMPTE ST 2084 (PQ), 1.0 being 100 cd/m2 as on the way in
+        float m1 = 2610.0 / 16384.0;
+        float m2 = 2523.0 / 4096.0 * 128.0;
+        float c1 = 3424.0 / 4096.0;
+        float c2 = 2413.0 / 4096.0 * 32.0;
+        float c3 = 2392.0 / 4096.0 * 32.0;
+        float y = pow(v * (100.0 / 10000.0), m1);
+        return pow((c1 + c2 * y) / (1.0 + c3 * y), m2);
+    } else if (id == 6) {   // Hybrid log gamma
+        float a = 0.17883277;
+        float b = 0.28466892;
+        float c = 0.55991073;
+        return v <= 1.0 / 12.0 ? sqrt(3.0 * v) : a * log(12.0 * v - b) + c;
+    } else if (id == 7) {   // Sony S-Log3
+        if (v >= 0.01125) {
+            return (420.0 + log10Of((v + 0.01) / 0.19) * 261.5) / 1023.0;
+        }
+        return ((v * (171.2102946929 - 95.0) / 0.01125) + 95.0) / 1023.0;
+    } else if (id == 8) {   // Panasonic V-Log
+        if (v < 0.01) {
+            return 5.6 * v + 0.125;
+        }
+        return 0.241514 * log10Of(v + 0.00873) + 0.598206;
+    } else if (id == 9) {   // Arri LogC3, EI 800
+        if (v > 0.010591) {
+            return 0.247190 * log10Of(5.555556 * v + 0.052272) + 0.385537;
+        }
+        return 5.367655 * v + 0.092809;
+    }
+    // BT.709 / SMPTE 170M: the camera OETF, as the encoder applies it.
+    return v < 0.018 ? v * 4.5 : 1.099 * pow(v, 0.45) - 0.099;
+}
+
 void main()
 {
     // Outside the source is transparent, not the clamped edge pixel. Clamping
@@ -510,5 +562,18 @@ void main()
                            rolloff(straightOut.g, ubuf.display.x),
                            rolloff(straightOut.b, ubuf.display.x));
         fragColor.rgb = straightOut * fragColor.a;
+    }
+
+    // And for a screen, which shows values as they are: the picture over
+    // black, through the curve it is delivered with, so the screen gets the
+    // numbers the file will hold. Without this the linear working space
+    // reached the screen untouched and every frame looked darker than its
+    // export. Zero, as everything but a screen leaves it, keeps it linear.
+    if (ubuf.display.y > 0.5) {
+        int curve = int(ubuf.display.y + 0.5) - 1;
+        vec3 over = clamp(fragColor.rgb, 0.0, 1.0);
+        fragColor = vec4(clamp(curveFromLinear(over.r, curve), 0.0, 1.0),
+                         clamp(curveFromLinear(over.g, curve), 0.0, 1.0),
+                         clamp(curveFromLinear(over.b, curve), 0.0, 1.0), 1.0);
     }
 }

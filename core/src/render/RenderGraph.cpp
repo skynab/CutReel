@@ -171,24 +171,24 @@ void RenderGraph::applyAdjustment(const model::Clip& clip, RgbaImage& out,
 }
 
 const RgbaImage* RenderGraph::clipImage(const model::Clip& clip, const time::RationalTime& at,
-                                        RgbaImage& scratch, std::int32_t width,
+                                        RgbaImage& scratch, TextLayer& title, std::int32_t width,
                                         std::int32_t height) {
     if (clip.graphic.isSet()) {
         // Generated rather than read, at the sequence's size, so the transform
         // that follows means the same thing it does for a clip whose media
         // happens to be that size.
+        if (clip.graphic.kind == model::GraphicKind::Text) {
+            const RgbaImage* drawn = title.draw(clip.graphic, text_, width, height,
+                                                clip.parameterAt(model::Param::TextReveal, at));
+            if (drawn == nullptr) {
+                ++skippedText_;
+            }
+            return drawn;
+        }
         if (scratch.width() != width || scratch.height() != height) {
             scratch = RgbaImage{width, height};
         }
-        if (clip.graphic.kind == model::GraphicKind::Text) {
-            if (!drawText(clip.graphic, text_, scratch,
-                          clip.parameterAt(model::Param::TextReveal, at))) {
-                ++skippedText_;
-                return nullptr;
-            }
-        } else {
-            drawShape(clip.graphic, scratch);
-        }
+        drawShape(clip.graphic, scratch);
         return &scratch;
     }
     auto image = source_->imageFor(clip.activeSource(), clip.activeSourceTimeAt(at));
@@ -257,7 +257,8 @@ const RgbaImage* RenderGraph::clipPicture(const model::Clip& clip, const time::R
     if (clip.nested.isValid()) {
         return nestedImage(clip, at, side);
     }
-    return clipImage(clip, at, side == 0 ? generated_ : generatedB_, width, height);
+    return side == 0 ? clipImage(clip, at, generated_, title_, width, height)
+                     : clipImage(clip, at, generatedB_, titleB_, width, height);
 }
 
 /// This graph, as something `walkVideo` can drive.
@@ -288,12 +289,9 @@ public:
     }
 
     void caption(const model::Graphic& graphic) override {
-        if (graph_.generated_.width() != out_.width() ||
-            graph_.generated_.height() != out_.height()) {
-            graph_.generated_ = RgbaImage{out_.width(), out_.height()};
-        }
-        if (drawText(graphic, graph_.text_, graph_.generated_)) {
-            drawOver(graph_.generated_, out_);
+        if (const RgbaImage* drawn =
+                graph_.caption_.draw(graphic, graph_.text_, out_.width(), out_.height())) {
+            drawOver(*drawn, out_);
         } else {
             ++graph_.skippedText_;
         }
@@ -318,7 +316,7 @@ Status RenderGraph::compositeInto(const model::Sequence& sequence, const time::R
         recipe = frameRecipe(project_, sequence, at);
         if (const RenderCache::Entry hit = cache_->find(sequence.id(), at, recipe);
             hit.image != nullptr) {
-            out = hit.image->clone();
+            hit.image->expandInto(out);
             // The counters describe the frame, not the work: a cached frame
             // still had three clips on it, and a caller showing "3 layers"
             // must not have it flicker to zero when the cache answers.
@@ -350,7 +348,7 @@ Status RenderGraph::compositeInto(const model::Sequence& sequence, const time::R
     walkVideo(sequence, at, sink);
 
     if (cacheable) {
-        cache_->insert(sequence.id(), at, recipe, out.clone(), lastClipCount_, skippedText_);
+        cache_->insert(sequence.id(), at, recipe, out, lastClipCount_, skippedText_);
     }
     return {};
 }

@@ -132,6 +132,260 @@ TEST_CASE("a proxy carries the picture, not a blank frame", "[proxy]") {
     std::filesystem::remove(destination);
 }
 
+TEST_CASE("a proxy is drawn at the size of what it stands in for", "[proxy]") {
+    // The bug this guards: a proxy was handed out at its own pixel size, so a
+    // stand-in a third as wide filled a ninth of the frame -- 1080p previewed
+    // at half its width on the default proxy, 4K at a quarter -- and a
+    // transform or a mask set while proxies were on was placed against the
+    // wrong picture. A proxy changes how many pixels there are, never how big
+    // the picture is.
+    ZARO_REQUIRE_FIXTURE("shaky_texture.mov");
+    const std::string source = fixture("shaky_texture.mov");
+    const std::string destination = scratch("zaro-proxy-drawn-size.mov");
+
+    platform::ffmpeg::ProxySettings settings;
+    settings.source = source;
+    settings.destination = destination;
+    settings.width = 96;
+    REQUIRE(platform::ffmpeg::makeProxy(settings));
+
+    model::Project project;
+    model::MediaRef ref;
+    ref.id = project.ids().next<model::MediaRefTag>();
+    ref.path = source;
+    ref.proxyPath = destination;
+    auto probed = platform::ffmpeg::probe(source);
+    REQUIRE(probed);
+    ref.info = *probed;
+    const auto id = project.addMedia(ref);
+    const time::RationalTime at{4, time::rates::fps25};
+
+    {
+        project.setUsingProxies(true);
+        auto opened = platform::ffmpeg::ProjectMediaSource::open(project);
+        REQUIRE(opened);
+
+        // The GPU's frame: the proxy's own pixels, which is the point of a
+        // proxy, told the size it stands for, which is where it is drawn.
+        auto frame = (*opened)->sourceFrameFor(id, at);
+        REQUIRE(frame);
+        CHECK((*frame)->width() == 96);
+        CHECK((*frame)->height() == 72);
+        CHECK((*frame)->displayWidth() == 320);
+        CHECK((*frame)->displayHeight() == 240);
+
+        // The CPU's frame, which the scopes, the comparison and the trackers
+        // all measure in pixels: brought up to the original's size, so a
+        // tracked point or a reframe lands where it would on the original.
+        auto image = (*opened)->imageFor(id, at);
+        REQUIRE(image);
+        CHECK((*image)->width() == 320);
+        CHECK((*image)->height() == 240);
+    }
+    {
+        // And nothing changes for the original itself.
+        project.setUsingProxies(false);
+        auto opened = platform::ffmpeg::ProjectMediaSource::open(project);
+        REQUIRE(opened);
+        auto frame = (*opened)->sourceFrameFor(id, at);
+        REQUIRE(frame);
+        CHECK((*frame)->width() == 320);
+        CHECK((*frame)->displayWidth() == 320);
+        CHECK((*frame)->displayHeight() == 240);
+    }
+
+    std::filesystem::remove(destination);
+}
+
+namespace {
+
+/// A project holding one media, probed, with a proxy if one is named.
+struct OneMedia {
+    model::Project project;
+    model::MediaRefId id;
+    media::VideoStreamInfo video;
+
+    explicit OneMedia(const std::string& path, const std::string& proxy = {}) {
+        model::MediaRef ref;
+        ref.id = project.ids().next<model::MediaRefTag>();
+        ref.path = path;
+        ref.proxyPath = proxy;
+        auto probed = platform::ffmpeg::probe(path);
+        REQUIRE(probed);
+        REQUIRE(probed->primaryVideo() != nullptr);
+        video = *probed->primaryVideo();
+        ref.info = *probed;
+        id = project.addMedia(ref);
+        project.setUsingProxies(!proxy.empty());
+    }
+};
+
+}  // namespace
+
+TEST_CASE("an anamorphic clip is read at the shape of its picture", "[aspect]") {
+    // 240x180 stored in pixels 4/3 as wide as they are tall: a 320x180
+    // picture, the way HDV stores 1920x1080 in 1440x1080. Drawn the shape of
+    // its storage it is squeezed to 4:3, which is what every renderer did.
+    ZARO_REQUIRE_FIXTURE("anamorphic_texture.mov");
+    OneMedia one{fixture("anamorphic_texture.mov")};
+    CHECK(one.video.width == 240);
+    CHECK(one.video.pixelAspect == time::Rational{4, 3});
+    CHECK(one.video.displayWidth() == 320);
+    CHECK(one.video.displayHeight() == 180);
+
+    auto opened = platform::ffmpeg::ProjectMediaSource::open(one.project);
+    REQUIRE(opened);
+    const time::RationalTime at{4, time::rates::fps25};
+
+    // The GPU's frame: the stored pixels, which it converts as they are, and
+    // the picture's size to draw them at.
+    auto frame = (*opened)->sourceFrameFor(one.id, at);
+    REQUIRE(frame);
+    CHECK((*frame)->width() == 240);
+    CHECK((*frame)->displayWidth() == 320);
+    CHECK((*frame)->displayHeight() == 180);
+
+    // The CPU's image, which everything measuring in pixels reads: the picture.
+    auto image = (*opened)->imageFor(one.id, at);
+    REQUIRE(image);
+    CHECK((*image)->width() == 320);
+    CHECK((*image)->height() == 180);
+}
+
+TEST_CASE("a proxy of anamorphic footage is made the shape of its picture", "[proxy][aspect]") {
+    // The encoder writes square pixels, so a proxy made at the stored shape
+    // would be the squeezed picture -- and an ingest transcode, which replaces
+    // the media, would stay squeezed for good.
+    ZARO_REQUIRE_FIXTURE("anamorphic_texture.mov");
+    const std::string source = fixture("anamorphic_texture.mov");
+    const std::string destination = scratch("zaro-proxy-anamorphic.mov");
+
+    platform::ffmpeg::ProxySettings settings;
+    settings.source = source;
+    settings.destination = destination;
+    settings.width = 160;
+    auto made = platform::ffmpeg::makeProxy(settings);
+    REQUIRE(made);
+    CHECK(made->width == 160);
+    CHECK(made->height == 90);  // 16:9, the picture's shape; the storage is 4:3
+
+    {
+        OneMedia one{source, destination};
+        auto opened = platform::ffmpeg::ProjectMediaSource::open(one.project);
+        REQUIRE(opened);
+        auto frame = (*opened)->sourceFrameFor(one.id, time::RationalTime{4, time::rates::fps25});
+        REQUIRE(frame);
+        CHECK((*frame)->width() == 160);
+        CHECK((*frame)->displayWidth() == 320);
+        CHECK((*frame)->displayHeight() == 180);
+    }
+
+    std::filesystem::remove(destination);
+}
+
+TEST_CASE("a clip stored on its side is read the right way up", "[rotation]") {
+    // What a phone's portrait video is: the sensor's landscape frame and a
+    // display matrix saying to turn it. Ignoring the matrix played every
+    // portrait clip on its side. The fixture's bright quadrant is at the
+    // stored top left, so the right way up it is at the top right.
+    ZARO_REQUIRE_FIXTURE("rotated_texture.mp4");
+    OneMedia one{fixture("rotated_texture.mp4")};
+    CHECK(one.video.width == 320);
+    CHECK(one.video.rotationDegrees == 90);
+    CHECK(one.video.displayWidth() == 180);
+    CHECK(one.video.displayHeight() == 320);
+
+    auto opened = platform::ffmpeg::ProjectMediaSource::open(one.project);
+    REQUIRE(opened);
+    const time::RationalTime at{4, time::rates::fps25};
+
+    // The GPU's frame: the stored pixels, and which way to turn them.
+    auto frame = (*opened)->sourceFrameFor(one.id, at);
+    REQUIRE(frame);
+    CHECK((*frame)->width() == 320);
+    CHECK((*frame)->rotation() == 90);
+    CHECK((*frame)->displayWidth() == 180);
+    CHECK((*frame)->displayHeight() == 320);
+
+    // The CPU's image: turned, so the bright quadrant is where it is seen.
+    auto image = (*opened)->imageFor(one.id, at);
+    REQUIRE(image);
+    REQUIRE((*image)->width() == 180);
+    REQUIRE((*image)->height() == 320);
+    const auto lum = [&](std::int32_t x, std::int32_t y) { return (*image)->at(x, y).g; };
+    INFO("top left " << lum(45, 80) << ", top right " << lum(135, 80) << ", bottom left "
+                     << lum(45, 240) << ", bottom right " << lum(135, 240));
+    CHECK(lum(135, 80) > 0.4F);
+    CHECK(lum(45, 80) < 0.1F);
+    CHECK(lum(45, 240) < 0.1F);
+    CHECK(lum(135, 240) < 0.1F);
+}
+
+TEST_CASE("a proxy of a clip on its side is made the right way up", "[proxy][rotation]") {
+    // The encoder writes no display matrix, so a proxy made from the stored
+    // frames would be a landscape picture of a portrait clip.
+    ZARO_REQUIRE_FIXTURE("rotated_texture.mp4");
+    const std::string source = fixture("rotated_texture.mp4");
+    const std::string destination = scratch("zaro-proxy-rotated.mov");
+
+    platform::ffmpeg::ProxySettings settings;
+    settings.source = source;
+    settings.destination = destination;
+    settings.width = 90;
+    auto made = platform::ffmpeg::makeProxy(settings);
+    REQUIRE(made);
+    CHECK(made->width == 90);
+    CHECK(made->height == 160);
+
+    {
+        OneMedia one{source, destination};
+        auto opened = platform::ffmpeg::ProjectMediaSource::open(one.project);
+        REQUIRE(opened);
+        auto frame = (*opened)->sourceFrameFor(one.id, time::RationalTime{4, time::rates::fps25});
+        REQUIRE(frame);
+        CHECK((*frame)->width() == 90);
+        CHECK((*frame)->rotation() == 0);
+        CHECK((*frame)->displayWidth() == 180);
+        CHECK((*frame)->displayHeight() == 320);
+    }
+
+    std::filesystem::remove(destination);
+}
+
+TEST_CASE("a proxy made on its side before proxies were upright is turned", "[proxy][rotation]") {
+    // Proxies of portrait phone clips used to be made from the stored frames,
+    // so they are landscape and carry no turn. Drawn at the original's
+    // portrait size without one, the sideways picture was squeezed into it.
+    ZARO_REQUIRE_FIXTURE("rotated_texture.mp4");
+    ZARO_REQUIRE_FIXTURE("sideways_proxy.mp4");
+    OneMedia one{fixture("rotated_texture.mp4"), fixture("sideways_proxy.mp4")};
+    auto opened = platform::ffmpeg::ProjectMediaSource::open(one.project);
+    REQUIRE(opened);
+    const time::RationalTime at{4, time::rates::fps25};
+
+    // The GPU's frame: the proxy's own pixels, the original's turn and size.
+    auto frame = (*opened)->sourceFrameFor(one.id, at);
+    REQUIRE(frame);
+    CHECK((*frame)->width() == 160);
+    CHECK((*frame)->height() == 90);
+    CHECK((*frame)->rotation() == 90);
+    CHECK((*frame)->displayWidth() == 180);
+    CHECK((*frame)->displayHeight() == 320);
+
+    // The CPU's image: the bright quadrant where the original shows it.
+    auto image = (*opened)->imageFor(one.id, at);
+    REQUIRE(image);
+    REQUIRE((*image)->width() == 180);
+    REQUIRE((*image)->height() == 320);
+    const auto lum = [&](std::int32_t x, std::int32_t y) { return (*image)->at(x, y).g; };
+    INFO("top left " << lum(45, 80) << ", top right " << lum(135, 80) << ", bottom left "
+                     << lum(45, 240) << ", bottom right " << lum(135, 240));
+    CHECK(lum(135, 80) > 0.4F);
+    CHECK(lum(45, 80) < 0.1F);
+    CHECK(lum(45, 240) < 0.1F);
+    CHECK(lum(135, 240) < 0.1F);
+}
+
 TEST_CASE("a transcode keeps the size and changes only the codec", "[proxy][ingest]") {
     // Wider than the default proxy width on purpose: on a 320-pixel fixture,
     // "keep the source's size" and "shrink to 960" produce the same file and

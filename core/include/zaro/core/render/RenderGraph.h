@@ -92,17 +92,18 @@ private:
     [[nodiscard]] const model::MediaRef* mediaFor(const model::Clip& clip) const;
     /// The picture for one clip at one instant, whether it is read or made.
     ///
-    /// Null when there is nothing to draw. Generated clips go into `scratch`,
-    /// which the caller owns: a transition draws two clips, and one shared
-    /// buffer would have the second overwrite the first before it was used.
+    /// Null when there is nothing to draw. Shapes go into `scratch` and titles
+    /// into `title`, which the caller owns: a transition draws two clips, and
+    /// one shared buffer would have the second overwrite the first before it
+    /// was used.
     ///
     /// Both the ordinary path and the transition path go through this. Before
     /// they did, a transition read `source_->imageFor` directly and a dissolve
     /// between two title cards drew nothing at all -- silently, because a clip
     /// whose media cannot be read is a gap rather than an error.
     [[nodiscard]] const RgbaImage* clipImage(const model::Clip& clip, const time::RationalTime& at,
-                                             RgbaImage& scratch, std::int32_t width,
-                                             std::int32_t height);
+                                             RgbaImage& scratch, TextLayer& title,
+                                             std::int32_t width, std::int32_t height);
 
     /// The picture a nested clip resolves to, in a buffer of its own.
     ///
@@ -140,6 +141,11 @@ private:
     RgbaImage generated_;
     /// A second buffer, so both halves of a transition can be generated.
     RgbaImage generatedB_;
+    /// Titles, kept between frames for the same two sides, and the caption: a
+    /// title that has not changed since the last frame is not drawn again.
+    TextLayer title_;
+    TextLayer titleB_;
+    TextLayer caption_;
     /// A path mask's coverage, kept between frames. Rasterising one is a
     /// scanline fill of the whole frame, and a mask that has not changed does
     /// not need it done again.

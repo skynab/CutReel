@@ -227,24 +227,29 @@ endif()
 # says what that costs the user on first launch. What it buys is a bundle whose
 # contents match what the signature says they are, which on Apple silicon is the
 # difference between a program that starts and one the kernel refuses to run.
+#
+# The bundle itself is signed every time, whether or not anything inside it
+# was repaired: the bundled notice (cmake/InstallBundledNotices.cmake.in) was
+# written into Contents/Resources after macdeployqt signed it, and only a new
+# outer signature seals that.
 if(zaro_touched)
     list(REMOVE_DUPLICATES zaro_touched)
-    # Innermost first, then the bundle: signing a nested framework invalidates
-    # the seal of whatever contains it, so the outermost signature has to be
-    # the last one written.
-    list(APPEND zaro_touched "${zaro_bundle}")
-    foreach(zaro_item IN LISTS zaro_touched)
-        execute_process(
-            COMMAND "${ZARO_CODESIGN}" --force --sign - "${zaro_item}"
-            RESULT_VARIABLE zaro_result
-            ERROR_VARIABLE zaro_error)
-        if(NOT zaro_result EQUAL 0)
-            message(FATAL_ERROR "Could not sign ${zaro_item}: ${zaro_error}")
-        endif()
-    endforeach()
-    list(LENGTH zaro_touched zaro_signed_count)
-    message(STATUS "Repaired and re-signed ${zaro_signed_count} items in ${zaro_bundle}")
 endif()
+# Innermost first, then the bundle: signing a nested framework invalidates the
+# seal of whatever contains it, so the outermost signature has to be the last
+# one written.
+list(APPEND zaro_touched "${zaro_bundle}")
+foreach(zaro_item IN LISTS zaro_touched)
+    execute_process(
+        COMMAND "${ZARO_CODESIGN}" --force --sign - "${zaro_item}"
+        RESULT_VARIABLE zaro_result
+        ERROR_VARIABLE zaro_error)
+    if(NOT zaro_result EQUAL 0)
+        message(FATAL_ERROR "Could not sign ${zaro_item}: ${zaro_error}")
+    endif()
+endforeach()
+list(LENGTH zaro_touched zaro_signed_count)
+message(STATUS "Repaired and re-signed ${zaro_signed_count} items in ${zaro_bundle}")
 
 # The same check the release workflow runs on the mounted disk image, run here
 # as well so that a bundle this script could not fix stops the build that made

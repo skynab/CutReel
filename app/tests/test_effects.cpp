@@ -21,6 +21,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "zaro/core/render/ColorPipeline.h"
+
 #include "../CurveEditor.h"
 #include "../EffectControls.h"
 #include "../FrameGrab.h"
@@ -321,6 +323,11 @@ TEST_CASE("The effect stack, added and ordered through the panel", "[gui]") {
         }
         return count;
     };
+    // Bright is a level of light: what read 200 when the monitor showed the
+    // working space as it was, before it presented through the delivery's
+    // curve. Through that curve now, so the blur is measured as it always was.
+    const int bright = static_cast<int>(std::lround(
+        zaro::render::fromLinearScalar(200.0F / 255.0F, sequence.output().transfer) * 255.0F));
 
     const auto fxSequenceId = window.project().activeSequence();
     const auto& fxTracks = window.project().findSequence(fxSequenceId)->videoTracks();
@@ -352,7 +359,7 @@ TEST_CASE("The effect stack, added and ordered through the panel", "[gui]") {
         window.project().findSequence(fxSequenceId)->findTrack(fxTop)->clips().front().id;
     window.monitor()->update();
     QApplication::processEvents();
-    const int hardEdges = brightPixels(settledGrab(window.monitor()), 200);
+    const int hardEdges = brightPixels(settledGrab(window.monitor()), bright);
     if (hardEdges < 100) {
         zaro::app::testing::failf("the rectangle did not reach the preview\n");
     }
@@ -384,7 +391,7 @@ TEST_CASE("The effect stack, added and ordered through the panel", "[gui]") {
     // is set to have to be tellable apart.
     window.monitor()->update();
     QApplication::processEvents();
-    const int justAdded = brightPixels(settledGrab(window.monitor()), 200);
+    const int justAdded = brightPixels(settledGrab(window.monitor()), bright);
     if (std::abs(justAdded - hardEdges) > hardEdges / 20) {
         zaro::app::testing::failf("adding an effect changed the picture by itself\n");
     }
@@ -393,7 +400,7 @@ TEST_CASE("The effect stack, added and ordered through the panel", "[gui]") {
     QApplication::processEvents();
     window.monitor()->update();
     QApplication::processEvents();
-    const int blurred = brightPixels(settledGrab(window.monitor()), 200);
+    const int blurred = brightPixels(settledGrab(window.monitor()), bright);
 
     std::printf("  effect stack: %d bright pixels sharp, %d after a blur\n", hardEdges, blurred);
     if (!(blurred < hardEdges * 9 / 10)) {
@@ -406,7 +413,7 @@ TEST_CASE("The effect stack, added and ordered through the panel", "[gui]") {
     QApplication::processEvents();
     window.monitor()->update();
     QApplication::processEvents();
-    if (brightPixels(settledGrab(window.monitor()), 200) < hardEdges * 9 / 10) {
+    if (brightPixels(settledGrab(window.monitor()), bright) < hardEdges * 9 / 10) {
         zaro::app::testing::failf("disabling the effect did not restore the edges\n");
     }
     enabledBox->setChecked(true);
@@ -445,13 +452,13 @@ TEST_CASE("The effect stack, added and ordered through the panel", "[gui]") {
     QApplication::processEvents();
     window.monitor()->update();
     QApplication::processEvents();
-    const int rampStart = brightPixels(settledGrab(window.monitor()), 200);
+    const int rampStart = brightPixels(settledGrab(window.monitor()), bright);
 
     window.setPosition(zaro::time::RationalTime{30, sequence.frameRate()});
     QApplication::processEvents();
     window.monitor()->update();
     QApplication::processEvents();
-    const int rampEnd = brightPixels(settledGrab(window.monitor()), 200);
+    const int rampEnd = brightPixels(settledGrab(window.monitor()), bright);
 
     std::printf(
         "  keyframed blur: %d bright pixels at the start of the ramp, %d at the "
@@ -483,7 +490,7 @@ TEST_CASE("The effect stack, added and ordered through the panel", "[gui]") {
     window.setPosition(zaro::time::RationalTime{2, sequence.frameRate()});
     window.renderCache().clear();
     QApplication::processEvents();
-    const int straight = brightPixels(settledGrab(window.monitor()), 200);
+    const int straight = brightPixels(settledGrab(window.monitor()), bright);
 
     // Pulling the picture in towards the centre shrinks the rectangle,
     // so fewer pixels are lit. The parameter rows are the generic ones:
@@ -492,7 +499,7 @@ TEST_CASE("The effect stack, added and ordered through the panel", "[gui]") {
     firstParam->setValue(0.8);
     window.renderCache().clear();
     QApplication::processEvents();
-    const int bent = brightPixels(settledGrab(window.monitor()), 200);
+    const int bent = brightPixels(settledGrab(window.monitor()), bright);
 
     std::printf("  lens distortion: %d bright pixels straight, %d bent in\n", straight, bent);
     if (!(bent < straight * 9 / 10)) {
@@ -506,7 +513,7 @@ TEST_CASE("The effect stack, added and ordered through the panel", "[gui]") {
     secondParam->setValue(1.6);
     window.renderCache().clear();
     QApplication::processEvents();
-    const int refilled = brightPixels(settledGrab(window.monitor()), 200);
+    const int refilled = brightPixels(settledGrab(window.monitor()), bright);
     if (!(refilled > bent)) {
         zaro::app::testing::failf(
             "zooming a distorted clip did not fill the frame back "
@@ -1020,6 +1027,18 @@ TEST_CASE("The inspector's tabs", "[gui]") {
     if (std::fabs(clipNow()->transform.opacity - 0.4) > 1e-6) {
         zaro::app::testing::failf("the panel did not write 0.4\n");
     }
+    // The blend mode too, which the arrow's tooltip promises to put back. It
+    // used to move the list to Normal without writing it, so the clip went on
+    // multiplying while the panel said Normal.
+    auto* blend = panel->findChild<QComboBox*>("blend-mode");
+    if (blend == nullptr) {
+        zaro::app::testing::failf("the inspector has no blend list\n");
+    }
+    blend->setCurrentIndex(blend->findData(static_cast<int>(zaro::model::BlendMode::Multiply)));
+    QApplication::processEvents();
+    if (clipNow()->blend != zaro::model::BlendMode::Multiply) {
+        zaro::app::testing::failf("the panel did not write Multiply\n");
+    }
     for (auto* button : window.findChildren<QPushButton*>("bin-glyph-button")) {
         if (button->parentWidget() == window.findChild<QWidget*>("inspector-tabbar")) {
             button->click();
@@ -1029,12 +1048,19 @@ TEST_CASE("The inspector's tabs", "[gui]") {
     if (std::fabs(clipNow()->transform.opacity - 1.0) > 1e-6) {
         zaro::app::testing::failf("reset left opacity at %.3f\n", clipNow()->transform.opacity);
     }
+    if (clipNow()->blend != zaro::model::BlendMode::Normal) {
+        zaro::app::testing::failf("reset left the clip's blend mode as it was\n");
+    }
+    // One undo takes back the whole reset, blend and transform together.
     window.commands().undo(window.project());
     panel->refresh();
     QApplication::processEvents();
     if (std::fabs(clipNow()->transform.opacity - 0.4) > 1e-6) {
         zaro::app::testing::failf("undo did not take the reset back (%.3f)\n",
                                   clipNow()->transform.opacity);
+    }
+    if (clipNow()->blend != zaro::model::BlendMode::Multiply) {
+        zaro::app::testing::failf("one undo did not put the blend mode back too\n");
     }
     std::printf("  tabs: Inspector, Audio and Info, each offered only where it applies\n");
 

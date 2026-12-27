@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -183,6 +184,20 @@ public:
     /// proxies are on, its own path otherwise.
     [[nodiscard]] const std::string& resolvedPath(const MediaRef& media) const {
         return useProxies_ && !media.proxyPath.empty() ? media.proxyPath : media.path;
+    }
+
+    /// The picture a frame read from `resolvedPath(media)` is to be shown as,
+    /// when that file stands in for the media's own: its proxy, at the
+    /// original's size and the right way up (see VideoFrame::standInFor).
+    /// Nothing when it is the media's own file, which knows its own picture
+    /// better than the probe saved with the project.
+    [[nodiscard]] std::optional<media::PictureShape> standInPicture(const MediaRef& media) const {
+        const media::VideoStreamInfo* video = media.info.primaryVideo();
+        if (resolvedPath(media) == media.path || video == nullptr || video->width <= 0 ||
+            video->height <= 0) {
+            return std::nullopt;
+        }
+        return video->shape();
     }
 
     Project() = default;

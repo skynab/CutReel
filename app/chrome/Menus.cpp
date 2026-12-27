@@ -56,6 +56,7 @@ QMenuBar* buildMenuBar(QWidget* parent, ActionRouter& router, const QStringList&
     addItem(router, imports, "import-otio");
     addItem(router, imports, "import-premiere");
     addItem(router, imports, "import-finalcut");
+    addItem(router, imports, "import-edl");
     file->addSeparator();
     addItem(router, file, "save-project");
     addItem(router, file, "save-project-as");
@@ -81,6 +82,7 @@ QMenuBar* buildMenuBar(QWidget* parent, ActionRouter& router, const QStringList&
     addItem(router, exports, "export-otio");
     addItem(router, exports, "export-premiere");
     addItem(router, exports, "export-finalcut");
+    addItem(router, exports, "export-edl");
 
     QMenu* templates = file->addMenu("Templates");
     addItem(router, templates, "save-template");
@@ -122,6 +124,8 @@ QMenuBar* buildMenuBar(QWidget* parent, ActionRouter& router, const QStringList&
     addItem(router, tools, "tool-hand");
     tools->addSeparator();
     addItem(router, tools, "toggle-snap");
+    tools->addSeparator();
+    addItem(router, tools, "allow-scripts");
 
     QMenu* sequence = bar->addMenu("Sequence");
     addItem(router, sequence, "razor");
@@ -137,6 +141,8 @@ QMenuBar* buildMenuBar(QWidget* parent, ActionRouter& router, const QStringList&
     addItem(router, sequence, "delivery");
     sequence->addSeparator();
     addItem(router, sequence, "render-range");
+    addItem(router, sequence, "render-visible");
+    addItem(router, sequence, "render-sequence");
     addItem(router, sequence, "loudness");
 
     QMenu* text = bar->addMenu("Text");
@@ -173,9 +179,10 @@ QMenuBar* buildMenuBar(QWidget* parent, ActionRouter& router, const QStringList&
     view->addSeparator();
     addItem(router, view, "safe-guides");
 
-    // The four arrangements of the panes, the same as the tabs along the top:
-    // choosing one puts its panes back in their default places. A menu of its
-    // own, beside Panes (added by the caller, just below).
+    // The same four workspaces as the tabs along the top, but where a tab
+    // brings a workspace back as it was left, choosing one here puts its panes
+    // back in their default places. A menu of its own, beside Panes (added by
+    // the caller, just below).
     QMenu* layoutMenu = bar->addMenu("Layout");
     for (const QString& name : workspaces) {
         QAction* action = layoutMenu->addAction(name);

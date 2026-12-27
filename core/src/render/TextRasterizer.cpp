@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace zaro::render {
 
@@ -82,6 +83,30 @@ bool drawText(const model::Graphic& graphic, TextRasterizer* rasterizer, RgbaIma
         }
     }
     return true;
+}
+
+const RgbaImage* TextLayer::draw(const model::Graphic& graphic, TextRasterizer* rasterizer,
+                                 std::int32_t width, std::int32_t height, double reveal) {
+    model::Graphic shown = graphic;
+    shown.text = revealedText(graphic.text, reveal);
+    if (holds_ && drawnBy_ == rasterizer && image_.width() == width && image_.height() == height &&
+        drawnFrom_ == shown) {
+        return &image_;
+    }
+
+    // Not holding anything from here until the drawing has worked: a failed
+    // draw leaves the buffer cleared or half painted.
+    holds_ = false;
+    if (image_.width() != width || image_.height() != height) {
+        image_ = RgbaImage{width, height};
+    }
+    if (!drawText(shown, rasterizer, image_)) {
+        return nullptr;
+    }
+    drawnFrom_ = std::move(shown);
+    drawnBy_ = rasterizer;
+    holds_ = true;
+    return &image_;
 }
 
 model::Graphic captionGraphic(const model::CaptionStyle& style, const std::string& text,

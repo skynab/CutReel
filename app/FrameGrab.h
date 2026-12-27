@@ -20,25 +20,23 @@
 
 namespace zaro::app {
 
-/// Grab what the monitor is showing, once it has actually drawn it.
+/// Grab what the monitor is showing, once it has drawn since being asked to.
 ///
-/// One `processEvents` is not a guarantee of a repaint: the widget schedules
-/// one, and whether it happens before the grab depends on what else the event
-/// loop has to do. A scan that grabs too early reads the frame before the
-/// playhead moved -- or a blank one, if nothing has been drawn yet -- and the
-/// result is a check that usually passes and occasionally reports that a lit
-/// fixture is entirely black.
+/// The grab itself draws a frame of its own from the monitor's state at the
+/// moment of the call -- `framesRendered` goes up by one across it, measured --
+/// and the playhead and the project reach the monitor by direct calls. So a
+/// grab cannot hand back a picture of where the playhead was a moment ago.
+///
+/// What the wait is for is whatever reaches the monitor through the event loop
+/// instead: its first initialisation once shown, a resize from a layout pass,
+/// work another widget has queued. One `processEvents` is no guarantee that any
+/// of it has run; a frame drawn after `update` is.
 ///
 /// Bounded: if the monitor never draws, the scan should report what it saw
-/// rather than hang.
-///
-/// The bound is generous on purpose. What it is waiting for is a GPU composite,
-/// and how long that takes is a property of the machine: a few milliseconds on
-/// hardware, and far more than that under a software renderer, which is what
-/// CI has. Too small a budget does not report "the monitor never drew" -- it
-/// gives back the frame from before, so a test that measures the picture fails
-/// saying the grade did not reach it. Ten seconds is longer than any real draw
-/// and still short enough to be a failure rather than a hang.
+/// rather than hang. The bound is generous on purpose, because a composite
+/// takes a few milliseconds on hardware and far longer under the software
+/// renderer CI has. Ten seconds is longer than any real draw and still short
+/// enough to be a failure rather than a hang.
 inline QImage settledGrab(app::ProgramMonitor* monitor) {
     const std::int64_t before = monitor->framesRendered();
     monitor->update();

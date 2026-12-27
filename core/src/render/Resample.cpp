@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "zaro/core/media/Rotation.h"
+
 namespace zaro::render {
 
 void resizeInto(const RgbaImage& from, RgbaImage& to) {
@@ -28,8 +30,19 @@ void resizeInto(const RgbaImage& from, RgbaImage& to) {
             if (lastX <= firstX && lastY <= firstY) {
                 // One source pixel or fewer per output pixel: an enlargement,
                 // where a box average is nearest-neighbour with extra steps.
-                row[x] = from.sampleBilinear(static_cast<float>((left + right) / 2.0),
-                                             static_cast<float>((top + bottom) / 2.0));
+                //
+                // The box's middle is in edge coordinates and the sampler
+                // counts from pixel centres, hence the half pixel. Held at the
+                // edge rather than let fade: an enlarged picture fills what it
+                // is enlarged into. Without either, the picture moved half a
+                // pixel and its last row and column came out mostly
+                // transparent.
+                const auto centre = [](double low, double high, std::int32_t size) {
+                    return static_cast<float>(
+                        std::clamp(((low + high) / 2.0) - 0.5, 0.0, static_cast<double>(size - 1)));
+                };
+                row[x] = from.sampleBilinear(centre(left, right, from.width()),
+                                             centre(top, bottom, from.height()));
                 continue;
             }
 
@@ -71,6 +84,33 @@ void resizeInto(const RgbaImage& from, RgbaImage& to) {
                           static_cast<float>(b / weight), static_cast<float>(a / weight)};
         }
     }
+}
+
+RgbaImage rotatedClockwise(const RgbaImage& from, std::int32_t degrees) {
+    const std::int32_t turn = media::quarterTurn(degrees);
+    if (turn == 0 || !from.isValid()) {
+        return from.clone();
+    }
+    const std::int32_t w = from.width();
+    const std::int32_t h = from.height();
+    const bool sideways = turn == 90 || turn == 270;
+    RgbaImage to{sideways ? h : w, sideways ? w : h};
+    for (std::int32_t y = 0; y < to.height(); ++y) {
+        Rgba* row = to.row(y);
+        for (std::int32_t x = 0; x < to.width(); ++x) {
+            // Where each pixel of the turned picture was in the stored one. A
+            // clockwise quarter turn takes the stored picture's left edge to
+            // the top.
+            if (turn == 90) {
+                row[x] = from.at(y, h - 1 - x);
+            } else if (turn == 180) {
+                row[x] = from.at(w - 1 - x, h - 1 - y);
+            } else {
+                row[x] = from.at(w - 1 - y, x);
+            }
+        }
+    }
+    return to;
 }
 
 }  // namespace zaro::render

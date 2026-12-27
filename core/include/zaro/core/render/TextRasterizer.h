@@ -58,6 +58,38 @@ public:
 [[nodiscard]] bool drawText(const model::Graphic& graphic, TextRasterizer* rasterizer,
                             RgbaImage& out, double reveal = 1.0);
 
+/// A title kept from one frame to the next while nothing about it changes.
+///
+/// Drawing a title is most of what one costs: the font engine paints a mask
+/// the size of the frame, which is then copied and coloured a pixel at a time.
+/// Measured on a 1080p export, that was 38 ms a frame against 12 ms to lay the
+/// result over the picture. And a title stands still for nearly all the time it
+/// is on screen. So the picture is kept with what it was drawn from, and handed
+/// back as it is when the next frame asks for the same thing. A typewriter
+/// reveal shows a character more every few frames and is drawn again on each of
+/// those.
+///
+/// It owns the buffer it draws into. A cache over a buffer that anything else
+/// may also write into is one stray write away from handing back a picture of
+/// something else.
+class TextLayer {
+public:
+    /// The graphic's text with `reveal` of it shown, laid out on a frame of
+    /// this size. Null where `drawText` would be false: there is no
+    /// rasteriser, or it failed.
+    [[nodiscard]] const RgbaImage* draw(const model::Graphic& graphic, TextRasterizer* rasterizer,
+                                        std::int32_t width, std::int32_t height,
+                                        double reveal = 1.0);
+
+private:
+    RgbaImage image_;
+    /// The graphic as it was drawn, the reveal already cut into its text, so
+    /// two frames of a reveal that show the same characters match.
+    model::Graphic drawnFrom_;
+    const TextRasterizer* drawnBy_{nullptr};
+    bool holds_{false};
+};
+
 /// The first `reveal` of a string, by characters rather than by bytes.
 ///
 /// Exposed for the test, and because "how much of this text is that" is the

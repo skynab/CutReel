@@ -26,11 +26,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
-#include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QKeyEvent>
-#include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -133,6 +131,7 @@ class ChannelPanel;
 class ClipStrip;
 class ColorManagement;
 class DeliverPanel;
+class DockHost;
 class EffectControls;
 class FrameThumb;
 class GalleryPanel;
@@ -145,6 +144,7 @@ class MixerPanel;
 class ProgramMonitor;
 class ProjectBin;
 class ScopesPanel;
+class ScriptServer;
 class StemsPanel;
 class ThumbnailCache;
 class TimelineWidget;
@@ -210,10 +210,16 @@ public:
     [[nodiscard]] app::SourceMonitor* sourceMonitor() const { return source_; }
     [[nodiscard]] app::EffectControls* effects() const { return effects_; }
     [[nodiscard]] app::ScopesPanel* scopes() const { return scopes_; }
+    [[nodiscard]] app::FrameThumb* frameThumb() const { return thumb_; }
+    /// What the timeline's filmstrips and the bin's posters are decoded into.
+    [[nodiscard]] app::ThumbnailCache* thumbnails() const { return thumbnails_; }
     [[nodiscard]] app::ColorPalette* palette() const { return palette_; }
     [[nodiscard]] app::MixerPanel* mixer() const { return mixer_; }
     [[nodiscard]] app::ChannelPanel* channel() const { return channel_; }
     [[nodiscard]] app::DeliverPanel* deliver() const { return deliver_; }
+    /// Where scripts reach the open project. Listening only once somebody
+    /// allows it, from the Tools menu.
+    [[nodiscard]] app::ScriptServer* scripts() const { return scripts_; }
     [[nodiscard]] render::AudioSource& media() { return *media_; }
     [[nodiscard]] render::SourceFrameProvider* frames() { return media_.get(); }
     [[nodiscard]] render::FrameSource& frameSource() { return *media_; }
@@ -265,13 +271,39 @@ public:
                              const std::function<void(const commands::AnalysisInput&,
                                                       const commands::Progress&)>& analyse);
 
-    /// Show what an edit did.
+    /// Show what an edit made by one of the window's own commands did.
     ///
-    /// The five or six lines every operation used to end with. They are the
-    /// reason those operations looked like window code: the editing itself
-    /// needs none of this, and a caller that forgets one of them gets a picture
-    /// that does not match the project rather than an error.
+    /// `showEdit`, after closing the undo step, so that the next edit -- most
+    /// often a drag in a panel -- does not merge into the command's.
     void afterEdit();
+
+    /// Bring every view of the project up to date with it.
+    ///
+    /// The one place that knows what shows the project: the title and status
+    /// bar, the monitor, the timeline, the scrubber's length, the inspector,
+    /// the mixer, the colour page's strip and node chain, the scopes and the
+    /// cache bar -- and the bin, when the set of files or sequences changed.
+    ///
+    /// It used to be a different handful of those calls at the end of each
+    /// panel's handler and each command, and the one left out showed up as a
+    /// bug: an inspector edit that left the title saying "saved", scopes still
+    /// measuring the frame from before a trim.
+    ///
+    /// `current` is a panel that already shows the edit because it made it,
+    /// and is left alone: refilling the inspector or the mixer in the middle of
+    /// the gesture that is writing to them moves what somebody is dragging.
+    void showEdit(const QObject* current = nullptr);
+
+    /// What the command stack calls on every change.
+    ///
+    /// Not a redraw on the spot. A panel that has just executed an edit is
+    /// still inside its own handler, and says so with its `edited` signal once
+    /// it is done -- which is where `showEdit` runs, at once, as it always did.
+    /// This is for the edit that nobody announced: a script, a test, a panel
+    /// added later. It waits for the event loop, so a group of edits, or a
+    /// drag that executes on every move, is one redraw; and it does nothing if
+    /// an announced `showEdit` has already shown it.
+    void projectChanged();
 
     /// Show what a change to the project's *media* did.
     ///
@@ -646,9 +678,12 @@ public:
     /// hash the whole timeline on every repaint.
     void updateCacheBar();
 
-    /// The work behind the menu entry, separated from the menu so that it can
-    /// be driven without one.
+    /// The work behind the menu entries, separated from the menu so that they
+    /// can be driven without one.
     void renderVisibleRange();
+    void renderWholeSequence();
+    /// Render `range` into the cache -- as much of it as the cache can hold.
+    void renderRange(const time::TimeRange& range);
 
     Status openMedia();
 
@@ -736,6 +771,13 @@ private:
     void bindCommands();
 
     void buildMenus();
+    void wireScripts();
+    void allowScripts(bool on);
+    /// After a request that changed the project. A sequence made or removed
+    /// needs nothing of its own here: `showEdit` re-reads the bin whenever the
+    /// set of sequences changes.
+    void afterScriptEdit(bool mediaChanged);
+    void showScriptBusy(bool open);
 
     /// The Window menu, filled in twice: `buildMenus` makes it (and the Help
     /// menu beside it) before the docks exist, and `buildDockMenuActions`
@@ -797,31 +839,22 @@ public:
     /// the source to do it.
     void showProgram() { setProgramShown(true); }
 
-    /// Where a workspace's dock arrangement is remembered.
-    ///
-    /// One key per workspace: `QMainWindow::saveState`/`restoreState` keep
-    /// the whole dock host's arrangement -- which panel is where, tabbed with
-    /// what, floating and at what geometry -- in one blob, keyed by each
-    /// dock's object name rather than by its position in a list. `restoreState`
-    /// is given `kDockStateVersion` alongside the blob and refuses a mismatch
-    /// on its own, which is what the old `-vN` suffix on this string used to
-    /// have to be bumped by hand for.
-    static QString layoutKey(const QString& workspace);
-
     /// A workspace is which panels are up. Four arrangements, because there are
     /// four things people do with an editor, and each of them wants a different
     /// half of the window: the panels a colourist needs are dead weight while
     /// somebody is assembling, and the reverse.
     ///
+    /// What the workspace tabs do: each workspace comes back arranged as it
+    /// was left, the one launched into included.
+    ///
     /// `restoreLayout` false goes there without restoring the arrangement it
     /// was last left in, for a caller that is about to replace it anyway.
     void setWorkspace(const QString& name, bool restoreLayout = true);
 
-    /// What the workspace tabs and File > Layout do: go to the workspace and
-    /// put its panes back in the default arrangement, wherever a drag had
-    /// left them -- picking the workspace already showing included, which is
-    /// how a scrambled one is put right. `setWorkspace` on its own only goes
-    /// there, restoring whatever arrangement it was last left in.
+    /// What the Layout menu does: go to the workspace and put its panes back
+    /// in the default arrangement, wherever a drag had left them -- picking
+    /// the workspace already showing included, which is how a scrambled one
+    /// is put right.
     void chooseLayout(const QString& name);
 
 private:
@@ -870,6 +903,10 @@ private:
     void importPremiere();
     void exportFinalCut();
     void importFinalCut();
+    /// An EDL is the exception to naming the program: every conform and
+    /// grading suite reads one, so the format is what somebody asks for.
+    void exportEdl();
+    void importEdl();
 
     /// What both imports do once the file has been read: adopt it as an
     /// untitled project and say plainly what did not cross.
@@ -992,11 +1029,16 @@ private:
     ///
     /// Not while playing. Both of these are things somebody looks at when
     /// stopped, and a composite per displayed frame is the transport's budget
-    /// spent on a picture that is already on screen.
+    /// spent on a picture that is already on screen -- more than the budget,
+    /// in fact: a CPU composite of a 1080p frame took around half a second on
+    /// a four-core machine (2026-12-24). The thumbnail says it is holding a
+    /// frame while playback runs (`FrameThumb::setHeld`), and both are brought
+    /// up to date when it stops.
     void refreshInstruments();
 
-    /// The composited frame, encoded for display and handed to the thumbnail.
-    void showThumbnail(const render::RgbaImage& frame);
+    /// The composited frame, already rolled off, encoded on the delivery's
+    /// curve and handed to the thumbnail.
+    void showThumbnail(const render::RgbaImage& frame, media::TransferFunction transfer);
 
     /// Measure the whole programme's loudness.
     ///
@@ -1075,6 +1117,12 @@ private:
 
     /// The project, its history, its path and its lock.
     Document document_;
+    /// A change the command stack reported that no `showEdit` has shown yet.
+    bool editPending_{false};
+    /// How many files and sequences the bin listed when `showEdit` last ran,
+    /// so that it re-reads the bin only when there is something new to list.
+    std::size_t mediaShown_{0};
+    std::size_t sequencesShown_{0};
     /// The transport, the audio clock and the thread that feeds it.
     PlaybackController playback_{this};
     QTimer* autosaveTimer_{nullptr};
@@ -1124,6 +1172,11 @@ private:
     app::MixerPanel* mixer_{nullptr};
     QTimer* meterTimer_{nullptr};
     app::ProjectBin* bin_{nullptr};
+    app::ScriptServer* scripts_{nullptr};
+    /// Up while a script's transaction is open. Window-modal, so nothing can be
+    /// edited by hand into the middle of it -- an edit made then would land in
+    /// the script's undo step, and stopping the script would take it away.
+    QMessageBox* scriptBusy_{nullptr};
     app::GalleryPanel* gallery_{nullptr};
     app::LoudnessPanel* loudness_{nullptr};
     app::FrameThumb* thumb_{nullptr};
@@ -1168,53 +1221,10 @@ private:
     ActionRouter actions_{this};
     app::SourceMonitor* source_{nullptr};
 
-    /// The dock host: an embedded `QMainWindow` used purely for its dock-area
-    /// machinery (drag/drop, floating, tabbing, versioned save/restore), sat
-    /// in page 0 of `bars_.workspaceStack` in place of what used to be a fixed
-    /// pair of `QSplitter`s. `PreviewWindow` itself stays a plain `QWidget` --
-    /// its own title bar, tool bar and status bar are untouched by this.
-    QMainWindow* dockHost_{nullptr};
-    /// The nine panels that can be dragged anywhere in `dockHost_`, tabbed
-    /// together, or floated. Everything else that used to live in the old
-    /// `topSplitter_` stays a plain sub-widget of one of these (`mixer_` and
-    /// `clipStrip_` inside `dockProgram_`, for instance) rather than becoming
-    /// independently dockable -- see `buildViewerLayout`.
-    QDockWidget* dockBin_{nullptr};
-    QDockWidget* dockPalette_{nullptr};
-    QDockWidget* dockAudioSide_{nullptr};
-    QDockWidget* dockProgram_{nullptr};
-    QDockWidget* dockEffects_{nullptr};
-    QDockWidget* dockGradeChain_{nullptr};
-    QDockWidget* dockChannel_{nullptr};
-    QDockWidget* dockScopes_{nullptr};
-    QDockWidget* dockTimeline_{nullptr};
-    /// All nine, in one place, so a function that means "every dock" says so
-    /// once. Two separate call sites hand-listing the same nine pointers is
-    /// exactly how `setGradeTarget` was left toggling `bin_` instead of
-    /// `dockBin_` after the migration that introduced these: one site got
-    /// updated, the other -- itself not one of these lists, but the same
-    /// kind of duplication -- did not, and nothing caught it. Built once
-    /// `dockTimeline_` exists, so only after `buildWindowLayout` has run.
-    [[nodiscard]] std::array<QDockWidget*, 9> allDocks() const {
-        return {dockBin_,        dockPalette_, dockAudioSide_, dockProgram_, dockEffects_,
-                dockGradeChain_, dockChannel_, dockScopes_,    dockTimeline_};
-    }
-    /// Wrap one panel for `dockHost_`: an object name (for
-    /// `QMainWindow::saveState`, which keys by name), a title, the content,
-    /// and whether the content already draws its own header (see
-    /// `chrome::buildDockHeader`). Closeable unless `closable` is false.
-    QDockWidget* makeDock(const char* objectName, const QString& title, QWidget* content,
-                          bool closable = true, QWidget* headerTools = nullptr);
-    /// Rebuild the shipped default arrangement of the nine docks above, for a
-    /// first run and for "reset-panels".
-    void applyDefaultDockLayout();
-    /// Hide the per-dock header on any dock sharing a tab strip with another
-    /// shown one -- the strip is that group's header -- and show it again on
-    /// a dock alone in its group, or floating.
-    void syncDockHeaders();
-    /// A tab has been pulled off its strip with the pointer still down: float
-    /// its dock and carry on dragging it by its header.
-    void dragOutDock(QDockWidget* dock);
+    /// Where the panels sit, and how they are arranged: the nine docks, the
+    /// default layout and each workspace's saved one. Page 0 of
+    /// `bars_.workspaceStack`. See DockHost.h.
+    app::DockHost* dockHost_{nullptr};
 
     /// The chrome. None of it owns anything: every one of these is a child of
     /// the window, and Qt deletes them with it.

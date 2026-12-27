@@ -246,8 +246,14 @@ QWidget* buildDockHeader(QWidget* parent, const QString& title,
         // header as its ancestor, and a widget that was polished before it
         // was reparented into it keeps its old look -- the viewer bar kept its
         // bottom border, a second line above the header's own.
+        // Its children too: a header rule aimed at a label in the row (the
+        // channel strip's "→ Master") otherwise never reaches it.
         tools->style()->unpolish(tools);
         tools->style()->polish(tools);
+        for (QWidget* child : tools->findChildren<QWidget*>()) {
+            child->style()->unpolish(child);
+            child->style()->polish(child);
+        }
         row->addWidget(tools, 1);
     } else {
         row->addStretch(1);
@@ -681,6 +687,7 @@ QWidget* buildViewerBar(QWidget* parent, Bars& bars, ActionRouter& router, const
     row->addStretch(1);
 
     bars.guidesButton = button(bar, "Guides", "Action-safe, title-safe and the thirds", true);
+    bars.guidesButton->setObjectName("viewer-guides");
     bars.guidesButton->setFixedHeight(24);
     const auto setGuides = hooks.setGuides;
     QObject::connect(bars.guidesButton, &QPushButton::clicked, bars.guidesButton,
@@ -708,7 +715,10 @@ QWidget* buildTransportBar(QWidget* parent, Bars& bars, ActionRouter& router) {
 
     auto* row = new QHBoxLayout;
     row->setSpacing(4);
-    bars.timecode->setMinimumWidth(140);
+    // Measured in the label's own font rather than a fixed 140: at 17pt that
+    // was a digit short, so a narrow monitor column showed "00:00:00:0".
+    bars.timecode->setMinimumWidth(bars.timecode->fontMetrics().horizontalAdvance("00:00:00:00") +
+                                   4);
     row->addWidget(bars.timecode);
     row->addStretch(1);
 

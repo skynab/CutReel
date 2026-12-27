@@ -38,6 +38,15 @@ target_link_libraries(cutreel-premiere PRIVATE zaro_tool_cli zaro::core zaro::wa
 add_executable(cutreel-finalcut cutreel-finalcut/main.cpp)
 target_link_libraries(cutreel-finalcut PRIVATE zaro_tool_cli zaro::core zaro::warnings)
 
+# Scripts drive a project through the method catalogue, one JSON-RPC request
+# a line on stdin. FFmpeg probes what a script imports and encodes what it
+# renders; Qt Gui is the font engine a render draws titles with, made only
+# once a script asks for a render.
+add_executable(cutreel-script cutreel-script/main.cpp)
+target_link_libraries(cutreel-script
+    PRIVATE zaro_tool_cli zaro::script zaro::script_render zaro::platform_ffmpeg Qt6::Gui
+            zaro::warnings)
+
 add_executable(cutreel-play cutreel-play/main.cpp)
 target_link_libraries(cutreel-play
     PRIVATE zaro_tool_cli zaro::platform_ffmpeg zaro::platform_sdl zaro::platform_qrhi zaro::warnings)
@@ -45,7 +54,7 @@ target_link_libraries(cutreel-play
 # The command-line tools ship alongside the app: the verification scripts drive
 # them, and they are the only way to use the renderer without a display.
 set(CUTREEL_TOOLS cutreel-probe cutreel-frame cutreel-cut cutreel-render cutreel-otio cutreel-premiere
-    cutreel-finalcut cutreel-play)
+    cutreel-finalcut cutreel-play cutreel-script)
 
 include(GNUInstallDirs)
 install(TARGETS ${CUTREEL_TOOLS}

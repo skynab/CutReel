@@ -9,9 +9,11 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
+#include "zaro/core/media/Rotation.h"
 #include "zaro/core/time/RationalTime.h"
 
 namespace zaro::app {
@@ -52,7 +54,13 @@ public:
     /// different times -- its proxy when proxies are on, its own path when they
     /// are not, a new path after a relink -- and keying on the reference would
     /// hand back the original's frames the moment somebody switched to proxies.
-    [[nodiscard]] QImage lookup(const std::string& path, const time::RationalTime& at, int height);
+    ///
+    /// `standIn` is the picture `path` stands in for when it is a proxy
+    /// (`Project::standInPicture`), which it is shown as -- at that picture's
+    /// shape, and the right way up even if the proxy was made on its side.
+    /// Nothing for the media's own file, which knows its own.
+    [[nodiscard]] QImage lookup(const std::string& path, const time::RationalTime& at, int height,
+                                const std::optional<media::PictureShape>& standIn);
 
     /// Give up on everything queued but not yet decoded.
     ///
@@ -65,6 +73,15 @@ public:
     /// Forget everything. For closing a project, where the media itself is
     /// about to stop existing.
     void clear();
+
+    /// Nothing queued and nothing being decoded.
+    ///
+    /// A paint reads this cache directly, from whatever the worker has stored
+    /// by then, so two paints of the same widget a moment apart can differ
+    /// without any event in between: a thumbnail landed. Something that compares
+    /// paints has to wait for this first, then paint again -- a paint can ask
+    /// for frames of its own.
+    [[nodiscard]] bool idle() const;
 
 signals:
     /// At least one thumbnail arrived since the last repaint.
@@ -86,6 +103,7 @@ private:
     struct Request {
         Key key;
         time::RationalTime at;
+        std::optional<media::PictureShape> standIn;
     };
 
     void run();

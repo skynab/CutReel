@@ -147,7 +147,7 @@ void ActionRouter::loadKeymap() {
         // A keymap that will not parse leaves the defaults in place rather than
         // stopping the application: somebody who hand-edited it into a mess
         // should still be able to start the program and fix it.
-        std::fprintf(stderr, "zaro: %s\n", loaded.error().toString().c_str());
+        std::fprintf(stderr, "cutreel: %s\n", loaded.error().toString().c_str());
         return;
     }
     keymap_ = std::move(*loaded);

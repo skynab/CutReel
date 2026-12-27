@@ -33,8 +33,18 @@ int FrameThumb::heightForWidth(int width) const {
 }
 
 QRect FrameThumb::pictureRect() const {
-    const int wide = std::max(1, width() - (kMargin * 2));
-    return QRect{kMargin, kMargin, wide, (wide * 9) / 16};
+    // 16:9 at the full width, unless the height the layout actually gave is
+    // less than that asks for -- which it is, in a wide Levels column: the
+    // picture ran off the bottom, and its caption with it. Narrowed then, and
+    // centred, so the whole of it is on screen.
+    int wide = std::max(1, width() - (kMargin * 2));
+    int tall = (wide * 9) / 16;
+    const int room = std::max(1, height() - (kMargin * 2));
+    if (tall > room) {
+        tall = room;
+        wide = std::max(1, (tall * 16) / 9);
+    }
+    return QRect{(width() - wide) / 2, kMargin, wide, tall};
 }
 
 void FrameThumb::setFrame(const QImage& frame) {
@@ -60,6 +70,17 @@ void FrameThumb::setCaption(const QString& name, const QString& timecode) {
     update();
 }
 
+void FrameThumb::setHeld(bool held) {
+    if (held == held_) {
+        return;
+    }
+    held_ = held;
+    setToolTip(held ? "The frame playback started from: it is brought up to date when playback "
+                      "stops"
+                    : "What the playhead is on");
+    update();
+}
+
 void FrameThumb::paintEvent(QPaintEvent* /*event*/) {
     QPainter painter{this};
     painter.setRenderHint(QPainter::Antialiasing, true);
@@ -77,7 +98,8 @@ void FrameThumb::paintEvent(QPaintEvent* /*event*/) {
         note.setPointSizeF(8.0);
         painter.setFont(note);
         painter.setPen(theme::textAt(0.32));
-        painter.drawText(picture, Qt::AlignCenter, "No picture at the playhead");
+        painter.drawText(picture, Qt::AlignCenter,
+                         held_ ? "Shown when playback stops" : "No picture at the playhead");
     } else {
         painter.fillRect(picture, theme::well());
         // Fitted rather than filled: a letterboxed thumbnail is honest about the
@@ -87,6 +109,26 @@ void FrameThumb::paintEvent(QPaintEvent* /*event*/) {
                          picture.top() + ((picture.height() - fitted.height()) / 2), fitted.width(),
                          fitted.height()};
         painter.drawImage(into, frame_);
+        if (held_) {
+            // Dimmed, and labelled in the middle where the eye goes: the
+            // caption below keeps the held frame's own timecode, which is the
+            // other half of saying this is not where the playhead is now.
+            painter.fillRect(picture, QColor{0, 0, 0, 120});
+            QFont note = font();
+            note.setPointSizeF(8.0);
+            painter.setFont(note);
+            const QString text = "Updates when playback stops";
+            const QFontMetrics metrics{note};
+            const QSize pill{metrics.horizontalAdvance(text) + 20, metrics.height() + 8};
+            const QRect badge{picture.center().x() - (pill.width() / 2),
+                              picture.center().y() - (pill.height() / 2), pill.width(),
+                              pill.height()};
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor{0, 0, 0, 150});
+            painter.drawRoundedRect(badge, pill.height() / 2.0, pill.height() / 2.0);
+            painter.setPen(theme::textAt(0.82));
+            painter.drawText(badge, Qt::AlignCenter, text);
+        }
 
         // The caption sits on the picture, as the design draws it, over a wash
         // dark enough that it reads on a white frame as well as a black one.

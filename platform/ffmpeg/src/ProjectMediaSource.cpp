@@ -7,6 +7,7 @@
 
 #include "zaro/core/media/Decoder.h"
 #include "zaro/core/render/ColorPipeline.h"
+#include "zaro/core/render/Resample.h"
 #include "zaro/platform/ffmpeg/FFmpegMedia.h"
 #include "zaro/platform/ffmpeg/FFmpegRender.h"
 
@@ -92,6 +93,24 @@ struct ProjectMediaSource::State {
     };
 
     std::map<std::uint64_t, std::string> paths;
+    /// The picture of the clip each proxy being read stands in for, from the
+    /// project's probe of the original. A proxy has fewer pixels than its
+    /// original and the same picture, so everything downstream is handed the
+    /// original's size: the GPU's frame told it, the CPU's image resized to
+    /// it. Without this a 960-wide proxy of 1080p filled half the frame.
+    ///
+    /// The picture's size, not the storage's: a proxy of anamorphic footage
+    /// is drawn the shape the footage is seen at. And its turn, because a
+    /// proxy made before proxies were made upright is on its side.
+    std::map<std::uint64_t, media::PictureShape> standIns;
+
+    /// Show a frame of a stand-in as the picture it stands for. Every other
+    /// frame already knows its own size and turn, from its own file.
+    void showAsPicture(std::uint64_t media, media::VideoFrame& frame) const {
+        if (const auto standIn = standIns.find(media); standIn != standIns.end()) {
+            frame.standInFor(standIn->second);
+        }
+    }
     /// Set only where somebody has told us the container is wrong.
     std::map<std::uint64_t, media::TransferFunction> overrides;
     std::map<std::uint64_t, media::ColorPrimaries> gamutOverrides;
@@ -115,7 +134,11 @@ Result<std::unique_ptr<ProjectMediaSource>> ProjectMediaSource::open(const model
         // Resolved once, here. A source that decided per read would have to be
         // told when the toggle moved, and the decoders it already opened would
         // still be on the old files.
-        source->state_->paths[ref.id.value()] = project.resolvedPath(ref);
+        const std::string& resolved = project.resolvedPath(ref);
+        source->state_->paths[ref.id.value()] = resolved;
+        if (const auto picture = project.standInPicture(ref)) {
+            source->state_->standIns[ref.id.value()] = *picture;
+        }
         if (ref.info.isStill()) {
             source->state_->stills.insert(ref.id.value());
         }
@@ -187,10 +210,27 @@ Result<const render::RgbaImage*> ProjectMediaSource::imageFor(
         return decoded.error();
     }
     applyOverride(media, *decoded);
+    state_->showAsPicture(media.value(), *decoded);
 
-    render::RgbaImage image;
+    // Into the frame the cache last let go of, when there is one: see
+    // FrameCache::takeSpare.
+    render::RgbaImage image = state_->cache.takeSpare(decoded->width(), decoded->height());
     if (Status status = render::toLinear(*decoded, image); !status) {
         return status.error();
+    }
+    // Turned the right way up and resized to the picture's size here rather
+    // than told them, as the GPU's frame is: what reads this image measures it
+    // in pixels -- the scopes, the trackers, a reframe -- and a point found on
+    // a proxy, on anamorphic storage or on a phone's sideways frame has to land
+    // where it is in the picture. Turned first, because the picture's size is
+    // the turned one.
+    if (decoded->rotation() != 0) {
+        image = render::rotatedClockwise(image, decoded->rotation());
+    }
+    if (image.width() != decoded->displayWidth() || image.height() != decoded->displayHeight()) {
+        render::RgbaImage full{decoded->displayWidth(), decoded->displayHeight()};
+        render::resizeInto(image, full);
+        image = std::move(full);
     }
     const render::RgbaImage* stored = state_->cache.insert(media, at, std::move(image));
     if (stored == nullptr) {
@@ -232,6 +272,7 @@ Result<const media::VideoFrame*> ProjectMediaSource::sourceFrameFor(
         return decoded.error();
     }
     applyOverride(media, *decoded);
+    state_->showAsPicture(media.value(), *decoded);
     // No working-space cache here: the GPU converts on upload, so the frame the
     // caller wants is the one the decoder just produced.
     return state_->storeSourceMemo(media.value(), sourceAt, std::move(*decoded));
